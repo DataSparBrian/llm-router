@@ -1,4 +1,4 @@
-import { errorBody, type ChatRequest } from "@llm-router/contracts";
+import { errorBody, sseErrorEvent, type ChatRequest } from "@llm-router/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { forward, upstreamUrl, type ForwardDeps } from "../src/forward.ts";
 import {
@@ -123,6 +123,19 @@ describe("forward", () => {
     expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe("Bearer test-key-1");
   });
 
+  it("refuses to send a key over plain http except to this machine", async () => {
+    const remote = setup({
+      variables: { ...VARIABLES, tier_frontier_origin: "http://provider.test" },
+    });
+    await expectError(await forward(input("frontier"), remote.deps), 500, "CONFIG_INVALID");
+    expect(remote.calls).toHaveLength(0);
+    const local = setup({
+      variables: { ...VARIABLES, tier_frontier_origin: "http://127.0.0.1:8090" },
+    });
+    await readText((await forward(input("frontier"), local.deps)).body);
+    expect(local.calls).toHaveLength(1);
+  });
+
   it("fails closed with 500 CONFIG_INVALID when the key variable is empty or unset", async () => {
     for (const key of ["", undefined]) {
       const variables = { ...VARIABLES };
@@ -175,6 +188,20 @@ describe("forward", () => {
   it("returns 502 UPSTREAM_ERROR when a streamed request gets a non-SSE answer", async () => {
     const { deps } = setup({ respond: () => Promise.resolve(Response.json({ choices: [] })) });
     await expectError(await forward(input("small"), deps), 502, "UPSTREAM_ERROR");
+  });
+
+  it("replaces a provider's own error event with the fixed one and logs the failure", async () => {
+    const providerEvent = `data: {"error":{"message":"${PROMPT_MARKER} provider detail"}}\n\n`;
+    const { deps, capture } = setup({
+      respond: () =>
+        Promise.resolve(sseResponse([SSE_OK[0] ?? "", providerEvent, "data: [DONE]\n\n"]).response),
+    });
+    const text = await readText((await forward(input("small"), deps)).body);
+    expect(text).toBe(`${SSE_OK[0] ?? ""}${sseErrorEvent("UPSTREAM_ERROR", "req-12345678")}`);
+    expect(capture.events().at(-1)).toMatchObject({
+      event: "request_failed",
+      reason: "UPSTREAM_ERROR",
+    });
   });
 
   it("ends a broken stream with the SSE error event", async () => {

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # M1 load test: runs tests/load/router.k6.js straight to the mock (baseline), then through the
 # router with the threshold p95 < baseline p95 + TARGET_MS. Needs k6 on PATH and the stack up
-# (scripts/stack-up.sh, scripts/wait-ready.sh). Summaries: .stack/bench-{mock,router}.json.
+# with production timeouts (STACK_TIMEOUTS=production scripts/stack-up.sh, then
+# scripts/wait-ready.sh). Tracing stays on, as in production. Summaries:
+# .stack/bench-{mock,router}.json.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh

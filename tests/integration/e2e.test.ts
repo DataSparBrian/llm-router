@@ -123,6 +123,7 @@ describe("end to end through router, gateway and mock provider", () => {
       );
       expect(completed, `${app} logged the completed test request`).toBe(true);
       expect(readLog(app)).not.toContain(PROMPT_MARKER);
+      expect(readLog(app), `${app} logged no answer text`).not.toContain(CHUNKS[0]);
     }
     for (const app of LOGGED_APPS) {
       const failed = logLines(app).find(

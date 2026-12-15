@@ -135,7 +135,7 @@ async function serveStream(
   const body = watchSse(response.body, {
     idleMs: deps.timeouts.idleMs,
     errorEvent: sseErrorEvent("GATEWAY_UNAVAILABLE", input.requestId),
-    endOnErrorEvent: true,
+    upstreamErrorEvent: "end",
     onEnd,
   });
   return new Response(body, {
@@ -171,7 +171,7 @@ async function serveComplete(
 ): Promise<Response> {
   const outcome = await withDeadline(readComplete(pending), deps.timeouts.totalMs);
   if (outcome === TIMED_OUT) {
-    discardWhenLate(pending);
+    // The late body is being read by text(), which locks it; it ends with the instance.
     return failure(input, deps, "GATEWAY_UNAVAILABLE");
   }
   if (!outcome.ok) return failure(input, deps, outcome.reason);

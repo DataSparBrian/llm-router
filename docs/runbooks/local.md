@@ -4,7 +4,7 @@ The local stack is the mock provider, the provider gateway and three edge router
 
 ## Prerequisites
 
-- Node.js 22.18 or later, `npm install`.
+- Node.js 22.18 or later, `npm ci`.
 - Spin 4.3.1 on `PATH`. On Linux x86-64: `scripts/install-spin.sh <dir>` (checks the release's SHA-256). Elsewhere, install Spin 4.3.1 from the Spin project's releases.
 - Docker, for Jaeger.
 
@@ -61,7 +61,9 @@ sleep 2
 curl -s localhost:16686/api/traces/$TRACE    # JSON; or open http://localhost:16686/trace/$TRACE
 ```
 
-The trace holds spans from both `llm-router-edge` and `llm-router-gateway`: for each app a server span `POST /...` (with `http.status_code`), a span for the Wasm component, one span per Spin variable read, and a client span `POST` for its outbound call (with `url.full`). Spans carry HTTP status and timing only. Reason codes are in the logs: every log line of the request carries the same `traceId`.
+The trace holds spans from both `llm-router-edge` and `llm-router-gateway`: for each app a server span `POST /...` (with `http.status_code`), a span for the Wasm component, one span per Spin variable read, and a client span `POST` for its outbound call (with `url.full`). Spans carry HTTP status and timing only; reason codes are in the logs.
+
+Joining logs to a trace: gateway log lines always carry the `traceId`, because Spin sends trace context to the gateway. Router log lines carry it only when the client sent `traceparent` (the router cannot see the trace Spin starts for it). Without one, go from the router's `requestId` to the gateway line with the same `requestId`, which has the `traceId`.
 
 ```sh
 grep "\"traceId\":\"$TRACE\"" .stack/logs/router.log .stack/logs/gateway.log
@@ -90,4 +92,20 @@ Arm a fault for the next chat request with `curl -s -X POST localhost:8090/__con
 
 Two failures need no fault: a request to the router on 3002 gets 502 `GATEWAY_UNAVAILABLE` (its gateway is unreachable), and a request to the router on 3003 succeeds normally although its traces cannot be exported.
 
-No log line in either app contains prompt or answer text; the end-to-end tests check this on every CI run.
+No log line in either app contains prompt or answer text; the end-to-end tests check both on every CI run.
+
+A provider's own error event inside a stream (`data: {"error":...}`) is not relayed: the gateway replaces it with the fixed `UPSTREAM_ERROR` event and logs `request_failed`.
+
+A client that disconnects mid-stream is not reported to the apps under Spin 4.3.1: both log `request_received` and `upstream_started`, then nothing, and the gateway keeps its provider call open until the provider finishes or the idle timeout fires.
+
+## Load test
+
+Needs k6 v2.4.0 on `PATH`. Start the stack with production timeouts, so slow answers are measured rather than cut off:
+
+```sh
+scripts/stack-down.sh
+STACK_TIMEOUTS=production scripts/stack-up.sh && scripts/wait-ready.sh
+scripts/bench.sh            # baseline to the mock, then through the router; exit 0 = thresholds met
+```
+
+`bench.sh` prints both p95 times to first byte and the difference; full summaries are in `.stack/bench-mock.json` and `.stack/bench-router.json`. Record results in `docs/results/`.

@@ -25,7 +25,7 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 - No hostnames, IP addresses, keys or account identifiers in the repository. Real values live in untracked `config/local.yaml` or Spin variables supplied at run time.
 - No prompt or response text in any log line, at any level, from either app.
 - Every external input is validated with a zod schema at the boundary before use. Types are derived with `z.infer`, never written by hand alongside a schema.
-- Every router and gateway response carries `x-request-id` and `x-llm-router-reason`; router success responses also carry `x-llm-router-tier`.
+- Every router and gateway response except `/healthz` carries `x-request-id` and `x-llm-router-reason`; router success responses also carry `x-llm-router-tier`.
 - Every error response uses one body shape: `{"error":{"code":"<REASON>","message":"<fixed text for that code>","request_id":"<id>"}}`. The message is fixed per code and never echoes input or upstream text. A mid-stream SSE error event carries the same object: `data: {"error":{...}}`.
 - Request body limit for both apps: `MAX_REQUEST_BODY_BYTES` (1 MiB, 1,048,576 bytes), exported by contracts; no app writes the number itself. Both read the body with `readBodyText` from `packages/spin-support`, which stops one chunk past the limit, refuses an over-limit Content-Length without reading, and refuses invalid UTF-8 (400 `INVALID_REQUEST`) so a body cannot grow when the router re-encodes it.
 - Outbound deadlines are enforced by racing `fetch()` against a timer; `AbortController` does not interrupt a pending `fetch` in Spin (spike item 5). Idle timeouts race `reader.read()` against a timer.
@@ -51,7 +51,7 @@ Both OpenAPI files and all tests use this table. A contract test checks that eve
 | `INTERNAL_ERROR` | 500 | router, gateway | Anything unexpected |
 | `UPSTREAM_ERROR` | 502 | gateway (router passes it through) | Provider non-2xx, no headers in time, total deadline passed, or (as an SSE error event) stream broken or idle |
 | `GATEWAY_UNAVAILABLE` | 502 | router | Gateway unreachable, no headers in time, no complete answer in time, or (as an SSE error event) the gateway stream broke or went idle |
-| `GATEWAY_ERROR` | 502 | router | Gateway answered with any non-2xx other than 502 `UPSTREAM_ERROR` |
+| `GATEWAY_ERROR` | 502 | router | Gateway answered with any non-2xx other than 502 `UPSTREAM_ERROR`, or a 2xx that is not the expected stream or JSON |
 | `NO_ALLOWED_TIER` | 503 | router | Data class allows no tier |
 
 Provider error bodies are never relayed. Health endpoints: `GET /healthz` on both apps returns 200 `{"status":"ok"}` without reading config.
@@ -86,21 +86,20 @@ packages/contracts/
 packages/mock-provider/
   src/server.ts                 OpenAI-compatible fake with a control endpoint for faults
 apps/gateway/
-  spin.toml, build.mjs, package.json
+  spin.toml, build.js, package.json
   config/                       generated, gitignored
   src/index.ts                  thin HTTP handler
   src/forward.ts                forwarding logic, testable without Spin
-  src/stream.ts                 SSE watcher and idle-timeout race
 apps/router/
-  spin.toml, build.mjs, package.json
+  spin.toml, build.js, package.json
   config/                       generated, gitignored
   src/index.ts                  thin HTTP handler
   src/pipeline.ts
   src/stages/gate.ts, lookups.ts, judge.ts, decide.ts
   src/serve.ts
-scripts/gen-config.mjs          splits config/example.yaml or config/local.yaml into each app's config/
-scripts/gen-openapi.mjs         writes the ChatRequest JSON Schema into both OpenAPI files
-scripts/stack-up.sh, stack-down.sh, wait-ready.sh
+scripts/gen-config.ts          splits config/example.yaml or config/local.yaml into each app's config/
+scripts/gen-openapi.ts         writes the ChatRequest JSON Schema into both OpenAPI files
+scripts/stack-env.sh, stack-up.sh, stack-down.sh, wait-ready.sh, bench.sh
 deploy/local/compose.yaml       Jaeger all-in-one
 tests/spin-smoke/               spin up smoke tests per app
 tests/integration/              end-to-end tests
@@ -187,14 +186,14 @@ Each parser validates only its own top-level section, rejects unknown keys insid
 - [x] **Step 3:** `codes.test.ts`: `errorResponse("UPSTREAM_ERROR", "req-12345678")` has status 502, both headers and the exact body shape; every reason in `REASONS` has a status and a fixed message.
 - [x] **Step 4:** `log.test.ts`: output is one JSON line per call; passing an `event` outside `LogEvent` is a type error (`// @ts-expect-error` test).
 - [x] **Step 5:** Run → FAIL. Implement. Write both OpenAPI 3.1 files: router `POST /v1/chat/completions`, gateway `POST /v1/tiers/{tier}/chat/completions`, both `GET /healthz`, every status from the table for that app, the error body schema, the three headers.
-- [x] **Step 6:** `scripts/gen-openapi.mjs` writes `components.schemas.ChatRequest` in both OpenAPI files from `z.toJSONSchema(ChatRequestSchema)` with the top-level `$schema` key removed. `openapi.test.ts`: every row in `REASONS` appears in the OpenAPI file of each app that emits or passes it through; running the generator leaves both files unchanged (no diff).
+- [x] **Step 6:** `scripts/gen-openapi.ts` writes `components.schemas.ChatRequest` in both OpenAPI files from `z.toJSONSchema(ChatRequestSchema)` with the top-level `$schema` key removed. `openapi.test.ts`: every row in `REASONS` appears in the OpenAPI file of each app that emits or passes it through; running the generator leaves both files unchanged (no diff).
 - [x] **Step 7:** Run → PASS. Commit `feat(contracts): chat, codes, config and logger contracts`.
 
 ### Task 3: Mock provider and config generator
 
-**Files:** create `packages/mock-provider/src/{server.ts,cli.ts}`, `test/server.test.ts`, `scripts/gen-config.mjs`, `test/gen-config.test.ts` (root).
+**Files:** create `packages/mock-provider/src/{server.ts,cli.ts}`, `test/server.test.ts`, `scripts/gen-config.ts`, `test/gen-config.test.ts` (root).
 
-**Produces:** `startMockProvider(opts: { port: number; timeScale?: number }): Promise<{ url: string; close(): Promise<void> }>`; CLI `npm run -w @llm-router/mock-provider start -- --port 8090`; `node scripts/gen-config.mjs [source.yaml]` writes `apps/router/config/router.yaml` and `apps/gateway/config/gateway.yaml` (default source `config/local.yaml` if present, else `config/example.yaml`).
+**Produces:** `startMockProvider(opts: { port: number; timeScale?: number }): Promise<{ url: string; close(): Promise<void> }>`; CLI `npm run -w @llm-router/mock-provider start -- --port 8090`; `node scripts/gen-config.ts [source.yaml]` writes `apps/router/config/router.yaml` and `apps/gateway/config/gateway.yaml` (default source `config/local.yaml` if present, else `config/example.yaml`).
 
 Mock behaviour: `POST /v1/chat/completions` in OpenAI format. Streaming sends five content chunks `"mock-0 "` … `"mock-4 "` 20 ms apart (× `timeScale`), a final chunk with `finish_reason: "stop"`, then `data: [DONE]`; non-streaming returns content `"mock-0 mock-1 mock-2 mock-3 mock-4 "`. Faults are armed out of band and never through request headers: `POST /__control/next-fault` with `{"mode": "before-first-token" | "mid-stream" | "slow-headers" | "stall" | "truncated-json"}` applies to the next request it can apply to (a mismatched request gets 409 and the fault stays armed); `POST /__control/reset` clears it and zeroes the counters; `GET /__control/stats` returns request and fault counts. `before-first-token`: HTTP 500. `mid-stream`: close the socket after chunk 2. `slow-headers`: wait 15 s × `timeScale` before headers. `stall`: chunk 0 then silence for 40 s × `timeScale`. `truncated-json`: `stream:false` response declares the full `Content-Length`, sends half the body, then closes the socket.
 

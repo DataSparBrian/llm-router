@@ -39,6 +39,11 @@ export function upstreamUrl(origin: string, basePath: string): string {
   return `${origin.replace(/\/+$/, "")}${base}/chat/completions`;
 }
 
+function isLoopback(origin: string): boolean {
+  const host = new URL(origin).hostname;
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+}
+
 function logBase(input: ForwardInput): Pick<LogFields, "requestId" | "traceId"> {
   return input.traceId === undefined
     ? { requestId: input.requestId }
@@ -99,6 +104,8 @@ function buildUpstream(input: ForwardInput, deps: ForwardDeps): Upstream | Error
     [HEADER.requestId]: input.requestId,
   };
   if (tier.api_key_variable !== undefined) {
+    // A key is sent only over https, or plain http to this machine (local testing).
+    if (!origin.startsWith("https://") && !isLoopback(origin)) return "CONFIG_INVALID";
     const key = deps.getVariable(tier.api_key_variable);
     if (key === null || key === "") return "CONFIG_INVALID"; // fail closed (ADR 0007)
     headers.authorization = `Bearer ${key}`;
@@ -148,7 +155,7 @@ async function forwardStream(
       ...logBase(input),
       event: "request_failed",
       tier: input.tier,
-      ...(outcome === "upstream_error" ? { reason: "UPSTREAM_ERROR" as const } : {}),
+      ...(outcome === "client_cancelled" ? {} : { reason: "UPSTREAM_ERROR" as const }),
       status: 200,
       durationMs: deps.now() - input.startedAt,
     });
@@ -156,6 +163,7 @@ async function forwardStream(
   const body = watchSse(response.body, {
     idleMs: deps.timeouts.idleMs,
     errorEvent: sseErrorEvent("UPSTREAM_ERROR", input.requestId),
+    upstreamErrorEvent: "replace",
     onEnd,
   });
   return new Response(body, {
@@ -189,7 +197,7 @@ async function forwardComplete(
     return failure(input, deps, "UPSTREAM_ERROR");
   }
   if (text === TIMED_OUT) {
-    discardWhenLate(pending);
+    // The late body is being read by text(), which locks it; it ends with the instance.
     return failure(input, deps, "UPSTREAM_ERROR");
   }
   if (text === undefined || !isJsonObject(text)) return failure(input, deps, "UPSTREAM_ERROR");

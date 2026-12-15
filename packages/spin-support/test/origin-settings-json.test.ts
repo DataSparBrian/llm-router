@@ -19,6 +19,7 @@ describe("parseOrigin", () => {
       "http://h?x=1",
       "http://h#x",
       "http://u@h",
+      "http://:pw@h",
     ];
     for (const value of bad) expect(parseOrigin(value)).toBeUndefined();
   });

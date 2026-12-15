@@ -22,7 +22,7 @@ function countingRequest(chunks: Uint8Array[], headers: Record<string, string> =
       state.cancelled = true;
     },
   });
-  const request = new Request("http://test.local/", {
+  const request = new Request("http://example.com/", {
     method: "POST",
     headers,
     body,
@@ -71,7 +71,7 @@ describe("readBodyText", () => {
   });
 
   it("returns empty text for a request without a body", async () => {
-    const request = new Request("http://test.local/", { method: "POST" });
+    const request = new Request("http://example.com/", { method: "POST" });
     expect(await readBodyText(request, LIMIT)).toEqual({ ok: true, text: "" });
   });
 });

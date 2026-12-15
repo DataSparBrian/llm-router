@@ -2,7 +2,7 @@
 
 An enterprise LLM routing platform: one endpoint, compatible with a documented subset of the OpenAI chat-completions API, in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
 
-Status: milestone M0 (foundation) complete; M1 (walking skeleton) in progress. See [the roadmap](docs/roadmap.md).
+Status: M1 (walking skeleton) complete: a request streams client → edge router → provider gateway → model and back, traced across both apps, with every routing stage still a stub. See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -44,12 +44,14 @@ npm run gen:config              # writes each app's config from config/example.y
 npm run -w @llm-router/mock-provider start -- --port 8090   # fake model server for local runs
 ```
 
-Running the gateway under Spin also needs Spin 4.3.1 on `PATH` (`scripts/install-spin.sh <dir>` installs the pinned, checksum-verified release on Linux x86-64):
+Running the apps needs Spin 4.3.1 on `PATH` (`scripts/install-spin.sh <dir>` installs the pinned, checksum-verified release on Linux x86-64):
 
 ```sh
-npm run build -w @llm-router/gateway
-npm run test:spin               # starts the mock and the gateway, checks streaming and errors
+npm run build                   # both Wasm components
+npm run test:spin               # each app under Spin, with the mock behind it
 ```
+
+The full local stack (mock, gateway, routers, Jaeger), the end-to-end tests and the load test are in the [runbook](docs/runbooks/local.md).
 
 ## Repository layout
 
@@ -60,10 +62,16 @@ npm run test:spin               # starts the mock and the gateway, checks stream
 | `docs/plans/` | Per-milestone implementation plans |
 | `packages/contracts/` | Request schema, status and reason codes, config schemas, logger, OpenAPI files |
 | `packages/mock-provider/` | Deterministic fake model server with switchable faults, for tests |
-| `packages/spin-support/` | Spin-only helpers: mounted-file reader, fetch-event wiring, deadline races |
+| `packages/spin-support/` | Helpers for the Spin apps: mounted-file reader, fetch-event wiring, deadline races, SSE watcher, body limit |
+| `apps/router/` | Edge router (Spin app): validation, routing pipeline, gateway call ([README](apps/router/README.md)) |
 | `apps/gateway/` | Provider gateway (Spin app): the only component that holds provider credentials |
-| `tests/spin-smoke/` | Tests that run the built apps under Spin |
-| `scripts/` | Config and OpenAPI generators, Spin installer |
+| `tests/spin-smoke/` | Tests that run each built app under Spin |
+| `tests/integration/` | End-to-end tests against the full stack |
+| `tests/load/` | k6 load test |
+| `scripts/` | Config and OpenAPI generators, Spin installer, local stack and load-test scripts |
+| `deploy/local/` | Jaeger for local traces |
+| `docs/runbooks/` | How to run and inspect the stack |
+| `docs/results/` | Measured results (spike, baselines) |
 | `config/example.yaml` | Shape of the configuration (placeholder values only) |
 
 ## License
