@@ -11,12 +11,12 @@ tiers:
   frontier:
     adapter: hosted-provider
     endpoint: https://frontier.example.com/v1
-    api_key_secret: frontier_api_key   # name of a secret in the runtime store, never the key
+    api_key_secret: frontier_api_key # name of a secret in the runtime store, never the key
 
 data_classes:
-  public:       [small, large, frontier]
-  internal:     [small, large]
-  restricted:   [small]
+  public: [small, large, frontier]
+  internal: [small, large]
+  restricted: [small]
 
 tenants:
   example-tenant:
@@ -27,4 +27,4 @@ tenants:
       tokens_per_minute: 200000
     budget:
       monthly_usd: 500
-      on_exhausted: downgrade        # downgrade | stop | overage
+      on_exhausted: downgrade # downgrade | stop | overage
