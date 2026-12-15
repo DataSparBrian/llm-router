@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit -p . && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:spin": "vitest run --config vitest.spin.config.ts",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "build": "npm run build --workspaces --if-present",
     "gen:openapi": "node scripts/gen-openapi.ts",
     "gen:config": "node scripts/gen-config.ts"

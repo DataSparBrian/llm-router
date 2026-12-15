@@ -64,3 +64,36 @@ jobs:
           name: spin-smoke-logs
           path: .stack/logs
           retention-days: 7
+
+  # Runs the whole stack (mock, gateway, routers) under Spin with Jaeger, then the end-to-end tests.
+  integration:
+    needs: spin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      jaeger:
+        image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
+        ports:
+          - 4318:4318
+          - 16686:16686
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: scripts/install-spin.sh "$RUNNER_TEMP/spin" && echo "$RUNNER_TEMP/spin" >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: npm run gen:config
+      - run: npm run build
+      - run: scripts/stack-up.sh
+      - run: scripts/wait-ready.sh
+      - run: npm run test:e2e
+      - if: always()
+        run: scripts/stack-down.sh
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stack-logs
+          path: .stack/logs
+          retention-days: 7

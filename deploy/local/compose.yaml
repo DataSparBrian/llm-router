@@ -1,0 +1,8 @@
+# Local trace collector and viewer for the stack: docker compose -f deploy/local/compose.yaml up -d
+# OTLP over HTTP on 4318 (traces only), UI and query API on 16686. In-memory storage.
+services:
+  jaeger:
+    image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:16686:16686"
