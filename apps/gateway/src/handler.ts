@@ -1,5 +1,6 @@
 import {
   ChatRequestSchema,
+  MAX_REQUEST_BODY_BYTES,
   ConfigError,
   HEADER,
   errorResponse,
@@ -11,6 +12,7 @@ import {
   type LogFields,
   type Logger,
 } from "@llm-router/contracts";
+import { readBodyText } from "@llm-router/spin-support/body";
 import { forward, type Timeouts } from "./forward.ts";
 
 export type HandlerDeps = {
@@ -98,14 +100,16 @@ function loadSettings(
 }
 
 async function readChatRequest(request: Request) {
+  const body = await readBodyText(request, MAX_REQUEST_BODY_BYTES);
+  if (!body.ok) return body.problem === "too_large" ? "BODY_TOO_LARGE" : "INVALID_REQUEST";
   let value: unknown;
   try {
-    value = JSON.parse(await request.text());
+    value = JSON.parse(body.text);
   } catch {
-    return undefined;
+    return "INVALID_REQUEST";
   }
   const parsed = ChatRequestSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? parsed.data : "INVALID_REQUEST";
 }
 
 async function handleChat(
@@ -119,7 +123,7 @@ async function handleChat(
   if (!TIER_NAME.test(tier)) return reject(scope, deps, "UNKNOWN_TIER");
 
   const body = await readChatRequest(request);
-  if (body === undefined) return reject(scope, deps, "INVALID_REQUEST");
+  if (typeof body === "string") return reject(scope, deps, body);
 
   return forward(
     { ...scope, tier, body },

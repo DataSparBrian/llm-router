@@ -1,4 +1,4 @@
-import { errorBody } from "@llm-router/contracts";
+import { MAX_REQUEST_BODY_BYTES, errorBody } from "@llm-router/contracts";
 import { stringify } from "yaml";
 import { describe, expect, it, vi } from "vitest";
 import { handleRequest, readTimeouts, type HandlerDeps } from "../src/handler.ts";
@@ -153,6 +153,29 @@ describe("handleRequest", () => {
       );
     }
     expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("returns 413 BODY_TOO_LARGE for a body over MAX_REQUEST_BODY_BYTES", async () => {
+    const { deps, fetchStub } = setup();
+    const json = JSON.stringify(VALID);
+    const atLimit = json + " ".repeat(MAX_REQUEST_BODY_BYTES - json.length);
+    const accepted = await handleRequest(chat(atLimit), deps);
+    expect(accepted.status).toBe(200);
+    await readText(accepted.body);
+    const tooLarge = await handleRequest(chat(`${atLimit} `), deps);
+    await expectError(tooLarge, 413, "BODY_TOO_LARGE", "generated-id-0001");
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 400 INVALID_REQUEST for a body that is not valid UTF-8", async () => {
+    const { deps } = setup();
+    const request = new Request(CHAT, { method: "POST", body: new Uint8Array([0x7b, 0xff]) });
+    await expectError(
+      await handleRequest(request, deps),
+      400,
+      "INVALID_REQUEST",
+      "generated-id-0001",
+    );
   });
 
   it("reuses a valid inbound request id and replaces an invalid one", async () => {

@@ -1,6 +1,11 @@
 export const CONTRACTS_VERSION = "0.1.0";
 
-export { ChatMessageSchema, ChatRequestSchema, MAX_TOKENS_CAP } from "./chat.ts";
+export {
+  ChatMessageSchema,
+  ChatRequestSchema,
+  MAX_REQUEST_BODY_BYTES,
+  MAX_TOKENS_CAP,
+} from "./chat.ts";
 export type { ChatMessage, ChatRequest } from "./chat.ts";
 export {
   HEADER,

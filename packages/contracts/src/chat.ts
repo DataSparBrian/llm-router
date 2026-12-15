@@ -4,6 +4,8 @@ import { z } from "zod";
 // Unknown fields are rejected so that typos surface as 400s instead of being ignored.
 // Upper bound for max_tokens and max_completion_tokens, so the public schema shows a real limit.
 export const MAX_TOKENS_CAP = 1_000_000;
+// Largest request body either app accepts (1 MiB). Both apps read it from here.
+export const MAX_REQUEST_BODY_BYTES = 1_048_576;
 
 export const ChatMessageSchema = z.strictObject({
   role: z.enum(["system", "user", "assistant"]),

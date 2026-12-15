@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./body": "./src/body.ts",
     "./deadline": "./src/deadline.ts",
     "./fetch-event": "./src/fetch-event.ts",
     "./fs": "./src/fs.ts",

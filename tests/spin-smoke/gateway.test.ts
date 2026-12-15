@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { MAX_REQUEST_BODY_BYTES } from "@llm-router/contracts";
 import { CHUNKS, startMockProvider, type MockProvider } from "@llm-router/mock-provider";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startSpinApp, type SpinApp } from "./spin.ts";
@@ -70,6 +71,15 @@ describe("gateway under Spin", () => {
     const response = await chat({ stream: true }, "missing");
     expect(response.status).toBe(404);
     expect(response.headers.get("x-llm-router-reason")).toBe("UNKNOWN_TIER");
+  });
+
+  it("returns 413 BODY_TOO_LARGE for a body over the limit", async () => {
+    const response = await fetch(`${gateway.url}/v1/tiers/small/chat/completions`, {
+      method: "POST",
+      body: " ".repeat(MAX_REQUEST_BODY_BYTES + 1),
+    });
+    expect(response.status).toBe(413);
+    expect(response.headers.get("x-llm-router-reason")).toBe("BODY_TOO_LARGE");
   });
 
   it("writes log lines without the prompt", async () => {

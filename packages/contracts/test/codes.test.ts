@@ -63,7 +63,7 @@ describe("reason codes", () => {
       NOT_FOUND: [404, "router+gateway", ""],
       UNKNOWN_TIER: [404, "gateway", ""],
       METHOD_NOT_ALLOWED: [405, "router+gateway", ""],
-      BODY_TOO_LARGE: [413, "router", ""],
+      BODY_TOO_LARGE: [413, "router+gateway", ""],
       CONFIG_INVALID: [500, "router+gateway", ""],
       INTERNAL_ERROR: [500, "router+gateway", ""],
       UPSTREAM_ERROR: [502, "gateway", "router"],
