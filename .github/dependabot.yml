@@ -4,3 +4,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: increase
+    groups:
+      development-tools:
+        dependency-type: development
+      runtime:
+        dependency-type: production

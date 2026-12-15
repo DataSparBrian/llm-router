@@ -9,8 +9,13 @@ const { values } = parseArgs({
   },
 });
 
-const mock = await startMockProvider({
-  port: Number(values.port),
-  timeScale: Number(values["time-scale"]),
-});
-console.log(`mock provider listening on ${mock.url}`);
+try {
+  const mock = await startMockProvider({
+    port: Number(values.port),
+    timeScale: Number(values["time-scale"]),
+  });
+  console.log(`mock provider listening on ${mock.url}`);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}

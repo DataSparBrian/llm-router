@@ -8,7 +8,7 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 
 **Architecture:** npm workspace monorepo. The edge router and the provider gateway are two separate Spin applications written in TypeScript (ADR 0002, 0003). The router runs a five-phase pipeline whose stages are stubs in M1; later milestones replace one stub each (ADR 0012). The gateway is the only component that holds provider credentials. A deterministic mock provider stands in for models in CI. Spin exports traces over OTLP and propagates W3C trace context on inbound and outbound HTTP, so one trace spans both apps without custom tracing code.
 
-**Tech stack (exact pins):** TypeScript 6.0.3 workspace-wide (typescript-eslint 8.76.0 supports `<6.1.0`; the Spin template's TypeScript 7 is replaced), Spin 4.x (exact version pinned in CI at Task 1), `@spinframework/build-tools` 2.1.3, `@spinframework/wasi-http-proxy` 2.0.0, `@spinframework/spin-variables` 1.0.1, `@spinframework/wasi-ext` 0.2.0 (file reading inside Spin; the only supported route, with its esbuild plugin), zod 4.6.7 (boundary validation, `jitless` mode in Wasm), yaml 2.9.1, vitest 5.1.2, eslint 10.17.0, typescript-eslint 8.76.0, prettier 3.10.3, Node.js 24 LTS in CI (22+ locally), Jaeger v2.23.0 all-in-one, k6 v2.4.0.
+**Tech stack (exact pins):** TypeScript 6.0.3 workspace-wide (typescript-eslint 8.76.0 supports `<6.1.0`; the Spin template's TypeScript 7 is replaced), Spin 4.x (exact version pinned in CI at Task 1), `@spinframework/build-tools` 2.1.3, `@spinframework/wasi-http-proxy` 2.0.0, `@spinframework/spin-variables` 1.0.1, `@spinframework/wasi-ext` 0.2.0 (file reading inside Spin; the only supported route, with its esbuild plugin), zod 4.6.7 (boundary validation, `jitless` mode in Wasm), yaml 2.9.1, vitest 5.1.2, eslint 10.17.0, typescript-eslint 8.76.0, prettier 3.10.3, Node.js 24 LTS in CI plus a Node 22 compatibility job (22.18+ locally, for type stripping), Jaeger v2.23.0 all-in-one, k6 v2.4.0.
 
 **Workspace package names:** `@llm-router/contracts`, `@llm-router/mock-provider`, `@llm-router/gateway`, `@llm-router/router`.
 
@@ -38,6 +38,7 @@ Both OpenAPI files and all tests use this table. A contract test checks that eve
 | Reason | Status | Emitted by | When |
 |---|---|---|---|
 | `STUB_DEFAULT_TIER` | 200 | router | M1 stub decision |
+| `FORWARDED` | 200 | gateway | Provider answer passed through (added after the M0 review) |
 | `INVALID_REQUEST` | 400 | router, gateway | Body is not JSON or fails the schema |
 | `NOT_FOUND` | 404 | router, gateway | Unknown path |
 | `UNKNOWN_TIER` | 404 | gateway | Tier not in gateway config |
@@ -116,12 +117,12 @@ docs/runbooks/local.md
 
 **Produces:** root scripts `npm run lint`, `typecheck`, `test`, `build`, `gen:config`, `gen:openapi`, `test:spin`, `test:e2e`. `npm test` runs unit tests only and excludes `tests/spin-smoke/` and `tests/integration/`; `test:spin` and `test:e2e` run with `--no-file-parallelism`.
 
-- [ ] **Step 1:** Write `packages/contracts/test/smoke.test.ts`: `expect(CONTRACTS_VERSION).toBe("0.1.0")`.
-- [ ] **Step 2:** Run `npm test` → FAIL (`CONTRACTS_VERSION` not exported).
-- [ ] **Step 3:** Export `CONTRACTS_VERSION = "0.1.0"`. `tsconfig.base.json`: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `module: "esnext"`, `moduleResolution: "bundler"`, `target: "es2022"`. eslint uses typescript-eslint `strictTypeChecked`.
-- [ ] **Step 4:** Run `npm run lint && npm run typecheck && npm test` → all PASS, including at least one type-aware lint rule (prove it by temporarily adding a floating promise and seeing lint fail).
-- [ ] **Step 5:** `ci.yml`, `permissions: contents: read`, job `checks` on `pull_request` and `push` to `main`: checkout (v7.0.1 by SHA), setup-node (v7.2.0 by SHA, node 24, npm cache), `npm ci`, lint, typecheck, test.
-- [ ] **Step 6:** Commit `build: workspace tooling and CI checks`. Owner action after the first green run: add `checks` to the required status checks on `main` (the implementer can run the `gh` command with the owner's approval).
+- [x] **Step 1:** Write `packages/contracts/test/smoke.test.ts`: `expect(CONTRACTS_VERSION).toBe("0.1.0")`.
+- [x] **Step 2:** Run `npm test` → FAIL (`CONTRACTS_VERSION` not exported).
+- [x] **Step 3:** Export `CONTRACTS_VERSION = "0.1.0"`. `tsconfig.base.json`: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `module: "esnext"`, `moduleResolution: "bundler"`, `target: "es2022"`. eslint uses typescript-eslint `strictTypeChecked`.
+- [x] **Step 4:** Run `npm run lint && npm run typecheck && npm test` → all PASS, including at least one type-aware lint rule (prove it by temporarily adding a floating promise and seeing lint fail).
+- [x] **Step 5:** `ci.yml`, `permissions: contents: read`, job `checks` on `pull_request` and `push` to `main`: checkout (v7.0.1 by SHA), setup-node (v7.2.0 by SHA, node 24, npm cache), `npm ci`, lint, typecheck, test.
+- [x] **Step 6:** Commit `build: workspace tooling and CI checks`. Owner action after the first green run: add `checks` to the required status checks on `main` (the implementer can run the `gh` command with the owner's approval).
 
 ### Task 2: Contracts
 
@@ -178,13 +179,13 @@ tenants: {}   # reserved; validated from M2
 
 Each parser validates only its own top-level section, rejects unknown keys inside it, and ignores other top-level sections.
 
-- [ ] **Step 1:** `chat.test.ts`: accepts a minimal request; accepts `top_p`, `stop`, `stream_options`; rejects empty `messages`, `role:"tool"`, `max_tokens: 0` and `1.5`, `temperature: 2.5`, `top_p: 1.5`, five `stop` strings, and any unknown top-level field.
-- [ ] **Step 2:** `config.test.ts`: `example.yaml` parses with both functions; a data class naming an undefined tier throws `ConfigError` with `path` `router.data_classes.internal[1]`; `fallback_data_class` not in `data_classes` throws; an unknown key under `router` throws; `fallback_data_class` in the example is `restricted` (ADR 0007).
-- [ ] **Step 3:** `codes.test.ts`: `errorResponse("UPSTREAM_ERROR", "req-12345678")` has status 502, both headers and the exact body shape; every reason in `REASONS` has a status and a fixed message.
-- [ ] **Step 4:** `log.test.ts`: output is one JSON line per call; passing an `event` outside `LogEvent` is a type error (`// @ts-expect-error` test).
-- [ ] **Step 5:** Run → FAIL. Implement. Write both OpenAPI 3.1 files: router `POST /v1/chat/completions`, gateway `POST /v1/tiers/{tier}/chat/completions`, both `GET /healthz`, every status from the table for that app, the error body schema, the three headers.
-- [ ] **Step 6:** `scripts/gen-openapi.mjs` writes `components.schemas.ChatRequest` in both OpenAPI files from `z.toJSONSchema(ChatRequestSchema)` with the top-level `$schema` key removed. `openapi.test.ts`: every row in `REASONS` appears in the OpenAPI file of each app that emits or passes it through; running the generator leaves both files unchanged (no diff).
-- [ ] **Step 7:** Run → PASS. Commit `feat(contracts): chat, codes, config and logger contracts`.
+- [x] **Step 1:** `chat.test.ts`: accepts a minimal request; accepts `top_p`, `stop`, `stream_options`; rejects empty `messages`, `role:"tool"`, `max_tokens: 0` and `1.5`, `temperature: 2.5`, `top_p: 1.5`, five `stop` strings, and any unknown top-level field.
+- [x] **Step 2:** `config.test.ts`: `example.yaml` parses with both functions; a data class naming an undefined tier throws `ConfigError` with `path` `router.data_classes.internal[1]`; `fallback_data_class` not in `data_classes` throws; an unknown key under `router` throws; `fallback_data_class` in the example is `restricted` (ADR 0007).
+- [x] **Step 3:** `codes.test.ts`: `errorResponse("UPSTREAM_ERROR", "req-12345678")` has status 502, both headers and the exact body shape; every reason in `REASONS` has a status and a fixed message.
+- [x] **Step 4:** `log.test.ts`: output is one JSON line per call; passing an `event` outside `LogEvent` is a type error (`// @ts-expect-error` test).
+- [x] **Step 5:** Run → FAIL. Implement. Write both OpenAPI 3.1 files: router `POST /v1/chat/completions`, gateway `POST /v1/tiers/{tier}/chat/completions`, both `GET /healthz`, every status from the table for that app, the error body schema, the three headers.
+- [x] **Step 6:** `scripts/gen-openapi.mjs` writes `components.schemas.ChatRequest` in both OpenAPI files from `z.toJSONSchema(ChatRequestSchema)` with the top-level `$schema` key removed. `openapi.test.ts`: every row in `REASONS` appears in the OpenAPI file of each app that emits or passes it through; running the generator leaves both files unchanged (no diff).
+- [x] **Step 7:** Run → PASS. Commit `feat(contracts): chat, codes, config and logger contracts`.
 
 ### Task 3: Mock provider and config generator
 
@@ -192,12 +193,12 @@ Each parser validates only its own top-level section, rejects unknown keys insid
 
 **Produces:** `startMockProvider(opts: { port: number; timeScale?: number }): Promise<{ url: string; close(): Promise<void> }>`; CLI `npm run -w @llm-router/mock-provider start -- --port 8090`; `node scripts/gen-config.mjs [source.yaml]` writes `apps/router/config/router.yaml` and `apps/gateway/config/gateway.yaml` (default source `config/local.yaml` if present, else `config/example.yaml`).
 
-Mock behaviour: `POST /v1/chat/completions` in OpenAI format. Streaming sends five chunks `"mock-0 "` … `"mock-4 "` 20 ms apart (× `timeScale`), then `data: [DONE]`; non-streaming returns content `"mock-0 mock-1 mock-2 mock-3 mock-4 "`. Faults are armed out of band and never through request headers: `POST /__control/next-fault` with `{"mode": "before-first-token" | "mid-stream" | "slow-headers" | "stall" | "truncated-json"}` applies to the next request only; `POST /__control/reset` clears it. `before-first-token`: HTTP 500. `mid-stream`: close the socket after chunk 2. `slow-headers`: wait 15 s × `timeScale` before headers. `stall`: chunk 0 then silence for 40 s × `timeScale`. `truncated-json`: `stream:false` response declares the full `Content-Length`, sends half the body, then closes the socket.
+Mock behaviour: `POST /v1/chat/completions` in OpenAI format. Streaming sends five content chunks `"mock-0 "` … `"mock-4 "` 20 ms apart (× `timeScale`), a final chunk with `finish_reason: "stop"`, then `data: [DONE]`; non-streaming returns content `"mock-0 mock-1 mock-2 mock-3 mock-4 "`. Faults are armed out of band and never through request headers: `POST /__control/next-fault` with `{"mode": "before-first-token" | "mid-stream" | "slow-headers" | "stall" | "truncated-json"}` applies to the next request it can apply to (a mismatched request gets 409 and the fault stays armed); `POST /__control/reset` clears it and zeroes the counters; `GET /__control/stats` returns request and fault counts. `before-first-token`: HTTP 500. `mid-stream`: close the socket after chunk 2. `slow-headers`: wait 15 s × `timeScale` before headers. `stall`: chunk 0 then silence for 40 s × `timeScale`. `truncated-json`: `stream:false` response declares the full `Content-Length`, sends half the body, then closes the socket.
 
-- [ ] **Step 1:** Tests: streaming and non-streaming outputs as specified; each fault fires once and the following request is normal; control endpoints reject unknown modes with 400. Use `timeScale: 0.05` so the suite runs under 5 s.
-- [ ] **Step 2:** `gen-config.test.ts`: generated files contain only their own section and parse with Task 2 parsers.
-- [ ] **Step 3:** Run → FAIL. Implement with `node:http` only. Run → PASS.
-- [ ] **Step 4:** Commit `feat(mock-provider): deterministic fake with out-of-band faults; config generator`.
+- [x] **Step 1:** Tests: streaming and non-streaming outputs as specified; each fault fires once and the following request is normal; control endpoints reject unknown modes with 400. Use `timeScale: 0.05` so the suite runs under 5 s.
+- [x] **Step 2:** `gen-config.test.ts`: generated files contain only their own section and parse with Task 2 parsers.
+- [x] **Step 3:** Run → FAIL. Implement with `node:http` only. Run → PASS.
+- [x] **Step 4:** Commit `feat(mock-provider): deterministic fake with out-of-band faults; config generator`.
 
 ---
 
@@ -286,7 +287,7 @@ Manifest: variables `gateway_origin` (required, origin only) and the two router 
 Stack: Jaeger v2.23.0 (digest-pinned; OTLP HTTP 4318, query 16686); mock on 8090; gateway `spin up` on 3001 (`OTEL_SERVICE_NAME=llm-router-gateway`); router on 3000 (`OTEL_SERVICE_NAME=llm-router-edge`, `gateway_origin=http://127.0.0.1:3001`); a second router on 3002 with `gateway_origin` pointing at an unused port; both with `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces` (traces only; Jaeger does not accept metrics or logs) and `OTEL_BSP_SCHEDULE_DELAY=500`; short timeouts for tests, router always above gateway: gateway headers 1000 ms, idle 2000 ms, total 5000 ms; router headers 2000 ms, total 6000 ms. Each app's stdout and stderr go to `.stack/logs/<app>.log`. `wait-ready.sh` polls every `/healthz` and Jaeger for up to 60 s. Ports are local defaults, not committed hostnames.
 
 - [ ] **Step 1:** Tests: streamed request → five chunks, `[DONE]`, three headers; `stream:false` → joined content; armed `mid-stream` → error event, no `[DONE]`; armed `stall` → error event and close within 3 s; armed `slow-headers` → 502 `UPSTREAM_ERROR` within 3 s; armed `truncated-json` → 502 `UPSTREAM_ERROR`; router on 3002 → 502 `GATEWAY_UNAVAILABLE`; request sent with `traceparent: 00-<known 32-hex trace id>-<16-hex span id>-01` → `GET /api/traces/<trace id>` (poll up to 30 s) contains spans from both `llm-router-edge` and `llm-router-gateway`, and the router log line for that request carries the same `traceId` with `reason: STUB_DEFAULT_TIER`; after all tests, each log file first contains a `request_completed` line with a known test `requestId` (positive control), then neither contains `SECRET-PROMPT-7f3a`; last, with Jaeger stopped, a streamed request still succeeds (tracing failure never affects serving).
-- [ ] **Step 2:** Run locally on the lab host → FAIL before wiring, PASS after.
+- [ ] **Step 2:** Run locally on a dedicated test machine → FAIL before wiring, PASS after.
 - [ ] **Step 3:** CI job `integration` (needs `spin`): same Spin setup as the `spin` job, `npm ci`, `npm run gen:config`, build both apps, Jaeger as a digest-pinned service container, `stack-up.sh`, `wait-ready.sh`, `npm run test:e2e`, upload `.stack/logs` as an artifact on failure.
 - [ ] **Step 4:** Commit `test: end-to-end streaming, fault and trace tests in CI`. Owner action after the first green run: add `spin` and `integration` to required status checks.
 
@@ -306,7 +307,7 @@ Stack: Jaeger v2.23.0 (digest-pinned; OTLP HTTP 4318, query 16686); mock on 8090
 | Gate | Status | Evidence |
 |---|---|---|
 | Contract | Met | Task 2 OpenAPI files; status-table and schema-equality contract tests |
-| SLO | Partial | Provisional router-added p95 TTFB target in the router README, set from measured data and checked by k6 thresholds in Task 9, run by hand on the lab host; CI load runs and final targets in M3 |
+| SLO | Partial | Provisional router-added p95 TTFB target in the router README, set from measured data and checked by k6 thresholds in Task 9, run by hand on a dedicated test machine; CI load runs and final targets in M3 |
 | Failure mode | Met | Tasks 5, 7, 8: five provider faults, gateway unreachable and trace collector down, unit and end to end |
 | Observability | Partial | Traces across both apps (Task 8); prompt-free structured logs in both apps, asserted on real stdout with a positive control; metrics not collected until M3 |
 | Tests in CI | Met after owner action | `checks` and `integration` jobs; required-check setting is an owner action |

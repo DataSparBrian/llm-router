@@ -1,24 +1,69 @@
 import { expect, test } from "vitest";
 import { createLogger } from "../src/log.ts";
 
-test("each call writes one JSON line with the given fields", () => {
+function capture() {
   const lines: string[] = [];
   const log = createLogger((line) => lines.push(line));
+  const parsed = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  return { lines, log, parsed };
+}
+
+test("each call writes one JSON line with the given fields", () => {
+  const { lines, log, parsed } = capture();
   log.info({ requestId: "req-12345678", event: "route_decided", tier: "small" });
   log.error({ requestId: "req-12345678", event: "request_failed", reason: "UPSTREAM_ERROR" });
 
   expect(lines).toHaveLength(2);
   expect(lines.every((line) => !line.includes("\n"))).toBe(true);
-  const first = JSON.parse(lines[0] ?? "") as Record<string, unknown>;
-  expect(first).toMatchObject({ level: "info", requestId: "req-12345678", event: "route_decided" });
-  const second = JSON.parse(lines[1] ?? "") as Record<string, unknown>;
-  expect(second).toMatchObject({ level: "error", reason: "UPSTREAM_ERROR" });
+  expect(parsed()[0]).toMatchObject({ level: "info", requestId: "req-12345678", tier: "small" });
+  expect(parsed()[1]).toMatchObject({ level: "error", reason: "UPSTREAM_ERROR" });
 });
 
-test("only named events are accepted, so free text cannot be logged", () => {
-  const log = createLogger(() => undefined);
+test("only allow-listed fields are written; extra runtime fields are dropped", () => {
+  const { log, parsed } = capture();
+  const sneaky = {
+    requestId: "req-12345678",
+    event: "request_received",
+    prompt: "SECRET-PROMPT-7f3a",
+    level: "debug",
+    time: "forged",
+  } as unknown as Parameters<typeof log.info>[0];
+  log.info(sneaky);
+
+  const line = parsed()[0] ?? {};
+  expect(JSON.stringify(line)).not.toContain("SECRET-PROMPT-7f3a");
+  expect(line.level).toBe("info");
+  expect(line.time).not.toBe("forged");
+  expect(Object.keys(line).sort()).toEqual(["event", "level", "requestId", "time"]);
+});
+
+test("free-form strings in typed fields are replaced, not written", () => {
+  const { log, parsed } = capture();
+  const bad = {
+    requestId: "SECRET-PROMPT-7f3a and more words",
+    traceId: "not-a-trace-id",
+    event: "the prompt was hello",
+    tier: "Small Tier!",
+    reason: "MADE_UP",
+    status: 2.5,
+    durationMs: -1,
+  } as unknown as Parameters<typeof log.info>[0];
+  log.info(bad);
+
+  const line = parsed()[0] ?? {};
+  expect(JSON.stringify(line)).not.toContain("SECRET-PROMPT");
+  expect(line).toMatchObject({ requestId: "invalid", event: "invalid", tier: "invalid" });
+  expect(line).not.toHaveProperty("traceId");
+  expect(line).not.toHaveProperty("reason");
+  expect(line).not.toHaveProperty("status");
+  expect(line).not.toHaveProperty("durationMs");
+});
+
+test("only named events compile, so free text is a type error", () => {
+  const { log, lines } = capture();
   // @ts-expect-error: "prompt was hello" is not a LogEvent
   log.info({ requestId: "req-12345678", event: "prompt was hello" });
   // @ts-expect-error: unknown fields such as message are not allowed
   log.info({ requestId: "req-12345678", event: "request_received", message: "hello" });
+  expect(lines).toHaveLength(2);
 });

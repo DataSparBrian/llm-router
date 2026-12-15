@@ -19,3 +19,13 @@ test("an invalid source is refused instead of written", () => {
     "router.data_classes.restricted[0]",
   );
 });
+
+test("every router tier must exist in the gateway section", () => {
+  const missing = example.replace(/ {4}large: \{ origin_variable: tier_large_origin.*\n/, "");
+  expect(missing).not.toBe(example);
+  expect(() => splitConfig(missing)).toThrow("gateway.tiers.large");
+});
+
+test("an empty source is a ConfigError, not a crash", () => {
+  expect(() => splitConfig("")).toThrow("router");
+});

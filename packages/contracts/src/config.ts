@@ -13,6 +13,8 @@ export class ConfigError extends Error {
 
 const name = z.string().regex(/^[a-z][a-z0-9_]*$/);
 
+const has = (record: object, key: string): boolean => Object.hasOwn(record, key);
+
 export const RouterConfigSchema = z
   .strictObject({
     tiers: z.record(name, z.strictObject({})),
@@ -20,23 +22,46 @@ export const RouterConfigSchema = z
     fallback_data_class: name,
   })
   .superRefine((config, ctx) => {
+    if (Object.keys(config.tiers).length === 0) {
+      ctx.addIssue({ code: "custom", message: "at least one tier is required", path: ["tiers"] });
+    }
     for (const [dataClass, tiers] of Object.entries(config.data_classes)) {
       tiers.forEach((tier, index) => {
-        if (!(tier in config.tiers)) {
+        if (!has(config.tiers, tier)) {
           ctx.addIssue({
             code: "custom",
             message: `unknown tier "${tier}"`,
             path: ["data_classes", dataClass, index],
           });
+        } else if (tiers.indexOf(tier) !== index) {
+          ctx.addIssue({
+            code: "custom",
+            message: `tier "${tier}" is listed twice`,
+            path: ["data_classes", dataClass, index],
+          });
         }
       });
     }
-    if (!(config.fallback_data_class in config.data_classes)) {
+    if (!has(config.data_classes, config.fallback_data_class)) {
       ctx.addIssue({
         code: "custom",
         message: "must name a data class",
         path: ["fallback_data_class"],
       });
+      return;
+    }
+    // ADR 0013: the fallback class must be the most restrictive. Every tier it allows
+    // must also be allowed by every other data class.
+    const fallbackTiers = config.data_classes[config.fallback_data_class] ?? [];
+    for (const [dataClass, tiers] of Object.entries(config.data_classes)) {
+      if (!fallbackTiers.every((tier) => tiers.includes(tier))) {
+        ctx.addIssue({
+          code: "custom",
+          message: `must be the most restrictive class, but allows a tier that "${dataClass}" does not`,
+          path: ["fallback_data_class"],
+        });
+        return;
+      }
     }
   });
 
@@ -72,7 +97,7 @@ function parseSection<T>(yamlText: string, section: string, schema: z.ZodType<T>
     throw new ConfigError("(document)", "not valid YAML");
   }
   const value: unknown =
-    typeof document === "object" && document !== null
+    typeof document === "object" && document !== null && Object.hasOwn(document, section)
       ? (document as Record<string, unknown>)[section]
       : undefined;
   if (value === undefined) throw new ConfigError(section, "section is missing");

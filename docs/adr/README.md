@@ -14,5 +14,6 @@
 | [0010](0010-no-semantic-response-cache.md) | No semantic response cache | Accepted |
 | [0011](0011-lanes-are-token-scoped-entitlements.md) | Lanes are token-scoped entitlements | Accepted |
 | [0012](0012-build-order-walking-skeleton-first.md) | Build order: walking skeleton first | Accepted |
+| [0013](0013-config-validation-enforces-the-fallback-rule.md) | Config validation enforces the fallback rule | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

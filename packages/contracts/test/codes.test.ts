@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { HEADER, REASONS, errorResponse, type ReasonCode } from "../src/codes.ts";
+import {
+  HEADER,
+  REASONS,
+  REQUEST_ID_PATTERN,
+  errorResponse,
+  type ReasonCode,
+} from "../src/codes.ts";
 
 describe("reason codes", () => {
   test("errorResponse builds the fixed status, headers and body", async () => {
@@ -17,6 +23,24 @@ describe("reason codes", () => {
     });
   });
 
+  test("405 responses can carry the Allow header (RFC 9110)", () => {
+    const response = errorResponse("METHOD_NOT_ALLOWED", "req-12345678", { allow: "POST" });
+    expect(response.headers.get("allow")).toBe("POST");
+  });
+
+  test("an invalid request id is replaced instead of crashing or being echoed", async () => {
+    const response = errorResponse("INTERNAL_ERROR", "bad\nid");
+    expect(response.headers.get(HEADER.requestId)).toBe("invalid");
+    const body = (await response.json()) as { error: { request_id: string } };
+    expect(body.error.request_id).toBe("invalid");
+    expect(REQUEST_ID_PATTERN.test("req-12345678")).toBe(true);
+  });
+
+  test("success reasons cannot be turned into error responses", () => {
+    // @ts-expect-error: STUB_DEFAULT_TIER is a 200 reason, not an error
+    expect(() => errorResponse("STUB_DEFAULT_TIER", "req-12345678")).toThrow();
+  });
+
   test("every reason has a status, a fixed message and at least one app", () => {
     for (const [code, row] of Object.entries(REASONS)) {
       expect(row.status, code).toBeGreaterThanOrEqual(200);
@@ -25,23 +49,27 @@ describe("reason codes", () => {
     }
   });
 
-  test("the table matches the plan", () => {
-    const statuses = Object.fromEntries(
-      Object.entries(REASONS).map(([code, row]) => [code, row.status]),
+  test("the table matches the plan: status, emitter and pass-through", () => {
+    const table = Object.fromEntries(
+      Object.entries(REASONS).map(([code, row]) => [
+        code,
+        [row.status, [...row.emittedBy].join("+"), [...row.passedThroughBy].join("+")],
+      ]),
     );
-    expect(statuses).toEqual({
-      STUB_DEFAULT_TIER: 200,
-      INVALID_REQUEST: 400,
-      NOT_FOUND: 404,
-      UNKNOWN_TIER: 404,
-      METHOD_NOT_ALLOWED: 405,
-      BODY_TOO_LARGE: 413,
-      CONFIG_INVALID: 500,
-      INTERNAL_ERROR: 500,
-      UPSTREAM_ERROR: 502,
-      GATEWAY_UNAVAILABLE: 502,
-      GATEWAY_ERROR: 502,
-      NO_ALLOWED_TIER: 503,
-    } satisfies Record<ReasonCode, number>);
+    expect(table).toEqual({
+      STUB_DEFAULT_TIER: [200, "router", ""],
+      FORWARDED: [200, "gateway", ""],
+      INVALID_REQUEST: [400, "router+gateway", ""],
+      NOT_FOUND: [404, "router+gateway", ""],
+      UNKNOWN_TIER: [404, "gateway", ""],
+      METHOD_NOT_ALLOWED: [405, "router+gateway", ""],
+      BODY_TOO_LARGE: [413, "router", ""],
+      CONFIG_INVALID: [500, "router+gateway", ""],
+      INTERNAL_ERROR: [500, "router+gateway", ""],
+      UPSTREAM_ERROR: [502, "gateway", "router"],
+      GATEWAY_UNAVAILABLE: [502, "router", ""],
+      GATEWAY_ERROR: [502, "router", ""],
+      NO_ALLOWED_TIER: [503, "router", ""],
+    } satisfies Record<ReasonCode, unknown>);
   });
 });

@@ -1,5 +1,6 @@
+import { request as httpRequest } from "node:http";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { startMockProvider } from "../src/server.ts";
+import { CHUNKS, startMockProvider } from "../src/server.ts";
 
 let mock: Awaited<ReturnType<typeof startMockProvider>>;
 
@@ -12,14 +13,14 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await fetch(`${mock.url}/__control/reset`, { method: "POST" });
+  expect((await control("reset")).status).toBe(204);
 });
 
 const chatBody = (stream: boolean) =>
   JSON.stringify({ messages: [{ role: "user", content: "hi" }], stream });
 
-function chat(stream: boolean, signal?: AbortSignal): Promise<Response> {
-  return fetch(`${mock.url}/v1/chat/completions`, {
+function chat(stream: boolean, signal?: AbortSignal, base = mock.url): Promise<Response> {
+  return fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: chatBody(stream),
@@ -27,70 +28,105 @@ function chat(stream: boolean, signal?: AbortSignal): Promise<Response> {
   });
 }
 
-function arm(mode: string): Promise<Response> {
-  return fetch(`${mock.url}/__control/next-fault`, {
-    method: "POST",
+function control(path: string, body?: unknown, method = "POST"): Promise<Response> {
+  return fetch(`${mock.url}/__control/${path}`, {
+    method,
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode }),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
 
-// Extracts the content deltas and the [DONE] marker from an SSE body.
-function sseEvents(text: string): string[] {
-  return text
-    .split("\n\n")
-    .filter((block) => block.startsWith("data: "))
-    .map((block) => block.slice("data: ".length))
-    .map((data) => {
-      if (data === "[DONE]") return data;
-      const parsed = JSON.parse(data) as { choices: { delta: { content?: string } }[] };
-      return parsed.choices[0]?.delta.content ?? "";
-    });
+const arm = (mode: string) => control("next-fault", { mode });
+
+async function stats(): Promise<{
+  chat_requests: number;
+  faults_fired: number;
+  armed: string | null;
+}> {
+  return (await (await control("stats", undefined, "GET")).json()) as {
+    chat_requests: number;
+    faults_fired: number;
+    armed: string | null;
+  };
 }
 
-const CHUNKS = ["mock-0 ", "mock-1 ", "mock-2 ", "mock-3 ", "mock-4 "];
+// Content deltas and the [DONE] marker from an SSE body; events without content are skipped.
+function sseContent(text: string): string[] {
+  const out: string[] = [];
+  for (const block of text.split("\n\n")) {
+    if (!block.startsWith("data: ")) continue;
+    const data = block.slice("data: ".length);
+    if (data === "[DONE]") {
+      out.push(data);
+      continue;
+    }
+    const parsed = JSON.parse(data) as { choices: { delta: { content?: string } }[] };
+    const content = parsed.choices[0]?.delta.content;
+    if (content !== undefined) out.push(content);
+  }
+  return out;
+}
+
+// Reads a streaming body until it ends or breaks, returning what arrived and whether it broke.
+async function drain(response: Response): Promise<{ text: string; broke: boolean }> {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const part = await reader?.read();
+      if (!part || part.done) return { text, broke: false };
+      text += decoder.decode(part.value, { stream: true });
+    }
+  } catch {
+    return { text, broke: true };
+  }
+}
+
+async function expectNormalStream() {
+  const response = await chat(true);
+  expect(response.status).toBe(200);
+  expect(sseContent(await response.text())).toEqual([...CHUNKS, "[DONE]"]);
+}
 
 describe("normal answers", () => {
-  test("streaming sends five chunks in order, then [DONE]", async () => {
+  test("streaming sends five content chunks, a stop chunk, then [DONE]", async () => {
     const response = await chat(true);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("text/event-stream");
-    expect(sseEvents(await response.text())).toEqual([...CHUNKS, "[DONE]"]);
+    const text = await response.text();
+    expect(sseContent(text)).toEqual([...CHUNKS, "[DONE]"]);
+    expect(text).toContain('"finish_reason":"stop"');
   });
 
-  test("non-streaming returns the joined content as one JSON body", async () => {
+  test("non-streaming returns the joined content, model and usage", async () => {
     const response = await chat(false);
     expect(response.headers.get("content-type")).toBe("application/json");
-    const body = (await response.json()) as { choices: { message: { content: string } }[] };
+    const body = (await response.json()) as {
+      model: string;
+      usage: { total_tokens: number };
+      choices: { message: { content: string }; finish_reason: string }[];
+    };
     expect(body.choices[0]?.message.content).toBe(CHUNKS.join(""));
+    expect(body.choices[0]?.finish_reason).toBe("stop");
+    expect(body.model).toBe("mock-model");
+    expect(body.usage.total_tokens).toBeGreaterThan(0);
   });
 });
 
-describe("faults armed out of band", () => {
-  test("before-first-token answers 500, and only once", async () => {
+describe("faults armed out of band, each firing exactly once", () => {
+  test("before-first-token answers 500", async () => {
     expect((await arm("before-first-token")).status).toBe(204);
     expect((await chat(true)).status).toBe(500);
-    expect((await chat(true)).status).toBe(200);
+    await expectNormalStream();
   });
 
-  test("mid-stream closes the connection after chunk 2", async () => {
+  test("mid-stream breaks the connection after content chunk 2", async () => {
     await arm("mid-stream");
-    const response = await chat(true);
-    const reader = response.body?.getReader();
-    const decoder = new TextDecoder();
-    let received = "";
-    let failed = false;
-    try {
-      for (;;) {
-        const part = await reader?.read();
-        if (!part || part.done) break;
-        received += decoder.decode(part.value);
-      }
-    } catch {
-      failed = true;
-    }
-    expect(failed).toBe(true);
-    expect(sseEvents(received)).toEqual(CHUNKS.slice(0, 3));
+    const { text, broke } = await drain(await chat(true));
+    expect(broke).toBe(true);
+    expect(sseContent(text)).toEqual(CHUNKS.slice(0, 3));
+    await expectNormalStream();
   });
 
   test("slow-headers delays the response headers", async () => {
@@ -98,8 +134,8 @@ describe("faults armed out of band", () => {
     const started = Date.now();
     const response = await chat(true);
     expect(Date.now() - started).toBeGreaterThanOrEqual(700); // 15 s x 0.05
-    expect(response.status).toBe(200);
-    await response.text();
+    expect(sseContent(await response.text())).toEqual([...CHUNKS, "[DONE]"]);
+    await expectNormalStream();
   });
 
   test("stall sends chunk 0, then nothing", async () => {
@@ -108,34 +144,129 @@ describe("faults armed out of band", () => {
     const response = await chat(true, controller.signal);
     const reader = response.body?.getReader();
     const first = await reader?.read();
-    expect(sseEvents(new TextDecoder().decode(first?.value))).toEqual([CHUNKS[0]]);
+    expect(sseContent(new TextDecoder().decode(first?.value))).toEqual([CHUNKS[0]]);
     const next = await Promise.race([
       reader?.read().then(() => "data"),
-      new Promise((resolve) =>
+      new Promise((resolve) => {
         setTimeout(() => {
           resolve("silence");
-        }, 300),
-      ),
+        }, 300);
+      }),
     ]);
     expect(next).toBe("silence");
     controller.abort();
+    await expectNormalStream();
   });
 
-  test("truncated-json cuts a non-streaming body short", async () => {
+  test("truncated-json declares the full length but sends exactly half, then breaks", async () => {
     await arm("truncated-json");
-    const response = await chat(false);
-    expect(response.status).toBe(200);
-    await expect(response.text()).rejects.toThrow();
+    const port = new URL(mock.url).port;
+    const result = await new Promise<{ declared: number; received: number; broke: boolean }>(
+      (resolve) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port,
+            path: "/v1/chat/completions",
+            method: "POST",
+            headers: { "content-type": "application/json" },
+          },
+          (res) => {
+            let received = 0;
+            const declared = Number(res.headers["content-length"]);
+            res.on("data", (chunk: Buffer) => {
+              received += chunk.length;
+            });
+            res.on("end", () => {
+              resolve({ declared, received, broke: false });
+            });
+            res.on("error", () => {
+              resolve({ declared, received, broke: true });
+            });
+            res.on("aborted", () => {
+              resolve({ declared, received, broke: true });
+            });
+          },
+        );
+        req.end(chatBody(false));
+      },
+    );
+    expect(result.broke).toBe(true);
+    expect(result.declared).toBeGreaterThan(0);
+    expect(result.received).toBe(Math.floor(result.declared / 2));
+    expect((await chat(false)).status).toBe(200);
   });
+});
 
-  test("an unknown fault mode is rejected", async () => {
-    expect((await arm("explode")).status).toBe(400);
-  });
-
-  test("control calls do not consume an armed fault", async () => {
+describe("control endpoint", () => {
+  test("reset clears an armed fault", async () => {
     await arm("before-first-token");
-    await arm("explode");
+    expect((await control("reset")).status).toBe(204);
+    await expectNormalStream();
+  });
+
+  test("an unknown fault mode is rejected and does not disturb the armed one", async () => {
+    await arm("before-first-token");
+    expect((await arm("explode")).status).toBe(400);
     expect((await chat(true)).status).toBe(500);
+  });
+
+  test("unknown control paths answer 404 and arm nothing", async () => {
+    expect((await control("whatever", { mode: "before-first-token" })).status).toBe(404);
+    await expectNormalStream();
+  });
+
+  test.each([
+    ["mid-stream", false],
+    ["stall", false],
+    ["truncated-json", true],
+  ])(
+    "a %s fault does not apply when stream=%s: 409, and the fault stays armed",
+    async (mode, stream) => {
+      await arm(mode);
+      const response = await chat(stream);
+      expect(response.status).toBe(409);
+      expect((await stats()).armed).toBe(mode);
+    },
+  );
+
+  test("stats count chat requests and fired faults, and reset zeroes them", async () => {
+    await arm("before-first-token");
+    await chat(true);
+    await (await chat(false)).text();
+    expect(await stats()).toEqual({ chat_requests: 2, faults_fired: 1, armed: null });
+    await control("reset");
+    expect(await stats()).toEqual({ chat_requests: 0, faults_fired: 0, armed: null });
+  });
+});
+
+describe("lifecycle", () => {
+  test("close() during a stall returns promptly and leaves no timers running", async () => {
+    const own = await startMockProvider({ port: 0, timeScale: 1 });
+    await fetch(`${own.url}/__control/next-fault`, {
+      method: "POST",
+      body: JSON.stringify({ mode: "stall" }),
+    });
+    const response = await chat(true, undefined, own.url);
+    await response.body?.getReader().read();
+    const started = Date.now();
+    await own.close();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(own.pendingTimers()).toBe(0);
+  });
+
+  test("a port that is already in use rejects instead of hanging", async () => {
+    const port = Number(new URL(mock.url).port);
+    await expect(startMockProvider({ port })).rejects.toThrow(/EADDRINUSE/);
+  });
+
+  test.each([
+    [{ port: -1 }],
+    [{ port: 70000 }],
+    [{ port: 0, timeScale: Number.NaN }],
+    [{ port: 0, timeScale: 0 }],
+  ])("invalid options %j are rejected", async (options) => {
+    await expect(startMockProvider(options)).rejects.toThrow(/invalid/);
   });
 });
 
