@@ -56,3 +56,14 @@ describe("ChatRequestSchema", () => {
     expect(accepts({ ...minimal, modle: "typo" })).toBe(false);
   });
 });
+
+describe("common client fields", () => {
+  test("accepts user, max_completion_tokens and n = 1", () => {
+    expect(accepts({ ...minimal, user: "u-1", max_completion_tokens: 50, n: 1 })).toBe(true);
+  });
+
+  test("rejects n other than 1 and max_tokens above the cap", () => {
+    expect(accepts({ ...minimal, n: 2 })).toBe(false);
+    expect(accepts({ ...minimal, max_tokens: 1_000_001 })).toBe(false);
+  });
+});

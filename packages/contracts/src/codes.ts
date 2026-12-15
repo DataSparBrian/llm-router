@@ -4,6 +4,13 @@ export const HEADER = {
   reason: "x-llm-router-reason",
 } as const;
 
+// Request ids are echoed in headers and logs, so only this shape is ever accepted.
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+
+export function isValidRequestId(value: string): boolean {
+  return REQUEST_ID_PATTERN.test(value);
+}
+
 type App = "router" | "gateway";
 
 type ReasonRow = {
@@ -19,6 +26,12 @@ export const REASONS = {
     status: 200,
     message: "Routed to the default tier.",
     emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  FORWARDED: {
+    status: 200,
+    message: "Forwarded to the provider.",
+    emittedBy: ["gateway"],
     passedThroughBy: [],
   },
   INVALID_REQUEST: {
@@ -91,17 +104,40 @@ export const REASONS = {
 
 export type ReasonCode = keyof typeof REASONS;
 
-export function errorBody(reason: ReasonCode, requestId: string) {
-  return { error: { code: reason, message: REASONS[reason].message, request_id: requestId } };
+// Reasons whose status is an error (400 or above). Success reasons cannot build an error body.
+export type ErrorReason = {
+  [K in ReasonCode]: (typeof REASONS)[K]["status"] extends 200 ? never : K;
+}[ReasonCode];
+
+export function isReasonCode(value: unknown): value is ReasonCode {
+  return typeof value === "string" && Object.hasOwn(REASONS, value);
 }
 
-export function errorResponse(reason: ReasonCode, requestId: string): Response {
+export function safeRequestId(requestId: string): string {
+  return isValidRequestId(requestId) ? requestId : "invalid";
+}
+
+export function errorBody(reason: ErrorReason, requestId: string) {
+  return {
+    error: { code: reason, message: REASONS[reason].message, request_id: safeRequestId(requestId) },
+  };
+}
+
+export function errorResponse(
+  reason: ErrorReason,
+  requestId: string,
+  options: { allow?: string } = {},
+): Response {
+  const row = REASONS[reason];
+  if (row.status < 400) throw new Error(`${reason} is not an error reason`);
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    [HEADER.requestId]: safeRequestId(requestId),
+    [HEADER.reason]: reason,
+  };
+  if (options.allow !== undefined) headers.allow = options.allow;
   return new Response(JSON.stringify(errorBody(reason, requestId)), {
-    status: REASONS[reason].status,
-    headers: {
-      "content-type": "application/json",
-      [HEADER.requestId]: requestId,
-      [HEADER.reason]: reason,
-    },
+    status: row.status,
+    headers,
   });
 }

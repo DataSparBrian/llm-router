@@ -1,5 +1,8 @@
+import { builtinModules } from "node:module";
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
+
+const runtimeMessage = "Runtime code runs in Spin (WebAssembly), where Node.js APIs do not exist.";
 
 export default tseslint.config(
   { ignores: ["**/node_modules/**", "**/dist/**", "**/build/**", "**/.spin/**", "spike/**"] },
@@ -14,12 +17,28 @@ export default tseslint.config(
     },
   },
   {
-    // Runtime code runs inside Spin (WebAssembly), where Node.js modules do not exist.
+    // Runtime source for Spin: no Node.js modules (with or without the node: prefix) or globals.
     files: ["packages/contracts/src/**/*.ts", "apps/*/src/**/*.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
-        { patterns: [{ group: ["node:*"], message: "Runtime code runs in Spin, not Node.js." }] },
+        {
+          paths: builtinModules.map((name) => ({ name, message: runtimeMessage })),
+          patterns: [{ group: ["node:*"], message: runtimeMessage }],
+        },
+      ],
+      "no-restricted-globals": [
+        "error",
+        ...[
+          "Buffer",
+          "process",
+          "require",
+          "module",
+          "global",
+          "__dirname",
+          "__filename",
+          "setImmediate",
+        ].map((name) => ({ name, message: runtimeMessage })),
       ],
     },
   },

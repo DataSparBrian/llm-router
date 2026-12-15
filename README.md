@@ -2,7 +2,7 @@
 
 An enterprise LLM routing platform: one endpoint, compatible with a documented subset of the OpenAI chat-completions API, in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
 
-Status: design complete, implementation starting. See [the roadmap](docs/roadmap.md).
+Status: milestone M0 (foundation) complete; M1 (walking skeleton) in progress. See [the roadmap](docs/roadmap.md).
 
 ## What it does
 
@@ -29,6 +29,21 @@ Phases before Decide only remove options. Decide ranks what is left and picks on
 
 Decisions and their reasons are recorded in [docs/adr](docs/adr/).
 
+## API
+
+`POST /v1/chat/completions` accepts this subset of the OpenAI request: `model`, `messages` (roles `system`, `user`, `assistant`; string content), `stream`, `stream_options.include_usage`, `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `stop`, `n` (1 only) and `user`. Any other field is rejected with 400, so typos never pass silently. The full contract, including every status and reason code, is in [packages/contracts/openapi](packages/contracts/openapi/).
+
+## Quick start
+
+Requires Node.js 22.18 or later.
+
+```sh
+npm ci
+npm run lint && npm run typecheck && npm test
+npm run gen:config              # writes each app's config from config/example.yaml
+npm run -w @llm-router/mock-provider start -- --port 8090   # fake model server for local runs
+```
+
 ## Repository layout
 
 | Path | Contents |
@@ -36,7 +51,10 @@ Decisions and their reasons are recorded in [docs/adr](docs/adr/).
 | `docs/roadmap.md` | Milestones, build order, definition of done |
 | `docs/adr/` | Architecture decision records |
 | `docs/plans/` | Per-milestone implementation plans |
-| `config/example.yaml` | Shape of tenant and tier configuration (no real endpoints) |
+| `packages/contracts/` | Request schema, status and reason codes, config schemas, logger, OpenAPI files |
+| `packages/mock-provider/` | Deterministic fake model server with switchable faults, for tests |
+| `scripts/` | Config and OpenAPI generators |
+| `config/example.yaml` | Shape of the configuration (placeholder values only) |
 
 ## License
 

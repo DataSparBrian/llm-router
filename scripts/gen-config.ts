@@ -5,17 +5,29 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
-import { parseGatewayConfig, parseRouterConfig } from "../packages/contracts/src/config.ts";
+import {
+  ConfigError,
+  parseGatewayConfig,
+  parseRouterConfig,
+} from "../packages/contracts/src/config.ts";
 
 const root = new URL("../", import.meta.url);
 
+// The two apps load separate files, so this is where the cross-file rule is enforced:
+// every tier the router can choose must be one the gateway knows how to reach (ADR 0013).
 export function splitConfig(yamlText: string): { router: string; gateway: string } {
+  const routerConfig = parseRouterConfig(yamlText);
+  const gatewayConfig = parseGatewayConfig(yamlText);
+  for (const tier of Object.keys(routerConfig.tiers)) {
+    if (!Object.hasOwn(gatewayConfig.tiers, tier)) {
+      throw new ConfigError(`gateway.tiers.${tier}`, "router tier is missing from the gateway");
+    }
+  }
   const document = parse(yamlText) as Record<string, unknown>;
-  const router = stringify({ router: document.router });
-  const gateway = stringify({ gateway: document.gateway });
-  parseRouterConfig(router);
-  parseGatewayConfig(gateway);
-  return { router, gateway };
+  return {
+    router: stringify({ router: document.router }),
+    gateway: stringify({ gateway: document.gateway }),
+  };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

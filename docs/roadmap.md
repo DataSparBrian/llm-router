@@ -1,6 +1,6 @@
 # llm-router roadmap
 
-Status: accepted 2026-12-15 (build order: ADR 0012). Source of design truth: the "llm-router enterprise design" deck (speaker notes) until ADRs in `docs/adr/` supersede it.
+Status: accepted 2026-12-15 (build order: ADR 0012). Design decisions are recorded in `docs/adr/`; open decisions are listed below against the milestone that settles them.
 
 ## How this plan works
 
@@ -27,7 +27,7 @@ Status: accepted 2026-12-15 (build order: ADR 0012). Source of design truth: the
 |---|---|---|
 | Local | Development (`spin up`, Docker Compose for services) | Mock provider |
 | CI | Every PR | Mock provider (deterministic, OpenAI-compatible) |
-| Lab | Real-world proof and load tests | Self-hosted OpenAI-compatible server and one hosted provider, set in untracked config |
+| Test machine | Real-world proof and load tests on a dedicated machine | Self-hosted OpenAI-compatible server and one hosted provider, set in untracked config |
 
 No hostnames, addresses or keys are committed. `config/example.yaml` shows the shape.
 
@@ -60,4 +60,4 @@ flowchart LR
 | M7 | Provider gateway | Canonical schema, adapters (OpenAI-compatible, one hosted provider), retry only before first token, idempotency keys | Provider killed mid-request: retry before first token, clean error after | none |
 | M8 | Output DLP | Separate service checking each streamed chunk | Credential-shaped output caught; router bug cannot bypass it | redact or end the stream |
 | M9 | Residency | Per-tenant hostnames, region-scoped keys and deployment, two simulated regions | Wrong-region request forwarded still encrypted or rejected; no cross-region logs | location return path |
-| M10 | Hardening and showcase | Full-system load and chaos runs, runbooks, deck exported to `docs/`, README walkthrough | Results published in the repo | none |
+| M10 | Hardening and showcase | Full-system load and chaos runs, runbooks, architecture presentation in `docs/`, README walkthrough | Results published in the repo | none |

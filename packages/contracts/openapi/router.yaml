@@ -19,9 +19,12 @@ paths:
           description: Streamed (text/event-stream) or complete (application/json) answer.
           x-reasons: [ STUB_DEFAULT_TIER ]
           headers:
-            x-request-id: { $ref: "#/components/headers/RequestId" }
-            x-llm-router-reason: { $ref: "#/components/headers/Reason" }
-            x-llm-router-tier: { $ref: "#/components/headers/Tier" }
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+            x-llm-router-tier:
+              $ref: "#/components/headers/Tier"
           content:
             text/event-stream:
               schema: { type: string }
@@ -31,22 +34,47 @@ paths:
           description: Body is not JSON or fails the schema.
           x-reasons: [ INVALID_REQUEST ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "413":
           description: Request body over 1 MiB.
           x-reasons: [ BODY_TOO_LARGE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "500":
           description: Configuration missing or invalid, or an unexpected error.
           x-reasons: [ CONFIG_INVALID, INTERNAL_ERROR ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "502":
           description: The gateway or the provider failed.
           x-reasons: [ GATEWAY_UNAVAILABLE, GATEWAY_ERROR, UPSTREAM_ERROR ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "503":
           description: The request's data class allows no tier.
           x-reasons: [ NO_ALLOWED_TIER ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
   /healthz:
     get:
       operationId: health
@@ -55,25 +83,39 @@ paths:
           description: The service is running. Does not read configuration.
           content:
             application/json:
-              schema: { type: object, properties: { status: { const: ok } } }
+              schema: { type: object, required: [ status ], properties: { status: { const: ok } } }
 x-unrouted-responses:
   "404":
     description: Unknown path.
     x-reasons: [ NOT_FOUND ]
+    headers:
+      x-request-id:
+        $ref: "#/components/headers/RequestId"
+      x-llm-router-reason:
+        $ref: "#/components/headers/Reason"
   "405":
     description: Known path, wrong method.
     x-reasons: [ METHOD_NOT_ALLOWED ]
+    headers:
+      x-request-id:
+        $ref: "#/components/headers/RequestId"
+      x-llm-router-reason:
+        $ref: "#/components/headers/Reason"
 components:
   headers:
     RequestId:
-      description: Request identifier; an inbound value matching ^[A-Za-z0-9-]{8,64}$ is reused.
-      schema: { type: string }
+      description: Request identifier. An inbound value matching ^[A-Za-z0-9-]{8,64}$ is reused.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9-]{8,64}$
     Reason:
       description: Reason code for the outcome.
-      schema: { type: string }
+      schema:
+        type: string
     Tier:
       description: Tier chosen for the request.
-      schema: { type: string }
+      schema:
+        type: string
   schemas:
     Error:
       type: object
@@ -83,7 +125,20 @@ components:
           type: object
           required: [ code, message, request_id ]
           properties:
-            code: { type: string }
+            code:
+              type: string
+              enum:
+                - INVALID_REQUEST
+                - NOT_FOUND
+                - UNKNOWN_TIER
+                - METHOD_NOT_ALLOWED
+                - BODY_TOO_LARGE
+                - CONFIG_INVALID
+                - INTERNAL_ERROR
+                - UPSTREAM_ERROR
+                - GATEWAY_UNAVAILABLE
+                - GATEWAY_ERROR
+                - NO_ALLOWED_TIER
             message: { type: string }
             request_id: { type: string }
     ChatRequest:
@@ -122,7 +177,17 @@ components:
         max_tokens:
           type: integer
           minimum: 1
-          maximum: 9007199254740991
+          maximum: 1000000
+        max_completion_tokens:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        n:
+          type: number
+          const: 1
+        user:
+          type: string
+          maxLength: 256
         temperature:
           type: number
           minimum: 0

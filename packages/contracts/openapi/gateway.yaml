@@ -22,28 +22,55 @@ paths:
       responses:
         "200":
           description: Provider answer, streamed or complete.
+          x-reasons:
+            - FORWARDED
           content:
             text/event-stream:
               schema: { type: string }
             application/json:
               schema: { type: object }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "400":
           description: Body is not JSON or fails the schema.
           x-reasons: [ INVALID_REQUEST ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "404":
           description: Tier not in gateway configuration.
           x-reasons: [ UNKNOWN_TIER ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "500":
           description: Configuration missing or invalid, or an unexpected error.
           x-reasons: [ CONFIG_INVALID, INTERNAL_ERROR ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "502":
           description: >-
             Provider non-2xx, no headers in time, total deadline passed, or invalid JSON. A broken or idle stream ends with an SSE error event carrying the same error object.
           x-reasons: [ UPSTREAM_ERROR ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
   /healthz:
     get:
       operationId: health
@@ -52,14 +79,24 @@ paths:
           description: The service is running. Does not read configuration.
           content:
             application/json:
-              schema: { type: object, properties: { status: { const: ok } } }
+              schema: { type: object, required: [ status ], properties: { status: { const: ok } } }
 x-unrouted-responses:
   "404":
     description: Unknown path.
     x-reasons: [ NOT_FOUND ]
+    headers:
+      x-request-id:
+        $ref: "#/components/headers/RequestId"
+      x-llm-router-reason:
+        $ref: "#/components/headers/Reason"
   "405":
     description: Known path, wrong method.
     x-reasons: [ METHOD_NOT_ALLOWED ]
+    headers:
+      x-request-id:
+        $ref: "#/components/headers/RequestId"
+      x-llm-router-reason:
+        $ref: "#/components/headers/Reason"
 components:
   schemas:
     Error:
@@ -70,7 +107,20 @@ components:
           type: object
           required: [ code, message, request_id ]
           properties:
-            code: { type: string }
+            code:
+              type: string
+              enum:
+                - INVALID_REQUEST
+                - NOT_FOUND
+                - UNKNOWN_TIER
+                - METHOD_NOT_ALLOWED
+                - BODY_TOO_LARGE
+                - CONFIG_INVALID
+                - INTERNAL_ERROR
+                - UPSTREAM_ERROR
+                - GATEWAY_UNAVAILABLE
+                - GATEWAY_ERROR
+                - NO_ALLOWED_TIER
             message: { type: string }
             request_id: { type: string }
     ChatRequest:
@@ -109,7 +159,17 @@ components:
         max_tokens:
           type: integer
           minimum: 1
-          maximum: 9007199254740991
+          maximum: 1000000
+        max_completion_tokens:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        n:
+          type: number
+          const: 1
+        user:
+          type: string
+          maxLength: 256
         temperature:
           type: number
           minimum: 0
@@ -129,3 +189,17 @@ components:
       required:
         - messages
       additionalProperties: false
+  headers:
+    RequestId:
+      description: Request identifier. An inbound value matching ^[A-Za-z0-9-]{8,64}$ is reused.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9-]{8,64}$
+    Reason:
+      description: Reason code for the outcome.
+      schema:
+        type: string
+    Tier:
+      description: Tier chosen for the request.
+      schema:
+        type: string
