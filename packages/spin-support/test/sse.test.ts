@@ -1,22 +1,20 @@
-import { errorBody } from "@llm-router/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { isEventStream, sseErrorEvent, watchSse } from "../src/stream.ts";
-import { BREAK, HANG, readText, scripted } from "./helpers.ts";
+import { isEventStream, watchSse } from "../src/sse.ts";
+import { BREAK, HANG, readText, scripted } from "../src/testing.ts";
 
-const ERROR_EVENT = `data: ${JSON.stringify(errorBody("UPSTREAM_ERROR", "req-12345678"))}\n\n`;
+const ERROR_EVENT = 'data: {"error":{"code":"TEST_ERROR"}}\n\n';
 
-function watch(steps: Parameters<typeof scripted>[0], idleMs = 1000) {
+function watch(steps: Parameters<typeof scripted>[0], idleMs = 1000, endOnErrorEvent = false) {
   const upstream = scripted(steps);
   const onEnd = vi.fn();
-  const stream = watchSse(upstream.stream, { idleMs, requestId: "req-12345678", onEnd });
+  const stream = watchSse(upstream.stream, {
+    idleMs,
+    errorEvent: ERROR_EVENT,
+    endOnErrorEvent,
+    onEnd,
+  });
   return { stream, upstream: upstream.state, onEnd };
 }
-
-describe("sseErrorEvent", () => {
-  it("carries the full error object for the request", () => {
-    expect(sseErrorEvent("req-12345678")).toBe(ERROR_EVENT);
-  });
-});
 
 describe("isEventStream", () => {
   it("matches the media type with or without parameters, in any case", () => {
@@ -47,9 +45,7 @@ describe("watchSse", () => {
       },
     });
     const output = new Uint8Array(
-      await new Response(
-        watchSse(source, { idleMs: 1000, requestId: "req-12345678" }),
-      ).arrayBuffer(),
+      await new Response(watchSse(source, { idleMs: 1000, errorEvent: ERROR_EVENT })).arrayBuffer(),
     );
     expect(output).toEqual(bytes);
   });
@@ -117,5 +113,26 @@ describe("watchSse", () => {
     await reader.cancel();
     expect(upstream.cancelled).toBe(true);
     expect(onEnd).toHaveBeenCalledExactlyOnceWith("client_cancelled");
+  });
+
+  describe("endOnErrorEvent", () => {
+    const upstreamError = 'data: {"error":{"code":"UPSTREAM_ERROR"}}\n\n';
+
+    it("by default still appends its own event after an upstream error event", async () => {
+      const { stream, onEnd } = watch(["data: 1\n\n", upstreamError]);
+      expect(await readText(stream)).toBe(`data: 1\n\n${upstreamError}${ERROR_EVENT}`);
+      expect(onEnd).toHaveBeenCalledWith("upstream_error");
+    });
+
+    it("when set, treats an upstream error event as the end and appends nothing", async () => {
+      const { stream, onEnd } = watch(["data: 1\n\n", upstreamError], 1000, true);
+      expect(await readText(stream)).toBe(`data: 1\n\n${upstreamError}`);
+      expect(onEnd).toHaveBeenCalledWith("completed");
+    });
+
+    it("when set, does not take error text inside event data for the end", async () => {
+      const { stream } = watch(['data: {"c":"data: {\\"error\\":1}"}\n\n'], 1000, true);
+      expect(await readText(stream)).toContain(ERROR_EVENT);
+    });
   });
 });

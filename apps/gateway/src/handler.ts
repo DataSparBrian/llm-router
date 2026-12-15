@@ -13,6 +13,7 @@ import {
   type Logger,
 } from "@llm-router/contracts";
 import { readBodyText } from "@llm-router/spin-support/body";
+import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/settings";
 import { forward, type Timeouts } from "./forward.ts";
 
 export type HandlerDeps = {
@@ -26,24 +27,15 @@ export type HandlerDeps = {
 
 const CHAT_PATH = /^\/v1\/tiers\/([^/]+)\/chat\/completions$/;
 const TIER_NAME = /^[a-z][a-z0-9_]*$/;
-const MILLISECONDS = /^[1-9][0-9]{0,6}$/;
-
 const TIMEOUT_VARIABLES = {
   headersMs: { name: "upstream_headers_timeout_ms", fallback: 10_000 },
   idleMs: { name: "upstream_idle_timeout_ms", fallback: 30_000 },
   totalMs: { name: "upstream_total_timeout_ms", fallback: 120_000 },
 } as const;
 
-class InvalidSetting extends Error {}
-
-// Spin returns declared defaults itself; the fallbacks only matter when a variable is undeclared.
 export function readTimeouts(getVariable: (name: string) => string | null): Timeouts {
-  const read = (setting: { name: string; fallback: number }) => {
-    const value = getVariable(setting.name);
-    if (value === null) return setting.fallback;
-    if (!MILLISECONDS.test(value)) throw new InvalidSetting(setting.name);
-    return Number(value);
-  };
+  const read = (setting: { name: string; fallback: number }) =>
+    readMilliseconds(getVariable, setting.name, setting.fallback);
   return {
     headersMs: read(TIMEOUT_VARIABLES.headersMs),
     idleMs: read(TIMEOUT_VARIABLES.idleMs),

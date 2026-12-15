@@ -1,9 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import {
   HEADER,
   REASONS,
   REQUEST_ID_PATTERN,
+  errorBody,
   errorResponse,
+  sseErrorEvent,
   type ReasonCode,
 } from "../src/codes.ts";
 
@@ -71,5 +73,17 @@ describe("reason codes", () => {
       GATEWAY_ERROR: [502, "router", ""],
       NO_ALLOWED_TIER: [503, "router", ""],
     } satisfies Record<ReasonCode, unknown>);
+  });
+});
+
+describe("sseErrorEvent", () => {
+  it("is one SSE data event carrying the error body", () => {
+    expect(sseErrorEvent("UPSTREAM_ERROR", "req-12345678")).toBe(
+      `data: ${JSON.stringify(errorBody("UPSTREAM_ERROR", "req-12345678"))}\n\n`,
+    );
+  });
+
+  it("replaces an invalid request id like the error body does", () => {
+    expect(sseErrorEvent("GATEWAY_UNAVAILABLE", "bad id")).toContain('"request_id":"invalid"');
   });
 });

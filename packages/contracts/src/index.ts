@@ -13,6 +13,7 @@ export {
   REQUEST_ID_PATTERN,
   errorBody,
   errorResponse,
+  sseErrorEvent,
   isReasonCode,
   isValidRequestId,
   safeRequestId,

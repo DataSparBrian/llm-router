@@ -123,6 +123,12 @@ export function errorBody(reason: ErrorReason, requestId: string) {
   };
 }
 
+// The SSE event that ends a stream which failed after it started: the same error object as an
+// error response body, so clients parse one shape.
+export function sseErrorEvent(reason: ErrorReason, requestId: string): string {
+  return `data: ${JSON.stringify(errorBody(reason, requestId))}\n\n`;
+}
+
 export function errorResponse(
   reason: ErrorReason,
   requestId: string,

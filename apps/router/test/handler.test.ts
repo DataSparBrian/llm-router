@@ -1,0 +1,346 @@
+import {
+  MAX_REQUEST_BODY_BYTES,
+  createLogger,
+  errorBody,
+  sseErrorEvent,
+} from "@llm-router/contracts";
+import { BREAK, HANG, readText, scripted, type Step } from "@llm-router/spin-support/testing";
+import { stringify } from "yaml";
+import { describe, expect, it, vi } from "vitest";
+import { handleRequest, type HandlerDeps } from "../src/handler.ts";
+import { routerConfig } from "./helpers.ts";
+
+const PROMPT = "SECRET-PROMPT-7f3a";
+const CHAT = "http://router.test/v1/chat/completions";
+const SSE_OK = ['data: {"choices":[{"delta":{"content":"mock-0 "}}]}\n\n', "data: [DONE]\n\n"];
+const ROUTER_YAML = stringify({ router: routerConfig() });
+const VALID = { messages: [{ role: "user", content: PROMPT }], stream: true };
+
+const gatewaySse = (steps: Step[] = SSE_OK) =>
+  new Response(scripted(steps).stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "x-llm-router-reason": "FORWARDED" },
+  });
+
+const gatewayError = (status: number, reason: string) =>
+  new Response(JSON.stringify({ error: { code: reason, message: PROMPT } }), {
+    status,
+    headers: { "content-type": "application/json", "x-llm-router-reason": reason },
+  });
+
+type FetchCall = { url: string; init: RequestInit };
+
+function setup(
+  options: {
+    respond?: () => Promise<Response>;
+    variables?: Record<string, string>;
+    readConfig?: () => string;
+  } = {},
+) {
+  const lines: string[] = [];
+  const calls: FetchCall[] = [];
+  const variables: Record<string, string> = options.variables ?? {
+    gateway_origin: "http://gateway.test:3001",
+    gateway_headers_timeout_ms: "1000",
+    gateway_idle_timeout_ms: "1000",
+    gateway_total_timeout_ms: "1000",
+  };
+  const fetchStub = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: url instanceof Request ? url.url : url.toString(), init: init ?? {} });
+    return options.respond ? options.respond() : Promise.resolve(gatewaySse());
+  });
+  const deps: HandlerDeps = {
+    readConfig: options.readConfig ?? (() => ROUTER_YAML),
+    getVariable: (name) => (Object.hasOwn(variables, name) ? (variables[name] ?? null) : null),
+    fetch: fetchStub,
+    log: createLogger((line) => lines.push(line)),
+    newId: () => "generated-id-0001",
+    now: () => 0,
+  };
+  const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  return { deps, calls, lines, events, fetchStub };
+}
+
+const chat = (body: unknown, headers: Record<string, string> = {}) =>
+  new Request(CHAT, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+async function expectError(response: Response, status: number, code: string) {
+  expect(response.status).toBe(status);
+  expect(response.headers.get("x-llm-router-reason")).toBe(code);
+  expect(response.headers.get("x-request-id")).toBe("generated-id-0001");
+  expect(response.headers.has("x-llm-router-tier")).toBe(false);
+  const text = await response.text();
+  expect(text).not.toContain(PROMPT);
+  expect(JSON.parse(text)).toEqual(errorBody(code as never, "generated-id-0001"));
+}
+
+describe("routing and health", () => {
+  it("answers GET /healthz without reading the config", async () => {
+    const readConfig = vi.fn(() => ROUTER_YAML);
+    const { deps } = setup({ readConfig });
+    const response = await handleRequest(new Request("http://router.test/healthz"), deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok" });
+    expect(readConfig).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 NOT_FOUND for an unknown path and 405 with Allow for a wrong method", async () => {
+    const { deps } = setup();
+    await expectError(
+      await handleRequest(new Request("http://router.test/v1/models"), deps),
+      404,
+      "NOT_FOUND",
+    );
+    const wrongMethod = await handleRequest(new Request(CHAT), deps);
+    expect(wrongMethod.headers.get("allow")).toBe("POST");
+    await expectError(wrongMethod, 405, "METHOD_NOT_ALLOWED");
+    const healthPost = await handleRequest(
+      new Request("http://router.test/healthz", { method: "POST" }),
+      deps,
+    );
+    expect(healthPost.headers.get("allow")).toBe("GET");
+  });
+});
+
+describe("request validation", () => {
+  it("returns 400 INVALID_REQUEST for bad JSON, schema violations and invalid UTF-8", async () => {
+    const { deps, fetchStub } = setup();
+    for (const body of ["{", "", { messages: [] }, { ...VALID, extra: PROMPT }]) {
+      await expectError(await handleRequest(chat(body), deps), 400, "INVALID_REQUEST");
+    }
+    const binary = new Request(CHAT, { method: "POST", body: new Uint8Array([0x7b, 0xff]) });
+    await expectError(await handleRequest(binary, deps), 400, "INVALID_REQUEST");
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("returns 413 BODY_TOO_LARGE just over MAX_REQUEST_BODY_BYTES and accepts exactly the limit", async () => {
+    const { deps, fetchStub } = setup();
+    const json = JSON.stringify(VALID);
+    const atLimit = json + " ".repeat(MAX_REQUEST_BODY_BYTES - json.length);
+    const accepted = await handleRequest(chat(atLimit), deps);
+    expect(accepted.status).toBe(200);
+    await readText(accepted.body);
+    await expectError(await handleRequest(chat(`${atLimit} `), deps), 413, "BODY_TOO_LARGE");
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("configuration", () => {
+  it("returns 500 CONFIG_INVALID for a missing or invalid config file", async () => {
+    const cases: HandlerDeps["readConfig"][] = [
+      () => {
+        throw new Error("file is not mounted");
+      },
+      () => "router: [",
+      () => stringify({ router: { tiers: {} } }),
+    ];
+    for (const readConfig of cases) {
+      const { deps } = setup({ readConfig });
+      await expectError(await handleRequest(chat(VALID), deps), 500, "CONFIG_INVALID");
+    }
+  });
+
+  it("returns 500 CONFIG_INVALID for a missing or non-origin gateway_origin or a bad timeout", async () => {
+    const variableSets = [
+      {},
+      { gateway_origin: "http://gateway.test:3001/v1" },
+      { gateway_origin: "http://gateway.test:3001", gateway_idle_timeout_ms: "soon" },
+    ];
+    for (const variables of variableSets) {
+      const { deps, fetchStub } = setup({ variables });
+      await expectError(await handleRequest(chat(VALID), deps), 500, "CONFIG_INVALID");
+      expect(fetchStub).not.toHaveBeenCalled();
+    }
+  });
+
+  it("returns 503 NO_ALLOWED_TIER when the data class allows no tier", async () => {
+    const yaml = stringify({
+      router: routerConfig({ data_classes: { public: ["small"], restricted: [] } }),
+    });
+    const { deps, fetchStub } = setup({ readConfig: () => yaml });
+    await expectError(await handleRequest(chat(VALID), deps), 503, "NO_ALLOWED_TIER");
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("returns 500 INTERNAL_ERROR when something unexpected throws", async () => {
+    const { deps } = setup();
+    deps.getVariable = () => {
+      throw new Error("host failure");
+    };
+    await expectError(await handleRequest(chat(VALID), deps), 500, "INTERNAL_ERROR");
+  });
+});
+
+describe("calling the gateway", () => {
+  it("posts the request to the chosen tier with the request id and streams the answer", async () => {
+    const { deps, calls } = setup();
+    const response = await handleRequest(chat(VALID, { "x-request-id": "client-id-0001" }), deps);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-request-id")).toBe("client-id-0001");
+    expect(response.headers.get("x-llm-router-tier")).toBe("small");
+    expect(response.headers.get("x-llm-router-reason")).toBe("STUB_DEFAULT_TIER");
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(await readText(response.body)).toBe(SSE_OK.join(""));
+    expect(calls[0]?.url).toBe("http://gateway.test:3001/v1/tiers/small/chat/completions");
+    const headers = new Headers(calls[0]?.init.headers);
+    expect(headers.get("x-request-id")).toBe("client-id-0001");
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(
+      JSON.parse(typeof calls[0]?.init.body === "string" ? calls[0].init.body : "null"),
+    ).toEqual(VALID);
+  });
+
+  it("replaces an invalid inbound request id", async () => {
+    const { deps, calls } = setup();
+    const response = await handleRequest(chat(VALID, { "x-request-id": "short" }), deps);
+    expect(response.headers.get("x-request-id")).toBe("generated-id-0001");
+    await readText(response.body);
+    expect(new Headers(calls[0]?.init.headers).get("x-request-id")).toBe("generated-id-0001");
+  });
+
+  it("returns one JSON body with the same headers for stream:false", async () => {
+    const answer = JSON.stringify({ choices: [{ message: { content: "mock-0 mock-1" } }] });
+    const { deps } = setup({ respond: () => Promise.resolve(new Response(answer)) });
+    const response = await handleRequest(chat({ ...VALID, stream: false }), deps);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(response.headers.get("x-llm-router-tier")).toBe("small");
+    expect(response.headers.get("x-llm-router-reason")).toBe("STUB_DEFAULT_TIER");
+    expect(await response.text()).toBe(answer);
+  });
+
+  it("returns 502 GATEWAY_UNAVAILABLE when the gateway is unreachable or slow", async () => {
+    const cases = [
+      () => Promise.reject(new TypeError("connection refused")),
+      () => new Promise<Response>(() => undefined),
+    ];
+    for (const respond of cases) {
+      for (const stream of [true, false]) {
+        const { deps } = setup({
+          respond,
+          variables: {
+            gateway_origin: "http://gateway.test:3001",
+            gateway_headers_timeout_ms: "30",
+            gateway_total_timeout_ms: "30",
+          },
+        });
+        const started = Date.now();
+        await expectError(
+          await handleRequest(chat({ ...VALID, stream }), deps),
+          502,
+          "GATEWAY_UNAVAILABLE",
+        );
+        expect(Date.now() - started).toBeLessThan(1000);
+      }
+    }
+  });
+
+  it("returns 502 GATEWAY_UNAVAILABLE when a stream:false body never finishes", async () => {
+    const { deps } = setup({
+      respond: () => Promise.resolve(new Response(scripted(['{"id":', HANG]).stream)),
+      variables: { gateway_origin: "http://gateway.test:3001", gateway_total_timeout_ms: "30" },
+    });
+    await expectError(
+      await handleRequest(chat({ ...VALID, stream: false }), deps),
+      502,
+      "GATEWAY_UNAVAILABLE",
+    );
+  });
+
+  it("passes the gateway's 502 UPSTREAM_ERROR through, without the gateway's body", async () => {
+    const { deps } = setup({ respond: () => Promise.resolve(gatewayError(502, "UPSTREAM_ERROR")) });
+    await expectError(await handleRequest(chat(VALID), deps), 502, "UPSTREAM_ERROR");
+  });
+
+  it("maps every other gateway failure to 502 GATEWAY_ERROR", async () => {
+    const answers = [
+      () => gatewayError(404, "UNKNOWN_TIER"),
+      () => gatewayError(400, "INVALID_REQUEST"),
+      () => gatewayError(500, "CONFIG_INVALID"),
+      () => gatewayError(502, "SOMETHING_ELSE"),
+      () => Response.json({ not: "a stream" }),
+    ];
+    for (const answer of answers) {
+      const { deps } = setup({ respond: () => Promise.resolve(answer()) });
+      await expectError(await handleRequest(chat(VALID), deps), 502, "GATEWAY_ERROR");
+    }
+    const { deps } = setup({ respond: () => Promise.resolve(new Response("not json")) });
+    await expectError(
+      await handleRequest(chat({ ...VALID, stream: false }), deps),
+      502,
+      "GATEWAY_ERROR",
+    );
+  });
+});
+
+describe("mid-stream failures", () => {
+  it("passes the gateway's own error event through and adds nothing", async () => {
+    const gatewayEvent = sseErrorEvent("UPSTREAM_ERROR", "generated-id-0001");
+    const { deps } = setup({
+      respond: () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", gatewayEvent])),
+    });
+    const text = await readText((await handleRequest(chat(VALID), deps)).body);
+    expect(text).toBe(`${SSE_OK[0] ?? ""}${gatewayEvent}`);
+  });
+
+  it("ends with a GATEWAY_UNAVAILABLE event when the gateway stream breaks or goes idle", async () => {
+    for (const failure of [BREAK, HANG] as const) {
+      const { deps } = setup({
+        respond: () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", failure])),
+        variables: { gateway_origin: "http://gateway.test:3001", gateway_idle_timeout_ms: "30" },
+      });
+      const text = await readText((await handleRequest(chat(VALID), deps)).body);
+      expect(text).toBe(
+        `${SSE_OK[0] ?? ""}${sseErrorEvent("GATEWAY_UNAVAILABLE", "generated-id-0001")}`,
+      );
+    }
+  });
+});
+
+describe("logging", () => {
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+  it("logs received, decided, started and completed with the trace id", async () => {
+    const { deps, events } = setup();
+    const response = await handleRequest(
+      chat(VALID, { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }),
+      deps,
+    );
+    await readText(response.body);
+    expect(events().map((line) => line.event)).toEqual([
+      "request_received",
+      "route_decided",
+      "upstream_started",
+      "request_completed",
+    ]);
+    expect(events()[1]).toMatchObject({ traceId, tier: "small", reason: "STUB_DEFAULT_TIER" });
+    expect(events()[3]).toMatchObject({ status: 200, tier: "small", reason: "STUB_DEFAULT_TIER" });
+  });
+
+  it("never logs the prompt on any path", async () => {
+    const respondents = [
+      () => Promise.resolve(gatewaySse()),
+      () => Promise.resolve(gatewayError(502, "UPSTREAM_ERROR")),
+      () => Promise.resolve(gatewayError(404, "UNKNOWN_TIER")),
+      () => Promise.reject(new Error(PROMPT)),
+      () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", BREAK])),
+    ];
+    for (const respond of respondents) {
+      for (const body of [
+        VALID,
+        { ...VALID, stream: false },
+        { ...VALID, extra: PROMPT },
+        `{"x":"${PROMPT}"`,
+      ]) {
+        const { deps, lines } = setup({ respond });
+        await readText((await handleRequest(chat(body), deps)).body);
+        expect(lines.join("\n")).not.toContain(PROMPT);
+        expect(lines.length).toBeGreaterThan(0);
+      }
+    }
+  });
+});
