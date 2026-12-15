@@ -16,7 +16,8 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit -p . && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "gen:openapi": "node scripts/gen-openapi.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

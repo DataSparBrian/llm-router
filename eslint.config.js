@@ -13,5 +13,15 @@ export default tseslint.config(
       },
     },
   },
+  {
+    // Runtime code runs inside Spin (WebAssembly), where Node.js modules do not exist.
+    files: ["packages/contracts/src/**/*.ts", "apps/*/src/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        { patterns: [{ group: ["node:*"], message: "Runtime code runs in Spin, not Node.js." }] },
+      ],
+    },
+  },
   { files: ["**/*.js"], ...tseslint.configs.disableTypeChecked },
 );

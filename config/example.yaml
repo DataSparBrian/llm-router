@@ -1,30 +1,20 @@
 # Shape of llm-router configuration. Placeholder values only.
-# The schema is defined and validated in milestone M1; this file is illustrative until then.
-
-tiers:
-  small:
-    adapter: openai-compatible
-    endpoint: https://small.models.example.com/v1
-  large:
-    adapter: openai-compatible
-    endpoint: https://large.models.example.com/v1
-  frontier:
-    adapter: hosted-provider
-    endpoint: https://frontier.example.com/v1
-    api_key_secret: frontier_api_key # name of a secret in the runtime store, never the key
-
-data_classes:
-  public: [small, large, frontier]
-  internal: [small, large]
-  restricted: [small]
-
-tenants:
-  example-tenant:
-    region: eu
-    lanes: [standard, priority]
-    quotas:
-      requests_per_minute: 600
-      tokens_per_minute: 200000
-    budget:
-      monthly_usd: 500
-      on_exhausted: downgrade # downgrade | stop | overage
+router:
+  tiers: { small: {}, large: {}, frontier: {} }
+  data_classes:
+    public: [small, large, frontier]
+    internal: [small, large]
+    restricted: [small]
+  fallback_data_class: restricted # ADR 0007: undetermined class is treated as most restricted
+gateway:
+  tiers:
+    small: { origin_variable: tier_small_origin, base_path: /v1, model: small-model }
+    large: { origin_variable: tier_large_origin, base_path: /v1, model: large-model }
+    frontier:
+      {
+        origin_variable: tier_frontier_origin,
+        base_path: /v1,
+        model: frontier-model,
+        api_key_variable: tier_frontier_key,
+      }
+tenants: {} # reserved; validated from M2

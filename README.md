@@ -1,6 +1,6 @@
 # llm-router
 
-An enterprise LLM routing platform: one OpenAI-compatible endpoint in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
+An enterprise LLM routing platform: one endpoint, compatible with a documented subset of the OpenAI chat-completions API, in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
 
 Status: design complete, implementation starting. See [the roadmap](docs/roadmap.md).
 

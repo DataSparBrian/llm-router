@@ -1,0 +1,144 @@
+openapi: 3.1.0
+info:
+  title: llm-router edge router
+  version: 0.1.0
+  description: >-
+    Public API. Accepts the documented subset of the OpenAI chat-completions request. Every response carries x-request-id and x-llm-router-reason; successful responses also carry x-llm-router-tier. Errors use one body shape with a fixed message per reason. Each response lists its possible reasons in x-reasons. The ChatRequest schema is generated from the zod schema by scripts/gen-openapi.ts; do not edit it by hand.
+paths:
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          description: Streamed (text/event-stream) or complete (application/json) answer.
+          x-reasons: [ STUB_DEFAULT_TIER ]
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+            x-llm-router-reason: { $ref: "#/components/headers/Reason" }
+            x-llm-router-tier: { $ref: "#/components/headers/Tier" }
+          content:
+            text/event-stream:
+              schema: { type: string }
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Body is not JSON or fails the schema.
+          x-reasons: [ INVALID_REQUEST ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "413":
+          description: Request body over 1 MiB.
+          x-reasons: [ BODY_TOO_LARGE ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "500":
+          description: Configuration missing or invalid, or an unexpected error.
+          x-reasons: [ CONFIG_INVALID, INTERNAL_ERROR ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "502":
+          description: The gateway or the provider failed.
+          x-reasons: [ GATEWAY_UNAVAILABLE, GATEWAY_ERROR, UPSTREAM_ERROR ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503":
+          description: The request's data class allows no tier.
+          x-reasons: [ NO_ALLOWED_TIER ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /healthz:
+    get:
+      operationId: health
+      responses:
+        "200":
+          description: The service is running. Does not read configuration.
+          content:
+            application/json:
+              schema: { type: object, properties: { status: { const: ok } } }
+x-unrouted-responses:
+  "404":
+    description: Unknown path.
+    x-reasons: [ NOT_FOUND ]
+  "405":
+    description: Known path, wrong method.
+    x-reasons: [ METHOD_NOT_ALLOWED ]
+components:
+  headers:
+    RequestId:
+      description: Request identifier; an inbound value matching ^[A-Za-z0-9-]{8,64}$ is reused.
+      schema: { type: string }
+    Reason:
+      description: Reason code for the outcome.
+      schema: { type: string }
+    Tier:
+      description: Tier chosen for the request.
+      schema: { type: string }
+  schemas:
+    Error:
+      type: object
+      required: [ error ]
+      properties:
+        error:
+          type: object
+          required: [ code, message, request_id ]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            request_id: { type: string }
+    ChatRequest:
+      type: object
+      properties:
+        model:
+          type: string
+          minLength: 1
+        messages:
+          minItems: 1
+          maxItems: 256
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                type: string
+                enum:
+                  - system
+                  - user
+                  - assistant
+              content:
+                type: string
+            required:
+              - role
+              - content
+            additionalProperties: false
+        stream:
+          type: boolean
+        stream_options:
+          type: object
+          properties:
+            include_usage:
+              type: boolean
+          additionalProperties: false
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+        top_p:
+          type: number
+          minimum: 0
+          maximum: 1
+        stop:
+          anyOf:
+            - type: string
+            - minItems: 1
+              maxItems: 4
+              type: array
+              items:
+                type: string
+      required:
+        - messages
+      additionalProperties: false
