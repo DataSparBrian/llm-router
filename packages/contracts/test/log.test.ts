@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { createLogger } from "../src/log.ts";
+import { describe, expect, it, test } from "vitest";
+import { createLogger, traceIdFromTraceparent } from "../src/log.ts";
 
 function capture() {
   const lines: string[] = [];
@@ -66,4 +66,29 @@ test("only named events compile, so free text is a type error", () => {
   // @ts-expect-error: unknown fields such as message are not allowed
   log.info({ requestId: "req-12345678", event: "request_received", message: "hello" });
   expect(lines).toHaveLength(2);
+});
+
+describe("traceIdFromTraceparent", () => {
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+  it("returns the trace id of a valid version 00 header", () => {
+    expect(traceIdFromTraceparent(`00-${traceId}-00f067aa0ba902b7-01`)).toBe(traceId);
+  });
+
+  it("accepts trailing fields only for versions after 00", () => {
+    expect(traceIdFromTraceparent(`01-${traceId}-00f067aa0ba902b7-01-extra`)).toBe(traceId);
+    expect(traceIdFromTraceparent(`00-${traceId}-00f067aa0ba902b7-01-extra`)).toBeUndefined();
+  });
+
+  it("rejects absent, malformed, version ff and all-zero headers", () => {
+    expect(traceIdFromTraceparent(null)).toBeUndefined();
+    expect(traceIdFromTraceparent(undefined)).toBeUndefined();
+    expect(traceIdFromTraceparent("")).toBeUndefined();
+    expect(
+      traceIdFromTraceparent(`00-${traceId.toUpperCase()}-00f067aa0ba902b7-01`),
+    ).toBeUndefined();
+    expect(traceIdFromTraceparent(`ff-${traceId}-00f067aa0ba902b7-01`)).toBeUndefined();
+    expect(traceIdFromTraceparent(`00-${"0".repeat(32)}-00f067aa0ba902b7-01`)).toBeUndefined();
+    expect(traceIdFromTraceparent(`00-${traceId}-${"0".repeat(16)}-01`)).toBeUndefined();
+  });
 });

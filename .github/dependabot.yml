@@ -9,6 +9,10 @@ updates:
     schedule:
       interval: weekly
     versioning-strategy: increase
+    ignore:
+      # Types must match the oldest supported Node.js (package.json engines), not the newest.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       development-tools:
         dependency-type: development

@@ -1,0 +1,1 @@
+The files under `deps/` are the WASI 0.2.3 interface definitions (`wasi:filesystem`, `wasi:io`, `wasi:clocks`), copied unchanged from the WebAssembly/WASI project as packaged in `@spinframework/wasi-ext` 0.2.0. Licence: Apache-2.0 WITH LLVM-exception.

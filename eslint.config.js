@@ -18,7 +18,11 @@ export default tseslint.config(
   },
   {
     // Runtime source for Spin: no Node.js modules (with or without the node: prefix) or globals.
-    files: ["packages/contracts/src/**/*.ts", "apps/*/src/**/*.ts"],
+    files: [
+      "packages/contracts/src/**/*.ts",
+      "packages/spin-support/src/**/*.ts",
+      "apps/*/src/**/*.ts",
+    ],
     rules: {
       "no-restricted-imports": [
         "error",

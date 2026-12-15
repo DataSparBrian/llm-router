@@ -21,5 +21,5 @@ export {
   parseRouterConfig,
 } from "./config.ts";
 export type { GatewayConfig, RouterConfig } from "./config.ts";
-export { LOG_EVENTS, createLogger } from "./log.ts";
+export { LOG_EVENTS, createLogger, traceIdFromTraceparent } from "./log.ts";
 export type { LogEvent, LogFields, Logger } from "./log.ts";

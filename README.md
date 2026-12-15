@@ -44,6 +44,13 @@ npm run gen:config              # writes each app's config from config/example.y
 npm run -w @llm-router/mock-provider start -- --port 8090   # fake model server for local runs
 ```
 
+Running the gateway under Spin also needs Spin 4.3.1 on `PATH` (`scripts/install-spin.sh <dir>` installs the pinned, checksum-verified release on Linux x86-64):
+
+```sh
+npm run build -w @llm-router/gateway
+npm run test:spin               # starts the mock and the gateway, checks streaming and errors
+```
+
 ## Repository layout
 
 | Path | Contents |
@@ -53,7 +60,10 @@ npm run -w @llm-router/mock-provider start -- --port 8090   # fake model server 
 | `docs/plans/` | Per-milestone implementation plans |
 | `packages/contracts/` | Request schema, status and reason codes, config schemas, logger, OpenAPI files |
 | `packages/mock-provider/` | Deterministic fake model server with switchable faults, for tests |
-| `scripts/` | Config and OpenAPI generators |
+| `packages/spin-support/` | Spin-only helpers: mounted-file reader, fetch-event wiring, deadline races |
+| `apps/gateway/` | Provider gateway (Spin app): the only component that holds provider credentials |
+| `tests/spin-smoke/` | Tests that run the built apps under Spin |
+| `scripts/` | Config and OpenAPI generators, Spin installer |
 | `config/example.yaml` | Shape of the configuration (placeholder values only) |
 
 ## License
