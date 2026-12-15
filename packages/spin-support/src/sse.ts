@@ -1,6 +1,9 @@
 import { TIMED_OUT, withDeadline } from "./deadline.ts";
 
-export type StreamOutcome = "completed" | "upstream_error" | "client_cancelled";
+// completed: [DONE] arrived. ended_with_error_event: an upstream error event ended the stream
+// (only with endOnErrorEvent). upstream_error: this watcher appended options.errorEvent.
+export type StreamOutcome =
+  "completed" | "ended_with_error_event" | "upstream_error" | "client_cancelled";
 
 export type WatchOptions = {
   idleMs: number;
@@ -35,7 +38,8 @@ export function watchSse(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let tail = "\n";
-  let sawEnd = false;
+  let sawDone = false;
+  let sawErrorEvent = false;
   let atBoundary = true;
   let ended = false;
 
@@ -47,9 +51,10 @@ export function watchSse(
   const cancelUpstream = () => {
     reader.cancel().catch(() => undefined);
   };
+  const sawEnd = () => sawDone || sawErrorEvent;
   const finish = (controller: ReadableStreamDefaultController<Uint8Array>) => {
     controller.close();
-    end("completed");
+    end(sawErrorEvent ? "ended_with_error_event" : "completed");
   };
   const fail = (controller: ReadableStreamDefaultController<Uint8Array>) => {
     const separator = atBoundary ? "" : "\n\n";
@@ -69,7 +74,7 @@ export function watchSse(
         return;
       }
       if (result === TIMED_OUT) {
-        if (sawEnd) {
+        if (sawEnd()) {
           cancelUpstream();
           finish(controller);
         } else {
@@ -78,7 +83,7 @@ export function watchSse(
         return;
       }
       if (result.done) {
-        if (sawEnd) finish(controller);
+        if (sawEnd()) finish(controller);
         else fail(controller);
         return;
       }
@@ -86,9 +91,8 @@ export function watchSse(
       controller.enqueue(result.value);
       const decoded = decoder.decode(result.value, { stream: true });
       const text = tail + decoded;
-      if (DONE_LINE.test(text) || (options.endOnErrorEvent === true && ERROR_LINE.test(text))) {
-        sawEnd = true;
-      }
+      if (DONE_LINE.test(text)) sawDone = true;
+      if (options.endOnErrorEvent === true && ERROR_LINE.test(text)) sawErrorEvent = true;
       // A chunk that ends inside a multibyte character decodes to less than it holds.
       atBoundary = decoded.length > 0 && EVENT_BOUNDARY.test(text);
       tail = text.slice(-TAIL_LENGTH);

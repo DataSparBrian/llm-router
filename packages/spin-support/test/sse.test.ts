@@ -127,12 +127,18 @@ describe("watchSse", () => {
     it("when set, treats an upstream error event as the end and appends nothing", async () => {
       const { stream, onEnd } = watch(["data: 1\n\n", upstreamError], 1000, true);
       expect(await readText(stream)).toBe(`data: 1\n\n${upstreamError}`);
-      expect(onEnd).toHaveBeenCalledWith("completed");
+      expect(onEnd).toHaveBeenCalledExactlyOnceWith("ended_with_error_event");
     });
 
     it("when set, does not take error text inside event data for the end", async () => {
       const { stream } = watch(['data: {"c":"data: {\\"error\\":1}"}\n\n'], 1000, true);
       expect(await readText(stream)).toContain(ERROR_EVENT);
+    });
+
+    it("reports the error event even when [DONE] follows it", async () => {
+      const { stream, onEnd } = watch([upstreamError, "data: [DONE]\n\n"], 1000, true);
+      await readText(stream);
+      expect(onEnd).toHaveBeenCalledExactlyOnceWith("ended_with_error_event");
     });
   });
 });

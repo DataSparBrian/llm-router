@@ -47,4 +47,9 @@ export default tseslint.config(
     },
   },
   { files: ["**/*.js"], ...tseslint.configs.disableTypeChecked },
+  {
+    // k6 scripts run in k6's JavaScript runtime, which provides __ENV.
+    files: ["tests/load/**/*.k6.js"],
+    languageOptions: { globals: { __ENV: "readonly" } },
+  },
 );

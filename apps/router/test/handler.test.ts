@@ -278,18 +278,23 @@ describe("calling the gateway", () => {
 });
 
 describe("mid-stream failures", () => {
-  it("passes the gateway's own error event through and adds nothing", async () => {
+  it("passes the gateway's own error event through, adds nothing and logs the failure", async () => {
     const gatewayEvent = sseErrorEvent("UPSTREAM_ERROR", "generated-id-0001");
-    const { deps } = setup({
+    const { deps, events } = setup({
       respond: () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", gatewayEvent])),
     });
     const text = await readText((await handleRequest(chat(VALID), deps)).body);
     expect(text).toBe(`${SSE_OK[0] ?? ""}${gatewayEvent}`);
+    expect(events().at(-1)).toMatchObject({
+      event: "request_failed",
+      reason: "UPSTREAM_ERROR",
+      status: 200,
+    });
   });
 
   it("ends with a GATEWAY_UNAVAILABLE event when the gateway stream breaks or goes idle", async () => {
     for (const failure of [BREAK, HANG] as const) {
-      const { deps } = setup({
+      const { deps, events } = setup({
         respond: () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", failure])),
         variables: { gateway_origin: "http://gateway.test:3001", gateway_idle_timeout_ms: "30" },
       });
@@ -297,6 +302,10 @@ describe("mid-stream failures", () => {
       expect(text).toBe(
         `${SSE_OK[0] ?? ""}${sseErrorEvent("GATEWAY_UNAVAILABLE", "generated-id-0001")}`,
       );
+      expect(events().at(-1)).toMatchObject({
+        event: "request_failed",
+        reason: "GATEWAY_UNAVAILABLE",
+      });
     }
   });
 });

@@ -114,10 +114,18 @@ async function serveStream(
       completed(input, deps);
       return;
     }
+    // The gateway's event always carries UPSTREAM_ERROR; the router's own carries
+    // GATEWAY_UNAVAILABLE; a client that went away has no reason.
+    const reasons = {
+      ended_with_error_event: "UPSTREAM_ERROR",
+      upstream_error: "GATEWAY_UNAVAILABLE",
+      client_cancelled: undefined,
+    } as const;
+    const reason = reasons[outcome];
     deps.log.error({
       ...logBase(input),
       event: "request_failed",
-      ...(outcome === "upstream_error" ? { reason: "GATEWAY_UNAVAILABLE" as const } : {}),
+      ...(reason === undefined ? {} : { reason }),
       status: 200,
       durationMs: deps.now() - input.startedAt,
     });
