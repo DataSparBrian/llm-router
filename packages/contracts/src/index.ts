@@ -1,6 +1,11 @@
 export const CONTRACTS_VERSION = "0.1.0";
 
-export { ChatMessageSchema, ChatRequestSchema, MAX_TOKENS_CAP } from "./chat.ts";
+export {
+  ChatMessageSchema,
+  ChatRequestSchema,
+  MAX_REQUEST_BODY_BYTES,
+  MAX_TOKENS_CAP,
+} from "./chat.ts";
 export type { ChatMessage, ChatRequest } from "./chat.ts";
 export {
   HEADER,
@@ -21,5 +26,5 @@ export {
   parseRouterConfig,
 } from "./config.ts";
 export type { GatewayConfig, RouterConfig } from "./config.ts";
-export { LOG_EVENTS, createLogger } from "./log.ts";
+export { LOG_EVENTS, createLogger, traceIdFromTraceparent } from "./log.ts";
 export type { LogEvent, LogFields, Logger } from "./log.ts";

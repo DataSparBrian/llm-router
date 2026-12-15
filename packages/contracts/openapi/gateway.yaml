@@ -52,6 +52,15 @@ paths:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+        "413":
+          description: Request body over MAX_REQUEST_BODY_BYTES (1 MiB).
+          x-reasons: [ BODY_TOO_LARGE ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "500":
           description: Configuration missing or invalid, or an unexpected error.
           x-reasons: [ CONFIG_INVALID, INTERNAL_ERROR ]

@@ -16,17 +16,18 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit -p . && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
+    "test:spin": "vitest run --config vitest.spin.config.ts",
     "build": "npm run build --workspaces --if-present",
     "gen:openapi": "node scripts/gen-openapi.ts",
     "gen:config": "node scripts/gen-config.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@types/node": "24.19.5",
     "eslint": "10.17.0",
     "prettier": "3.10.3",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0",
-    "vitest": "5.1.2",
-    "@types/node": "24.19.5"
+    "vitest": "5.1.2"
   }
 }

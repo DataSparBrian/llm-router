@@ -61,7 +61,7 @@ export const REASONS = {
   BODY_TOO_LARGE: {
     status: 413,
     message: "The request body exceeds the size limit.",
-    emittedBy: ["router"],
+    emittedBy: ["router", "gateway"],
     passedThroughBy: [],
   },
   CONFIG_INVALID: {

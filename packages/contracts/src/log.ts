@@ -71,3 +71,19 @@ export function createLogger(write: (line: string) => void): Logger {
     },
   };
 }
+
+const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(-.*)?$/;
+
+// Returns the trace id from a W3C traceparent header, or undefined if the header is absent or
+// malformed. Version 00 allows no trailing fields; version ff is invalid; all-zero ids are invalid.
+export function traceIdFromTraceparent(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = TRACEPARENT.exec(value.trim());
+  if (match === null) return undefined;
+  const [, version, traceId, parentId, , rest] = match;
+  if (version === "ff" || (version === "00" && rest !== undefined)) return undefined;
+  if (traceId === undefined || /^0+$/.test(traceId) || /^0+$/.test(parentId ?? "")) {
+    return undefined;
+  }
+  return traceId;
+}

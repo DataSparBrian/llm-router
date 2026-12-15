@@ -1,0 +1,18 @@
+// Bundles src/index.ts with esbuild, then turns the bundle into a Wasm component.
+import { SpinEsbuildPlugin } from "@spinframework/build-tools/plugins/esbuild";
+import { build } from "esbuild";
+
+await build({
+  entryPoints: ["./src/index.ts"],
+  outfile: "./build/bundle.js",
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  sourcemap: true,
+  minify: false,
+  plugins: [
+    await SpinEsbuildPlugin({
+      componentize: { output: "./dist/gateway.wasm", initLocation: "http://gateway.localhost" },
+    }),
+  ],
+});

@@ -40,7 +40,7 @@ paths:
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
         "413":
-          description: Request body over 1 MiB.
+          description: Request body over MAX_REQUEST_BODY_BYTES (1 MiB).
           x-reasons: [ BODY_TOO_LARGE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:

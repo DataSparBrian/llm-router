@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { MAX_REQUEST_BODY_BYTES } from "@llm-router/contracts";
+import { CHUNKS, startMockProvider, type MockProvider } from "@llm-router/mock-provider";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startSpinApp, type SpinApp } from "./spin.ts";
+
+const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
+const REQUEST_ID = "smoke-test-0001";
+let mock: MockProvider;
+let gateway: SpinApp;
+
+beforeAll(async () => {
+  mock = await startMockProvider({ port: 0, host: "127.0.0.1" });
+  gateway = await startSpinApp("gateway", {
+    tier_small_origin: mock.url,
+    tier_large_origin: mock.url,
+    tier_frontier_origin: mock.url,
+    upstream_headers_timeout_ms: "1000",
+    upstream_idle_timeout_ms: "2000",
+    upstream_total_timeout_ms: "5000",
+  });
+}, 90_000);
+
+afterAll(async () => {
+  await gateway.stop();
+  await mock.close();
+});
+
+const chat = (body: Record<string, unknown>, tier = "small") =>
+  fetch(`${gateway.url}/v1/tiers/${tier}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-request-id": REQUEST_ID },
+    body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }], ...body }),
+  });
+
+const armFault = (mode: string) =>
+  fetch(`${mock.url}/__control/next-fault`, { method: "POST", body: JSON.stringify({ mode }) });
+
+describe("gateway under Spin", () => {
+  it("answers /healthz", async () => {
+    const response = await fetch(`${gateway.url}/healthz`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok" });
+  });
+
+  it("streams five chunks and [DONE] with the success headers", async () => {
+    const response = await chat({ stream: true });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-request-id")).toBe(REQUEST_ID);
+    expect(response.headers.get("x-llm-router-reason")).toBe("FORWARDED");
+    const text = await response.text();
+    for (const chunk of CHUNKS) expect(text).toContain(`"content":"${chunk}"`);
+    expect(text.trimEnd().endsWith("data: [DONE]")).toBe(true);
+  });
+
+  it("returns one JSON body for stream:false", async () => {
+    const response = await chat({ stream: false });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { choices: { message: { content: string } }[] };
+    expect(body.choices[0]?.message.content).toBe(CHUNKS.join(""));
+  });
+
+  it("ends a stream broken by the provider with the SSE error event", async () => {
+    await armFault("mid-stream");
+    const text = await (await chat({ stream: true })).text();
+    expect(text).toContain('"code":"UPSTREAM_ERROR"');
+    expect(text).not.toContain("[DONE]");
+  });
+
+  it("returns 404 UNKNOWN_TIER for an unconfigured tier", async () => {
+    const response = await chat({ stream: true }, "missing");
+    expect(response.status).toBe(404);
+    expect(response.headers.get("x-llm-router-reason")).toBe("UNKNOWN_TIER");
+  });
+
+  it("returns 413 BODY_TOO_LARGE for a body over the limit", async () => {
+    const response = await fetch(`${gateway.url}/v1/tiers/small/chat/completions`, {
+      method: "POST",
+      body: " ".repeat(MAX_REQUEST_BODY_BYTES + 1),
+    });
+    expect(response.status).toBe(413);
+    expect(response.headers.get("x-llm-router-reason")).toBe("BODY_TOO_LARGE");
+  });
+
+  it("writes log lines without the prompt", async () => {
+    await gateway.stop();
+    const log = readFileSync(gateway.logFile, "utf8");
+    expect(log).toContain(`"requestId":"${REQUEST_ID}","event":"request_completed"`);
+    expect(log).not.toContain(PROMPT_MARKER);
+  });
+});
