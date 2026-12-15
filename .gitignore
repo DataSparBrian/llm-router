@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+.spin/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+config/local*.yaml
+.DS_Store

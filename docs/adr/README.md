@@ -1,0 +1,18 @@
+# Architecture decision records
+
+| ADR | Decision | Status |
+|---|---|---|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-typescript-on-spin-for-the-edge-router.md) | TypeScript on Spin for the edge router | Accepted |
+| [0003](0003-service-boundaries.md) | Separate services only where scaling, failure, secrets, state or ownership differ | Accepted |
+| [0004](0004-residency-by-key-placement.md) | Residency by key placement | Accepted |
+| [0005](0005-signed-short-lived-tokens-verified-locally.md) | Signed short-lived tokens, verified locally | Accepted |
+| [0006](0006-reserve-then-settle-budgets.md) | Reserve then settle budgets | Accepted |
+| [0007](0007-fail-closed-for-restricted-data.md) | Fail closed for restricted data | Accepted |
+| [0008](0008-retry-only-before-the-first-token.md) | Retry only before the first token | Accepted |
+| [0009](0009-no-tls-early-data-for-inference.md) | No TLS early data for inference | Accepted |
+| [0010](0010-no-semantic-response-cache.md) | No semantic response cache | Accepted |
+| [0011](0011-lanes-are-token-scoped-entitlements.md) | Lanes are token-scoped entitlements | Accepted |
+| [0012](0012-build-order-walking-skeleton-first.md) | Build order: walking skeleton first | Accepted |
+
+Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.
