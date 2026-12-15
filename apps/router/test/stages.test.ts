@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { runPipeline } from "../src/pipeline.ts";
+import { STAGES } from "../src/stages/index.ts";
+import { decide } from "../src/stages/decide.ts";
+import { CONTEXT, DEPS, routerConfig } from "./helpers.ts";
+
+describe("STAGES with config/example.yaml", () => {
+  it("classifies as restricted and picks small with STUB_DEFAULT_TIER", async () => {
+    const result = await runPipeline(STAGES, CONTEXT, DEPS);
+    expect(result).toEqual({
+      ok: true,
+      ctx: {
+        ...CONTEXT,
+        dataClass: "restricted",
+        allowedTiers: ["small"],
+        decision: { tier: "small", reason: "STUB_DEFAULT_TIER" },
+      },
+    });
+  });
+
+  it("fails NO_ALLOWED_TIER when the fallback class allows no tier", async () => {
+    const config = routerConfig({
+      data_classes: { public: ["small", "large"], restricted: [] },
+      fallback_data_class: "restricted",
+    });
+    expect(await runPipeline(STAGES, CONTEXT, { config })).toEqual({
+      ok: false,
+      reason: "NO_ALLOWED_TIER",
+    });
+  });
+});
+
+describe("decide", () => {
+  it("fails closed for a missing, unknown or inherited data class", async () => {
+    for (const dataClass of [undefined, "secret", "constructor", "__proto__"]) {
+      const ctx = dataClass === undefined ? CONTEXT : { ...CONTEXT, dataClass };
+      expect(await decide(ctx, DEPS)).toEqual({ ok: false, reason: "NO_ALLOWED_TIER" });
+    }
+  });
+
+  it("picks the first tier the class allows", async () => {
+    const result = await decide({ ...CONTEXT, dataClass: "public" }, DEPS);
+    expect(result.ok && result.ctx.decision).toEqual({
+      tier: "small",
+      reason: "STUB_DEFAULT_TIER",
+    });
+  });
+});

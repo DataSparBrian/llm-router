@@ -257,21 +257,21 @@ export type RequestContext = {
   tenantId: string;            // "anonymous" until M2
   body: ChatRequest;
   dataClass?: string;
-  allowedTiers?: string[];
+  allowedTiers?: readonly string[];
   decision?: { tier: string; reason: ReasonCode };
 };
-export type StageResult = { ok: true; ctx: RequestContext } | { ok: false; reason: ReasonCode };  // status comes from REASONS
+export type StageResult = { ok: true; ctx: RequestContext } | { ok: false; reason: ErrorReason };  // status comes from REASONS
 export type Stage = (ctx: RequestContext, deps: PipelineDeps) => Promise<StageResult>;
 export type PipelineDeps = { config: RouterConfig };
 export function runPipeline(stages: Stage[], ctx: RequestContext, deps: PipelineDeps): Promise<StageResult>;
-export const STAGES: Stage[]; // [gate, lookups, judge, decide]
+export const STAGES: readonly Stage[]; // [gate, lookups, judge, decide]
 ```
 
-Stubs: `gate` and `lookups` pass through; `judge` sets `dataClass = config.fallback_data_class` (ADR 0007); `decide` sets `allowedTiers = config.data_classes[dataClass]` and picks the first with reason `STUB_DEFAULT_TIER`, or fails `NO_ALLOWED_TIER` when the list is empty.
+Stubs: `gate` and `lookups` pass through; `judge` sets `dataClass = config.fallback_data_class` (ADR 0007); `decide` sets `allowedTiers = config.data_classes[dataClass]` and picks the first with reason `STUB_DEFAULT_TIER`, or fails `NO_ALLOWED_TIER` when the list is empty or the data class is missing or unknown (fail closed). Stages return a new context and never mutate the one they receive. One file per stage under `apps/router/src/stages/`, since each grows in a later milestone.
 
-- [ ] **Step 1:** Tests: `runPipeline` stops at the first failure and later stages are not called; order is respected; with `example.yaml`, `STAGES` yields data class `restricted`, tier `small`, reason `STUB_DEFAULT_TIER`; empty list → `NO_ALLOWED_TIER`.
-- [ ] **Step 2:** Run → FAIL. Implement. Run → PASS.
-- [ ] **Step 3:** Commit `feat(router): five-phase pipeline with stub stages`.
+- [x] **Step 1:** Tests: `runPipeline` stops at the first failure and later stages are not called; order is respected; with `example.yaml`, `STAGES` yields data class `restricted`, tier `small`, reason `STUB_DEFAULT_TIER`; empty list → `NO_ALLOWED_TIER`.
+- [x] **Step 2:** Run → FAIL. Implement. Run → PASS.
+- [x] **Step 3:** Commit `feat(router): five-phase pipeline with stub stages`.
 
 ### Task 7: Router handler and serve
 
