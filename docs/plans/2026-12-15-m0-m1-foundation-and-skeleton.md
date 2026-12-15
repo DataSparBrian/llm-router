@@ -8,9 +8,11 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 
 **Architecture:** npm workspace monorepo. The edge router and the provider gateway are two separate Spin applications written in TypeScript (ADR 0002, 0003). The router runs a five-phase pipeline whose stages are stubs in M1; later milestones replace one stub each (ADR 0012). The gateway is the only component that holds provider credentials. A deterministic mock provider stands in for models in CI. Spin exports traces over OTLP and propagates W3C trace context on inbound and outbound HTTP, so one trace spans both apps without custom tracing code.
 
-**Tech stack (exact pins):** TypeScript 6.0.3 workspace-wide (typescript-eslint 8.76.0 supports `<6.1.0`; the Spin template's TypeScript 7 is replaced), Spin 4.x (exact version pinned in CI at Task 1), `@spinframework/build-tools` 2.1.3, `@spinframework/wasi-http-proxy` 2.0.0, `@spinframework/spin-variables` 1.0.1, `@spinframework/wasi-ext` 0.2.0 (file reading inside Spin; the only supported route, with its esbuild plugin), zod 4.6.7 (boundary validation, `jitless` mode in Wasm), yaml 2.9.1, vitest 5.1.2, eslint 10.17.0, typescript-eslint 8.76.0, prettier 3.10.3, Node.js 24 LTS in CI plus a Node 22 compatibility job (22.18+ locally, for type stripping), Jaeger v2.23.0 all-in-one, k6 v2.4.0.
+**Tech stack (exact pins):** TypeScript 6.0.3 workspace-wide (typescript-eslint 8.76.0 supports `<6.1.0`; the Spin template's TypeScript 7 is replaced), Spin 4.x (exact version pinned in CI at Task 1), `@spinframework/build-tools` 2.1.3, `@spinframework/wasi-http-proxy` 2.0.0, `@spinframework/spin-variables` 1.0.1, file reading through `wasi:filesystem` directly in `packages/spin-support` (the spike showed `@spinframework/wasi-ext` needs a plugin that injects Node.js shims; see `docs/results/spin-spike.md`), zod 4.6.7 (boundary validation, `jitless` mode in Wasm), yaml 2.9.1, vitest 5.1.2, eslint 10.17.0, typescript-eslint 8.76.0, prettier 3.10.3, Node.js 24 LTS in CI plus a Node 22 compatibility job (22.18+ locally, for type stripping), Jaeger v2.23.0 all-in-one, k6 v2.4.0.
 
-**Workspace package names:** `@llm-router/contracts`, `@llm-router/mock-provider`, `@llm-router/gateway`, `@llm-router/router`.
+**Workspace package names:** `@llm-router/contracts`, `@llm-router/mock-provider`, `@llm-router/spin-support` (Spin-only helpers such as `readMountedFile`, exercised by the Spin smoke tests), `@llm-router/gateway`, `@llm-router/router`.
+
+**Amendment after the Task 4 spike (2026-12-15):** outbound deadlines are races, mounted files are read through `wasi:filesystem` directly, and the provisional router-added p95 time-to-first-byte target is 25 ms. Evidence: `docs/results/spin-spike.md`.
 
 **Spec:** `docs/roadmap.md` (M0, M1 rows and the seven gates) and ADRs 0002, 0003, 0007, 0008, 0012.
 
@@ -26,6 +28,7 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 - Every router and gateway response carries `x-request-id` and `x-llm-router-reason`; router success responses also carry `x-llm-router-tier`.
 - Every error response uses one body shape: `{"error":{"code":"<REASON>","message":"<fixed text for that code>","request_id":"<id>"}}`. The message is fixed per code and never echoes input or upstream text. A mid-stream SSE error event carries the same object: `data: {"error":{...}}`.
 - Router request body limit: 1 MiB (1,048,576 bytes).
+- Outbound deadlines are enforced by racing `fetch()` against a timer; `AbortController` does not interrupt a pending `fetch` in Spin (spike item 5). Idle timeouts race `reader.read()` against a timer.
 - Timeouts are Spin variables with these defaults: gateway `upstream_headers_timeout_ms` 10000 and `upstream_idle_timeout_ms` 30000 (streaming); gateway `upstream_total_timeout_ms` 120000 (`stream:false`, where the gateway reads the whole upstream body, checks it parses as JSON, then returns it); router `gateway_headers_timeout_ms` 12000 (streaming) and `gateway_total_timeout_ms` 125000 (`stream:false`). CI overrides them with short values to run fault tests end to end.
 - Both apps read their config per request (Spin creates a new instance per request for these components); the cost is included in the Task 9 baseline.
 - Deferred, not forgotten: pre-first-token retry and tier fallback (ADR 0008) are M7; service-to-service authentication of router → gateway is M2.
@@ -210,7 +213,7 @@ Purpose: prove every Spin-specific behaviour the later tasks rely on before buil
 
 **Files:** create `spike/` (two minimal Spin apps, not merged) and `docs/results/spin-spike.md` (merged).
 
-- [ ] **Step 1:** In a throwaway app, prove each item with a `spin up` + `curl` check and record pass/fail with the exact command in `spin-spike.md`:
+- [x] **Step 1:** In a throwaway app, prove each item with a `spin up` + `curl` check and record pass/fail with the exact command in `spin-spike.md`:
   1. `{ source = "config/x.yaml", destination = "/config/x.yaml" }` mounts the file and `readFileSync` from `@spinframework/wasi-ext` (via its esbuild plugin) reads it inside the handler.
   2. `allowed_outbound_hosts = ["{{ upstream_origin }}"]` accepts an origin-only variable (`http://127.0.0.1:8090`) and blocks other hosts.
   3. A streamed response from the mock passes through `new Response(upstream.body)` chunk by chunk (timestamps show chunks arriving 20 ms apart, not all at the end).
@@ -224,8 +227,8 @@ Purpose: prove every Spin-specific behaviour the later tasks rely on before buil
   11. Component `console.log` output reaches the stdout captured by `spin up` redirection.
   12. When the second app's response stream errors after headers, what the client of the first app receives (error event, reset, or clean close) is recorded.
   13. Latency sample: added time to first byte through one and through two Spin apps over 100 sequential requests to the mock; the median and p95 set the provisional target in Task 9.
-- [ ] **Step 2:** Any item that fails: record it, propose the replacement in `spin-spike.md`, and amend this plan in the same pull request before Task 5 starts. Owner approves the amendment.
-- [ ] **Step 3:** Commit `docs: Spin spike results` (spike code is not merged).
+- [x] **Step 2:** Any item that fails: record it, propose the replacement in `spin-spike.md`, and amend this plan in the same pull request before Task 5 starts. Owner approves the amendment.
+- [x] **Step 3:** Commit `docs: Spin spike results` (spike code is not merged).
 
 ### Task 5: Provider gateway (Spin app)
 
@@ -236,7 +239,7 @@ Manifest: variables `tier_small_origin`, `tier_large_origin`, `tier_frontier_ori
 
 - [ ] **Step 1:** `forward` tests with injected `fetch` and a capturing logger: unknown tier → 404 `UNKNOWN_TIER`; upstream URL is origin + `base_path` + `/chat/completions` (test the join with and without trailing slashes); caller's `model` replaced by config `model`; `Authorization: Bearer <key>` only when `api_key_variable` is set; `x-request-id` forwarded (Spin sets `traceparent` on outbound requests itself; the gateway only reads it for logging); any upstream non-2xx → 502 `UPSTREAM_ERROR` with the fixed body (upstream body not relayed); streaming: no headers within `headersMs` → 502 `UPSTREAM_ERROR`; `stream:false`: the whole body is read within `totalMs`, parsed as JSON and returned; timeout or invalid JSON (mock `truncated-json`) → 502 `UPSTREAM_ERROR`.
 - [ ] **Step 2:** `watchSse` tests: chunks pass through byte for byte; applied only when the upstream `content-type` is `text/event-stream`; upstream ends without `[DONE]` → appends `data: {"error":{"code":"UPSTREAM_ERROR","message":"<fixed text>","request_id":"<id>"}}\n\n` then closes; `[DONE]` split across two chunks is still recognised (tail buffer); idle gap over `idleMs` → same error event, close, and upstream `cancel()` called.
-- [ ] **Step 3:** Run → FAIL. Implement; idle timeout is the `reader.read()`-versus-timer race proven in Task 4, not an abort.
+- [ ] **Step 3:** Run → FAIL. Implement; the idle timeout is the `reader.read()`-versus-timer race and the header and total deadlines are `fetch()`-versus-timer races, all proven in Task 4. Config is read with `readMountedFile` from `packages/spin-support`.
 - [ ] **Step 4:** `index.ts`: routes `POST /v1/tiers/:tier/chat/completions` and `GET /healthz`; 404/405 per the table; per request read `/config/gateway.yaml` (500 `CONFIG_INVALID` on failure), validate body (400 `INVALID_REQUEST`), call `forward`; unexpected throw → 500 `INTERNAL_ERROR`. Logs `request_received`, `upstream_started`, `request_completed` or `request_failed`.
 - [ ] **Step 5:** `tests/spin-smoke/gateway.test.ts`: `gen:config`, build, `spin up` with the mock as every tier origin, then `GET /healthz` → 200 and one streamed request → five chunks and `[DONE]`. Create CI job `spin` (needs `checks`): install Spin with the Spin setup action and an exact Spin version (both pinned; record version and SHA), `npm ci`, `npm run gen:config`, build, `npm run test:spin`.
 - [ ] **Step 6:** Run unit and smoke tests → PASS. Commit `feat(gateway): streaming passthrough, timeouts and mid-stream error event`.
