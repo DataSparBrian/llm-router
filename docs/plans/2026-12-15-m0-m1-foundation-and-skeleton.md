@@ -1,6 +1,6 @@
 # M0 + M1: foundation and walking skeleton — implementation plan
 
-Revision 2, 2026-12-15: incorporates the independent review of revision 1 (config mounting, idle timeout, Spin spike, TypeScript version, status table, fault injection, gate honesty).
+Revision 3, 2026-12-15: incorporates two independent reviews (revision 1: config mounting, idle timeout, Spin spike, TypeScript version, status table, fault injection, gate honesty; revision 2: per-app CI timeouts, buffered non-streaming responses, CI wiring for Spin tests, generated OpenAPI schema, measurable SLO, trace-only export, positive log controls, wider spike).
 
 For implementers: work task by task, in order; each step is a checkbox. Do not start a task until the previous one is merged.
 
@@ -24,16 +24,16 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 - No prompt or response text in any log line, at any level, from either app.
 - Every external input is validated with a zod schema at the boundary before use. Types are derived with `z.infer`, never written by hand alongside a schema.
 - Every router and gateway response carries `x-request-id` and `x-llm-router-reason`; router success responses also carry `x-llm-router-tier`.
-- Every error response uses one body shape: `{"error":{"code":"<REASON>","message":"<fixed text for that code>","request_id":"<id>"}}`. The message is fixed per code and never echoes input or upstream text.
+- Every error response uses one body shape: `{"error":{"code":"<REASON>","message":"<fixed text for that code>","request_id":"<id>"}}`. The message is fixed per code and never echoes input or upstream text. A mid-stream SSE error event carries the same object: `data: {"error":{...}}`.
 - Router request body limit: 1 MiB (1,048,576 bytes).
-- Timeouts are Spin variables with these defaults: gateway `upstream_headers_timeout_ms` 10000 and `upstream_idle_timeout_ms` 30000 (streaming); gateway `upstream_total_timeout_ms` 120000 (`stream:false`); router `gateway_headers_timeout_ms` 12000 (streaming) and `gateway_total_timeout_ms` 125000 (`stream:false`). CI overrides them with short values to run fault tests end to end.
+- Timeouts are Spin variables with these defaults: gateway `upstream_headers_timeout_ms` 10000 and `upstream_idle_timeout_ms` 30000 (streaming); gateway `upstream_total_timeout_ms` 120000 (`stream:false`, where the gateway reads the whole upstream body, checks it parses as JSON, then returns it); router `gateway_headers_timeout_ms` 12000 (streaming) and `gateway_total_timeout_ms` 125000 (`stream:false`). CI overrides them with short values to run fault tests end to end.
 - Both apps read their config per request (Spin creates a new instance per request for these components); the cost is included in the Task 9 baseline.
 - Deferred, not forgotten: pre-first-token retry and tier fallback (ADR 0008) are M7; service-to-service authentication of router → gateway is M2.
 - Code style: plain names, small functions, no clever one-liners (CLAUDE.md).
 
 ## Status and reason codes (single source)
 
-Both OpenAPI files and all tests use this table. A contract test checks that every row appears in the matching OpenAPI file.
+Both OpenAPI files and all tests use this table. A contract test checks that every row appears in the OpenAPI file of each app that emits it or passes it through.
 
 | Reason | Status | Emitted by | When |
 |---|---|---|---|
@@ -59,7 +59,7 @@ Inputs the spec implies but no happy-path test exercises, most likely first. Eac
 1. Malformed or oversized request body → 400 `INVALID_REQUEST` or 413 `BODY_TOO_LARGE`, never a 500 or a crash. (Task 7)
 2. Gateway unreachable → 502 `GATEWAY_UNAVAILABLE`; provider slow to send headers → 502 `UPSTREAM_ERROR` within the configured timeout; provider stalls mid-stream → SSE error event and close within the idle timeout; never a hung connection. (Tasks 5, 7, 8)
 3. Provider fails after the first chunk → the stream ends with an SSE error event and `[DONE]` is not sent; nothing is retried in M1. (Tasks 5, 8)
-4. `stream:false` request → one JSON body with the same headers as the streaming path; a truncated JSON body from the provider errors the response without an SSE event. (Tasks 5, 7, 8)
+4. `stream:false` request → one JSON body with the same headers as the streaming path; a truncated JSON body from the provider → 502 `UPSTREAM_ERROR`, never a partial body. (Tasks 5, 7, 8)
 5. Prompt text appearing in logs on any path → unit tests capture the logger; the end-to-end test greps both apps' captured stdout and stderr for the prompt marker. (Tasks 7, 8)
 
 ---
@@ -95,6 +95,7 @@ apps/router/
   src/stages/gate.ts, lookups.ts, judge.ts, decide.ts
   src/serve.ts
 scripts/gen-config.mjs          splits config/example.yaml or config/local.yaml into each app's config/
+scripts/gen-openapi.mjs         writes the ChatRequest JSON Schema into both OpenAPI files
 scripts/stack-up.sh, stack-down.sh, wait-ready.sh
 deploy/local/compose.yaml       Jaeger all-in-one
 tests/spin-smoke/               spin up smoke tests per app
@@ -113,14 +114,14 @@ docs/runbooks/local.md
 
 **Files:** create root `package.json`, `tsconfig.base.json`, `eslint.config.js`, `.prettierrc.json`, `.nvmrc`, `.github/workflows/ci.yml`, `packages/contracts/{package.json,tsconfig.json,src/index.ts,test/smoke.test.ts}`; modify `.gitignore` (add `apps/*/config/`).
 
-**Produces:** root scripts `npm run lint`, `typecheck`, `test`, `build`; each runs across all workspaces.
+**Produces:** root scripts `npm run lint`, `typecheck`, `test`, `build`, `gen:config`, `gen:openapi`, `test:spin`, `test:e2e`. `npm test` runs unit tests only and excludes `tests/spin-smoke/` and `tests/integration/`; `test:spin` and `test:e2e` run with `--no-file-parallelism`.
 
 - [ ] **Step 1:** Write `packages/contracts/test/smoke.test.ts`: `expect(CONTRACTS_VERSION).toBe("0.1.0")`.
 - [ ] **Step 2:** Run `npm test` → FAIL (`CONTRACTS_VERSION` not exported).
 - [ ] **Step 3:** Export `CONTRACTS_VERSION = "0.1.0"`. `tsconfig.base.json`: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `module: "esnext"`, `moduleResolution: "bundler"`, `target: "es2022"`. eslint uses typescript-eslint `strictTypeChecked`.
 - [ ] **Step 4:** Run `npm run lint && npm run typecheck && npm test` → all PASS, including at least one type-aware lint rule (prove it by temporarily adding a floating promise and seeing lint fail).
 - [ ] **Step 5:** `ci.yml`, `permissions: contents: read`, job `checks` on `pull_request` and `push` to `main`: checkout (v7.0.1 by SHA), setup-node (v7.2.0 by SHA, node 24, npm cache), `npm ci`, lint, typecheck, test.
-- [ ] **Step 6:** Commit `build: workspace tooling and CI checks`. Owner action after the first green run: add `checks` to the required status checks on `main` (Claude can run the `gh` command with the owner's approval).
+- [ ] **Step 6:** Commit `build: workspace tooling and CI checks`. Owner action after the first green run: add `checks` to the required status checks on `main` (the implementer can run the `gh` command with the owner's approval).
 
 ### Task 2: Contracts
 
@@ -182,7 +183,7 @@ Each parser validates only its own top-level section, rejects unknown keys insid
 - [ ] **Step 3:** `codes.test.ts`: `errorResponse("UPSTREAM_ERROR", "req-12345678")` has status 502, both headers and the exact body shape; every reason in `REASONS` has a status and a fixed message.
 - [ ] **Step 4:** `log.test.ts`: output is one JSON line per call; passing an `event` outside `LogEvent` is a type error (`// @ts-expect-error` test).
 - [ ] **Step 5:** Run → FAIL. Implement. Write both OpenAPI 3.1 files: router `POST /v1/chat/completions`, gateway `POST /v1/tiers/{tier}/chat/completions`, both `GET /healthz`, every status from the table for that app, the error body schema, the three headers.
-- [ ] **Step 6:** `openapi.test.ts`: every (app, status, reason) row in `REASONS` appears in that app's OpenAPI file; `z.toJSONSchema(ChatRequestSchema)` deep-equals the OpenAPI request schema in both files.
+- [ ] **Step 6:** `scripts/gen-openapi.mjs` writes `components.schemas.ChatRequest` in both OpenAPI files from `z.toJSONSchema(ChatRequestSchema)` with the top-level `$schema` key removed. `openapi.test.ts`: every row in `REASONS` appears in the OpenAPI file of each app that emits or passes it through; running the generator leaves both files unchanged (no diff).
 - [ ] **Step 7:** Run → PASS. Commit `feat(contracts): chat, codes, config and logger contracts`.
 
 ### Task 3: Mock provider and config generator
@@ -191,7 +192,7 @@ Each parser validates only its own top-level section, rejects unknown keys insid
 
 **Produces:** `startMockProvider(opts: { port: number; timeScale?: number }): Promise<{ url: string; close(): Promise<void> }>`; CLI `npm run -w @llm-router/mock-provider start -- --port 8090`; `node scripts/gen-config.mjs [source.yaml]` writes `apps/router/config/router.yaml` and `apps/gateway/config/gateway.yaml` (default source `config/local.yaml` if present, else `config/example.yaml`).
 
-Mock behaviour: `POST /v1/chat/completions` in OpenAI format. Streaming sends five chunks `"mock-0 "` … `"mock-4 "` 20 ms apart (× `timeScale`), then `data: [DONE]`; non-streaming returns content `"mock-0 mock-1 mock-2 mock-3 mock-4 "`. Faults are armed out of band and never through request headers: `POST /__control/next-fault` with `{"mode": "before-first-token" | "mid-stream" | "slow-headers" | "stall" | "truncated-json"}` applies to the next request only; `POST /__control/reset` clears it. `before-first-token`: HTTP 500. `mid-stream`: close the socket after chunk 2. `slow-headers`: wait 15 s × `timeScale` before headers. `stall`: chunk 0 then silence for 40 s × `timeScale`. `truncated-json`: `stream:false` body cut mid-object.
+Mock behaviour: `POST /v1/chat/completions` in OpenAI format. Streaming sends five chunks `"mock-0 "` … `"mock-4 "` 20 ms apart (× `timeScale`), then `data: [DONE]`; non-streaming returns content `"mock-0 mock-1 mock-2 mock-3 mock-4 "`. Faults are armed out of band and never through request headers: `POST /__control/next-fault` with `{"mode": "before-first-token" | "mid-stream" | "slow-headers" | "stall" | "truncated-json"}` applies to the next request only; `POST /__control/reset` clears it. `before-first-token`: HTTP 500. `mid-stream`: close the socket after chunk 2. `slow-headers`: wait 15 s × `timeScale` before headers. `stall`: chunk 0 then silence for 40 s × `timeScale`. `truncated-json`: `stream:false` response declares the full `Content-Length`, sends half the body, then closes the socket.
 
 - [ ] **Step 1:** Tests: streaming and non-streaming outputs as specified; each fault fires once and the following request is normal; control endpoints reject unknown modes with 400. Use `timeScale: 0.05` so the suite runs under 5 s.
 - [ ] **Step 2:** `gen-config.test.ts`: generated files contain only their own section and parse with Task 2 parsers.
@@ -214,8 +215,14 @@ Purpose: prove every Spin-specific behaviour the later tasks rely on before buil
   3. A streamed response from the mock passes through `new Response(upstream.body)` chunk by chunk (timestamps show chunks arriving 20 ms apart, not all at the end).
   4. Idle timeout: with the mock's `stall` fault, a race between `reader.read()` and a timer fires, the handler writes an SSE error event, closes, and calls `reader.cancel()`; the client sees the close within timeout + 1 s.
   5. Header timeout: with `slow-headers`, `AbortController` on the pending `fetch` aborts in time.
-  6. Two apps with `OTEL_SERVICE_NAME` set differently and `OTEL_EXPORTER_OTLP_ENDPOINT` at Jaeger produce one trace containing spans from both, fetched by a known `traceparent` trace id.
+  6. Two apps with `OTEL_SERVICE_NAME` set differently and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` at Jaeger (traces only) produce one trace containing spans from both, fetched by a known `traceparent` trace id.
   7. zod (with `z.config({ jitless: true })`) and yaml run inside the bundle; record the `.wasm` size.
+  8. Timeouts, origins and a secret are read through `@spinframework/spin-variables`, including the component-level variable mapping; an unset optional secret returns `null`.
+  9. The inbound request body can be read incrementally and reading stops at 1 MiB (bytes consumed recorded).
+  10. The guest sees the inbound `traceparent` header and can log its trace id.
+  11. Component `console.log` output reaches the stdout captured by `spin up` redirection.
+  12. When the second app's response stream errors after headers, what the client of the first app receives (error event, reset, or clean close) is recorded.
+  13. Latency sample: added time to first byte through one and through two Spin apps over 100 sequential requests to the mock; the median and p95 set the provisional target in Task 9.
 - [ ] **Step 2:** Any item that fails: record it, propose the replacement in `spin-spike.md`, and amend this plan in the same pull request before Task 5 starts. Owner approves the amendment.
 - [ ] **Step 3:** Commit `docs: Spin spike results` (spike code is not merged).
 
@@ -226,11 +233,11 @@ Purpose: prove every Spin-specific behaviour the later tasks rely on before buil
 
 Manifest: variables `tier_small_origin`, `tier_large_origin`, `tier_frontier_origin` (required, origin only: `scheme://host:port`), `tier_frontier_key` (secret, optional), the three gateway timeout variables with defaults; `allowed_outbound_hosts = ["{{ tier_small_origin }}", "{{ tier_large_origin }}", "{{ tier_frontier_origin }}"]`; `files = [{ source = "config/gateway.yaml", destination = "/config/gateway.yaml" }]`. Known limitation, revisited in M7: one manifest variable per tier.
 
-- [ ] **Step 1:** `forward` tests with injected `fetch` and a capturing logger: unknown tier → 404 `UNKNOWN_TIER`; upstream URL is origin + `base_path` + `/chat/completions` (test the join with and without trailing slashes); caller's `model` replaced by config `model`; `Authorization: Bearer <key>` only when `api_key_variable` is set; `x-request-id` and `traceparent` forwarded; any upstream non-2xx → 502 `UPSTREAM_ERROR` with the fixed body (upstream body not relayed); no headers within `headersMs` → 502 `UPSTREAM_ERROR`; `stream:false` passes the JSON body through; `stream:false` past `totalMs` → 502 `UPSTREAM_ERROR`.
-- [ ] **Step 2:** `watchSse` tests: chunks pass through byte for byte; applied only when the upstream `content-type` is `text/event-stream`; upstream ends without `[DONE]` → appends `data: {"error":{"code":"UPSTREAM_ERROR"}}\n\n` then closes; `[DONE]` split across two chunks is still recognised (tail buffer); idle gap over `idleMs` → same error event, close, and upstream `cancel()` called; a truncated `stream:false` JSON body errors the response stream with no SSE event appended.
+- [ ] **Step 1:** `forward` tests with injected `fetch` and a capturing logger: unknown tier → 404 `UNKNOWN_TIER`; upstream URL is origin + `base_path` + `/chat/completions` (test the join with and without trailing slashes); caller's `model` replaced by config `model`; `Authorization: Bearer <key>` only when `api_key_variable` is set; `x-request-id` forwarded (Spin sets `traceparent` on outbound requests itself; the gateway only reads it for logging); any upstream non-2xx → 502 `UPSTREAM_ERROR` with the fixed body (upstream body not relayed); streaming: no headers within `headersMs` → 502 `UPSTREAM_ERROR`; `stream:false`: the whole body is read within `totalMs`, parsed as JSON and returned; timeout or invalid JSON (mock `truncated-json`) → 502 `UPSTREAM_ERROR`.
+- [ ] **Step 2:** `watchSse` tests: chunks pass through byte for byte; applied only when the upstream `content-type` is `text/event-stream`; upstream ends without `[DONE]` → appends `data: {"error":{"code":"UPSTREAM_ERROR","message":"<fixed text>","request_id":"<id>"}}\n\n` then closes; `[DONE]` split across two chunks is still recognised (tail buffer); idle gap over `idleMs` → same error event, close, and upstream `cancel()` called.
 - [ ] **Step 3:** Run → FAIL. Implement; idle timeout is the `reader.read()`-versus-timer race proven in Task 4, not an abort.
 - [ ] **Step 4:** `index.ts`: routes `POST /v1/tiers/:tier/chat/completions` and `GET /healthz`; 404/405 per the table; per request read `/config/gateway.yaml` (500 `CONFIG_INVALID` on failure), validate body (400 `INVALID_REQUEST`), call `forward`; unexpected throw → 500 `INTERNAL_ERROR`. Logs `request_received`, `upstream_started`, `request_completed` or `request_failed`.
-- [ ] **Step 5:** `tests/spin-smoke/gateway.test.ts`: `gen:config`, build, `spin up` with the mock as every tier origin, then `GET /healthz` → 200 and one streamed request → five chunks and `[DONE]`.
+- [ ] **Step 5:** `tests/spin-smoke/gateway.test.ts`: `gen:config`, build, `spin up` with the mock as every tier origin, then `GET /healthz` → 200 and one streamed request → five chunks and `[DONE]`. Create CI job `spin` (needs `checks`): install Spin with the Spin setup action and an exact Spin version (both pinned; record version and SHA), `npm ci`, `npm run gen:config`, build, `npm run test:spin`.
 - [ ] **Step 6:** Run unit and smoke tests → PASS. Commit `feat(gateway): streaming passthrough, timeouts and mid-stream error event`.
 
 ### Task 6: Router pipeline and stub stages
@@ -266,29 +273,29 @@ Stubs: `gate` and `lookups` pass through; `judge` sets `dataClass = config.fallb
 
 Manifest: variables `gateway_origin` (required, origin only) and the two router timeout variables; `allowed_outbound_hosts = ["{{ gateway_origin }}"]`; `files = [{ source = "config/router.yaml", destination = "/config/router.yaml" }]`.
 
-- [ ] **Step 1:** `handle` tests with injected `fetch` and capturing logger: invalid JSON → 400 `INVALID_REQUEST`; schema violation → 400; body of 1,048,577 bytes → 413 `BODY_TOO_LARGE` without reading past the limit (assert bytes consumed ≤ 1,048,577); unknown path → 404 `NOT_FOUND`; `GET /v1/chat/completions` → 405; gateway fetch rejects or no headers within `headersMs` → 502 `GATEWAY_UNAVAILABLE`; gateway 502 `UPSTREAM_ERROR` → router 502 `UPSTREAM_ERROR`; gateway 404 `UNKNOWN_TIER` or 400 → router 502 `GATEWAY_ERROR`; success → 200 with `x-request-id`, `x-llm-router-tier: small`, `x-llm-router-reason: STUB_DEFAULT_TIER`, body streamed unchanged; `stream:false` → JSON body, same headers; inbound `x-request-id` reused only if it matches `^[A-Za-z0-9-]{8,64}$`; inbound `traceparent` trace id logged as `traceId`.
+- [ ] **Step 1:** `handle` tests with injected `fetch` and capturing logger: invalid JSON → 400 `INVALID_REQUEST`; schema violation → 400; body of 1,048,577 bytes → 413 `BODY_TOO_LARGE` without reading past the limit (assert bytes consumed ≤ 1,048,577); unknown path → 404 `NOT_FOUND`; `GET /v1/chat/completions` → 405; gateway fetch rejects or no headers within `headersMs` → 502 `GATEWAY_UNAVAILABLE`; gateway 502 `UPSTREAM_ERROR` → router 502 `UPSTREAM_ERROR`; gateway 404 `UNKNOWN_TIER` or 400 → router 502 `GATEWAY_ERROR`; success → 200 with `x-request-id`, `x-llm-router-tier: small`, `x-llm-router-reason: STUB_DEFAULT_TIER`, body streamed unchanged; `stream:false` → JSON body, same headers; `stream:false` with no gateway answer within `totalMs` → 502 `GATEWAY_UNAVAILABLE`; inbound `x-request-id` reused only if it matches `^[A-Za-z0-9-]{8,64}$`; inbound `traceparent` trace id logged as `traceId`.
 - [ ] **Step 2:** Log test: every case above with prompt `"SECRET-PROMPT-7f3a"`; no captured line contains it; the success case logs `route_decided` with `tier` and `reason`.
-- [ ] **Step 3:** Run → FAIL. Implement `serve.ts` (POST to `${gatewayOrigin}/v1/tiers/${tier}/chat/completions`, forward `x-request-id` and `traceparent`) and the thin `index.ts` with `/healthz`, per-request config read (500 `CONFIG_INVALID`), and 500 `INTERNAL_ERROR` on unexpected throws.
-- [ ] **Step 4:** `tests/spin-smoke/router.test.ts`: `spin up` router with a stub gateway (the mock answering on the gateway path) → one streamed request returns the three headers.
+- [ ] **Step 3:** Run → FAIL. Implement `serve.ts` (POST to `${gatewayOrigin}/v1/tiers/${tier}/chat/completions`, forward `x-request-id`; Spin sets `traceparent`) and the thin `index.ts` with `/healthz`, per-request config read (500 `CONFIG_INVALID`), and 500 `INTERNAL_ERROR` on unexpected throws.
+- [ ] **Step 4:** `tests/spin-smoke/router.test.ts`: `spin up` the router in front of the real gateway from Task 5, with the mock behind it → one streamed request returns the three headers.
 - [ ] **Step 5:** Run → PASS. Commit `feat(router): handler, gateway call and prompt-free logging`.
 
 ### Task 8: End-to-end integration, tracing and CI
 
 **Files:** create `deploy/local/compose.yaml`, `scripts/{stack-up.sh,stack-down.sh,wait-ready.sh}`, `tests/integration/{stack.ts,e2e.test.ts}`; modify `.github/workflows/ci.yml`.
 
-Stack: Jaeger v2.23.0 (digest-pinned; OTLP HTTP 4318, query 16686); mock on 8090; gateway `spin up` on 3001 (`OTEL_SERVICE_NAME=llm-router-gateway`); router on 3000 (`OTEL_SERVICE_NAME=llm-router-edge`, `gateway_origin=http://127.0.0.1:3001`); a second router on 3002 with `gateway_origin` pointing at an unused port; both with `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` and `OTEL_BSP_SCHEDULE_DELAY=500`; short timeouts for tests (headers 1000 ms, idle 2000 ms, total 5000 ms). Each app's stdout and stderr go to `.stack/logs/<app>.log`. `wait-ready.sh` polls every `/healthz` and Jaeger for up to 60 s. Ports are local defaults, not committed hostnames.
+Stack: Jaeger v2.23.0 (digest-pinned; OTLP HTTP 4318, query 16686); mock on 8090; gateway `spin up` on 3001 (`OTEL_SERVICE_NAME=llm-router-gateway`); router on 3000 (`OTEL_SERVICE_NAME=llm-router-edge`, `gateway_origin=http://127.0.0.1:3001`); a second router on 3002 with `gateway_origin` pointing at an unused port; both with `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces` (traces only; Jaeger does not accept metrics or logs) and `OTEL_BSP_SCHEDULE_DELAY=500`; short timeouts for tests, router always above gateway: gateway headers 1000 ms, idle 2000 ms, total 5000 ms; router headers 2000 ms, total 6000 ms. Each app's stdout and stderr go to `.stack/logs/<app>.log`. `wait-ready.sh` polls every `/healthz` and Jaeger for up to 60 s. Ports are local defaults, not committed hostnames.
 
-- [ ] **Step 1:** Tests: streamed request → five chunks, `[DONE]`, three headers; `stream:false` → joined content; armed `mid-stream` → error event, no `[DONE]`; armed `stall` → error event and close within 3 s; armed `slow-headers` → 502 `UPSTREAM_ERROR` within 2 s; armed `truncated-json` → response errors with no SSE event; router on 3002 → 502 `GATEWAY_UNAVAILABLE`; request sent with `traceparent: 00-<known 32-hex trace id>-<16-hex span id>-01` → `GET /api/traces/<trace id>` (poll up to 30 s) contains spans from both `llm-router-edge` and `llm-router-gateway`, and the router log line for that request carries the same `traceId` with `reason: STUB_DEFAULT_TIER`; after all tests, neither log file contains `SECRET-PROMPT-7f3a`.
+- [ ] **Step 1:** Tests: streamed request → five chunks, `[DONE]`, three headers; `stream:false` → joined content; armed `mid-stream` → error event, no `[DONE]`; armed `stall` → error event and close within 3 s; armed `slow-headers` → 502 `UPSTREAM_ERROR` within 3 s; armed `truncated-json` → 502 `UPSTREAM_ERROR`; router on 3002 → 502 `GATEWAY_UNAVAILABLE`; request sent with `traceparent: 00-<known 32-hex trace id>-<16-hex span id>-01` → `GET /api/traces/<trace id>` (poll up to 30 s) contains spans from both `llm-router-edge` and `llm-router-gateway`, and the router log line for that request carries the same `traceId` with `reason: STUB_DEFAULT_TIER`; after all tests, each log file first contains a `request_completed` line with a known test `requestId` (positive control), then neither contains `SECRET-PROMPT-7f3a`; last, with Jaeger stopped, a streamed request still succeeds (tracing failure never affects serving).
 - [ ] **Step 2:** Run locally on the lab host → FAIL before wiring, PASS after.
-- [ ] **Step 3:** CI job `integration` (needs `checks`): install Spin with the Spin setup action and an exact Spin version (both pinned; record version and SHA), `npm ci`, `npm run gen:config`, build both apps, Jaeger as a digest-pinned service container, `stack-up.sh`, `wait-ready.sh`, `npx vitest run tests/integration tests/spin-smoke`, upload `.stack/logs` as an artifact on failure.
-- [ ] **Step 4:** Commit `test: end-to-end streaming, fault and trace tests in CI`. Owner action after the first green run: add `integration` to required status checks.
+- [ ] **Step 3:** CI job `integration` (needs `spin`): same Spin setup as the `spin` job, `npm ci`, `npm run gen:config`, build both apps, Jaeger as a digest-pinned service container, `stack-up.sh`, `wait-ready.sh`, `npm run test:e2e`, upload `.stack/logs` as an artifact on failure.
+- [ ] **Step 4:** Commit `test: end-to-end streaming, fault and trace tests in CI`. Owner action after the first green run: add `spin` and `integration` to required status checks.
 
 ### Task 9: M1 gate evidence and release
 
-**Files:** create `tests/load/router.k6.js`, `docs/results/m1-baseline.md`, `docs/runbooks/local.md`, `CHANGELOG.md`.
+**Files:** create `tests/load/router.k6.js`, `docs/results/m1-baseline.md`, `docs/runbooks/local.md`, `CHANGELOG.md`, `apps/router/README.md`.
 
-- [ ] **Step 1:** k6 (v2.4.0) script: 50 virtual users for 60 s of streaming requests, run once against the router and once directly against the mock. Provisional SLO, written in the results file: router-added p95 time to first byte ≤ 25 ms over direct-to-mock, `http_req_failed` < 1%. k6 thresholds encode both; a breach fails the run. Record both p95 values, the difference, date, commit and a machine description (no hostnames). If the target is missed, record it, open an issue, and do not tag until the owner decides.
-- [ ] **Step 2:** Runbook: start, health checks, view a trace by id, stop, and what each of the four fault modes looks like in logs and traces.
+- [ ] **Step 1:** k6 (v2.4.0) script with a constant arrival rate of 50 streaming requests per second for 60 s. Run it directly against the mock first and record p95 time to first byte as `BASE_P95_MS`; then run it against the router with `BASE_P95_MS` and `TARGET_MS` passed as environment variables, thresholds `p(95) < BASE_P95_MS + TARGET_MS` on time to first byte and `http_req_failed` < 1%. `TARGET_MS` is the provisional router-added p95, set from the Task 4 latency sample and approved by the owner; it is written in `apps/router/README.md`. Record both p95 values, the difference, date, commit and a machine description (no hostnames) in `docs/results/m1-baseline.md`. If the threshold fails, record it, open an issue, and do not tag until the owner decides.
+- [ ] **Step 2:** Runbook: start, health checks, view a trace by id, stop, and what each of the five fault modes looks like in logs and traces.
 - [ ] **Step 3:** Confirm the M1 exit proof (Task 8 trace test). Tag `v0.1.0`, changelog entry.
 - [ ] **Step 4:** Commit `docs: M1 baseline, runbook, v0.1.0`.
 
@@ -299,9 +306,9 @@ Stack: Jaeger v2.23.0 (digest-pinned; OTLP HTTP 4318, query 16686); mock on 8090
 | Gate | Status | Evidence |
 |---|---|---|
 | Contract | Met | Task 2 OpenAPI files; status-table and schema-equality contract tests |
-| SLO | Partial | Provisional router-added p95 TTFB target measured by k6 in Task 9, run by hand on the lab host; CI load runs and final targets in M3 |
-| Failure mode | Met | Tasks 5, 7, 8: four provider faults and gateway-unreachable, unit and end to end |
-| Observability | Partial | Traces across both apps (Task 8); prompt-free structured logs in both apps, asserted on real stdout; Spin's built-in metrics exported but not asserted until M3 |
+| SLO | Partial | Provisional router-added p95 TTFB target in the router README, set from measured data and checked by k6 thresholds in Task 9, run by hand on the lab host; CI load runs and final targets in M3 |
+| Failure mode | Met | Tasks 5, 7, 8: five provider faults, gateway unreachable and trace collector down, unit and end to end |
+| Observability | Partial | Traces across both apps (Task 8); prompt-free structured logs in both apps, asserted on real stdout with a positive control; metrics not collected until M3 |
 | Tests in CI | Met after owner action | `checks` and `integration` jobs; required-check setting is an owner action |
 | Least privilege, no secrets | Partial | Router can reach only the gateway; only the gateway holds provider keys; secrets as Spin variables. Router → gateway is unauthenticated until M2; a secret-store variable provider is chosen in M9 |
 | Versioned deploys | Met | Task 9 tag, changelog, runbook |
