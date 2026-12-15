@@ -1,6 +1,7 @@
 import {
   HEADER,
   errorResponse,
+  sseErrorEvent,
   type ChatRequest,
   type ErrorReason,
   type GatewayConfig,
@@ -8,7 +9,9 @@ import {
   type Logger,
 } from "@llm-router/contracts";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
-import { isEventStream, watchSse, type StreamOutcome } from "./stream.ts";
+import { isJsonObject } from "@llm-router/spin-support/json";
+import { parseOrigin } from "@llm-router/spin-support/origin";
+import { isEventStream, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
 
 export type Timeouts = { headersMs: number; idleMs: number; totalMs: number };
 
@@ -30,22 +33,6 @@ export type ForwardDeps = {
 };
 
 type Upstream = { url: string; init: RequestInit };
-
-// Origins only (scheme, host, optional port), so a variable cannot smuggle in a path or query.
-export function parseOrigin(value: string | null): string | undefined {
-  if (value === null || value === "") return undefined;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return undefined;
-  }
-  const isHttp = url.protocol === "http:" || url.protocol === "https:";
-  const originOnly =
-    url.pathname === "/" && url.search === "" && url.hash === "" && url.username === "";
-  if (!isHttp || !originOnly || value.includes("?") || value.includes("#")) return undefined;
-  return url.origin;
-}
 
 export function upstreamUrl(origin: string, basePath: string): string {
   const base = basePath.replace(/\/+$/, "");
@@ -168,7 +155,7 @@ async function forwardStream(
   };
   const body = watchSse(response.body, {
     idleMs: deps.timeouts.idleMs,
-    requestId: input.requestId,
+    errorEvent: sseErrorEvent("UPSTREAM_ERROR", input.requestId),
     onEnd,
   });
   return new Response(body, {
@@ -187,15 +174,6 @@ async function readWholeBody(pending: Promise<Response>): Promise<string | undef
     return undefined;
   }
   return response.text();
-}
-
-function isJsonObject(text: string): boolean {
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === "object" && value !== null;
-  } catch {
-    return false;
-  }
 }
 
 async function forwardComplete(

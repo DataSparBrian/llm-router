@@ -16,7 +16,8 @@ paths:
               $ref: "#/components/schemas/ChatRequest"
       responses:
         "200":
-          description: Streamed (text/event-stream) or complete (application/json) answer.
+          description: >-
+            Streamed (text/event-stream) or complete (application/json) answer. A stream that fails after it starts ends with one SSE error event, `data: {"error":{...}}`, instead of `data: [DONE]`: UPSTREAM_ERROR when the provider failed, GATEWAY_UNAVAILABLE when the gateway stream broke or went idle.
           x-reasons: [ STUB_DEFAULT_TIER ]
           headers:
             x-request-id:

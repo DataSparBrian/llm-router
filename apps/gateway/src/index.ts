@@ -1,5 +1,5 @@
 // Spin entry point: wires the real host functions into the handler. Everything testable lives
-// in handler.ts, forward.ts and stream.ts.
+// in handler.ts and forward.ts.
 import { createLogger } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
 import { readMountedFile } from "@llm-router/spin-support/fs";

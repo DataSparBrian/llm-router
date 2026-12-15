@@ -1,0 +1,190 @@
+import {
+  HEADER,
+  errorResponse,
+  sseErrorEvent,
+  type ChatRequest,
+  type ErrorReason,
+  type LogFields,
+  type Logger,
+  type ReasonCode,
+} from "@llm-router/contracts";
+import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
+import { isJsonObject } from "@llm-router/spin-support/json";
+import { isEventStream, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
+
+export type Timeouts = { headersMs: number; idleMs: number; totalMs: number };
+
+export type ServeInput = {
+  requestId: string;
+  traceId?: string;
+  tier: string;
+  reason: ReasonCode; // the routing decision's reason, sent on success
+  body: ChatRequest;
+  startedAt: number;
+};
+
+export type ServeDeps = {
+  gatewayOrigin: string;
+  fetch: typeof fetch;
+  timeouts: Timeouts;
+  log: Logger;
+  now: () => number;
+};
+
+type Outcome = { ok: true; text: string } | { ok: false; reason: ErrorReason };
+
+function logBase(input: ServeInput): Pick<LogFields, "requestId" | "traceId" | "tier"> {
+  return input.traceId === undefined
+    ? { requestId: input.requestId, tier: input.tier }
+    : { requestId: input.requestId, traceId: input.traceId, tier: input.tier };
+}
+
+function failure(input: ServeInput, deps: ServeDeps, reason: ErrorReason): Response {
+  const response = errorResponse(reason, input.requestId);
+  deps.log.error({
+    ...logBase(input),
+    event: "request_failed",
+    reason,
+    status: response.status,
+    durationMs: deps.now() - input.startedAt,
+  });
+  return response;
+}
+
+function completed(input: ServeInput, deps: ServeDeps): void {
+  deps.log.info({
+    ...logBase(input),
+    event: "request_completed",
+    reason: input.reason,
+    status: 200,
+    durationMs: deps.now() - input.startedAt,
+  });
+}
+
+function successHeaders(input: ServeInput, contentType: string): Record<string, string> {
+  return {
+    "content-type": contentType,
+    [HEADER.requestId]: input.requestId,
+    [HEADER.tier]: input.tier,
+    [HEADER.reason]: input.reason,
+  };
+}
+
+function discard(response: Response): void {
+  response.body?.cancel().catch(() => undefined);
+}
+
+function discardWhenLate(pending: Promise<Response>): void {
+  pending.then(discard, () => undefined);
+}
+
+// The gateway's own UPSTREAM_ERROR is passed on; any other gateway failure is GATEWAY_ERROR.
+function reasonForGatewayStatus(response: Response): ErrorReason {
+  const upstream =
+    response.status === 502 && response.headers.get(HEADER.reason) === "UPSTREAM_ERROR";
+  return upstream ? "UPSTREAM_ERROR" : "GATEWAY_ERROR";
+}
+
+async function serveStream(
+  input: ServeInput,
+  deps: ServeDeps,
+  pending: Promise<Response>,
+): Promise<Response> {
+  let response: Response | typeof TIMED_OUT;
+  try {
+    response = await withDeadline(pending, deps.timeouts.headersMs);
+  } catch {
+    return failure(input, deps, "GATEWAY_UNAVAILABLE");
+  }
+  if (response === TIMED_OUT) {
+    discardWhenLate(pending);
+    return failure(input, deps, "GATEWAY_UNAVAILABLE");
+  }
+  if (!response.ok) {
+    discard(response);
+    return failure(input, deps, reasonForGatewayStatus(response));
+  }
+  if (response.body === null || !isEventStream(response.headers.get("content-type"))) {
+    discard(response);
+    return failure(input, deps, "GATEWAY_ERROR");
+  }
+
+  const onEnd = (outcome: StreamOutcome) => {
+    if (outcome === "completed") {
+      completed(input, deps);
+      return;
+    }
+    deps.log.error({
+      ...logBase(input),
+      event: "request_failed",
+      ...(outcome === "upstream_error" ? { reason: "GATEWAY_UNAVAILABLE" as const } : {}),
+      status: 200,
+      durationMs: deps.now() - input.startedAt,
+    });
+  };
+  // The gateway ends a failed stream with its own error event; the router adds one only when
+  // the gateway's stream itself breaks or goes quiet.
+  const body = watchSse(response.body, {
+    idleMs: deps.timeouts.idleMs,
+    errorEvent: sseErrorEvent("GATEWAY_UNAVAILABLE", input.requestId),
+    endOnErrorEvent: true,
+    onEnd,
+  });
+  return new Response(body, {
+    status: 200,
+    headers: { ...successHeaders(input, "text/event-stream"), "cache-control": "no-cache" },
+  });
+}
+
+async function readComplete(pending: Promise<Response>): Promise<Outcome> {
+  let response: Response;
+  try {
+    response = await pending;
+  } catch {
+    return { ok: false, reason: "GATEWAY_UNAVAILABLE" };
+  }
+  if (!response.ok) {
+    discard(response);
+    return { ok: false, reason: reasonForGatewayStatus(response) };
+  }
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    return { ok: false, reason: "GATEWAY_UNAVAILABLE" };
+  }
+  return isJsonObject(text) ? { ok: true, text } : { ok: false, reason: "GATEWAY_ERROR" };
+}
+
+async function serveComplete(
+  input: ServeInput,
+  deps: ServeDeps,
+  pending: Promise<Response>,
+): Promise<Response> {
+  const outcome = await withDeadline(readComplete(pending), deps.timeouts.totalMs);
+  if (outcome === TIMED_OUT) {
+    discardWhenLate(pending);
+    return failure(input, deps, "GATEWAY_UNAVAILABLE");
+  }
+  if (!outcome.ok) return failure(input, deps, outcome.reason);
+  completed(input, deps);
+  return new Response(outcome.text, {
+    status: 200,
+    headers: successHeaders(input, "application/json"),
+  });
+}
+
+// Phase 5: sends the request to the gateway for the chosen tier and relays the answer.
+// Gateway error bodies are never relayed; the router answers with its own fixed error body.
+export async function serve(input: ServeInput, deps: ServeDeps): Promise<Response> {
+  const url = `${deps.gatewayOrigin}/v1/tiers/${encodeURIComponent(input.tier)}/chat/completions`;
+  deps.log.info({ ...logBase(input), event: "upstream_started" });
+  const pending = deps.fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", [HEADER.requestId]: input.requestId },
+    body: JSON.stringify(input.body),
+  });
+  return input.body.stream === true
+    ? serveStream(input, deps, pending)
+    : serveComplete(input, deps, pending);
+}
