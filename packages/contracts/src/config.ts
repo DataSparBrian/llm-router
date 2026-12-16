@@ -1,6 +1,7 @@
 import { parse } from "yaml";
 import { z } from "zod";
 import { JwkSchema, MAX_JWKS_KEYS, MAX_TOKEN_LIFETIME_S } from "./auth.ts";
+import { LANES } from "./quota.ts";
 
 export class ConfigError extends Error {
   readonly path: string;
@@ -34,6 +35,9 @@ const QuotasSchema = z.strictObject({
   }),
   // Output tokens charged, and set as max_completion_tokens, when a request sets no limit.
   default_output_tokens: z.int().positive(),
+  // Lanes refused 503 QUOTA_UNAVAILABLE when the quota store fails or the breaker is open; other
+  // lanes are admitted without limits (ADR 0018, amendment 1). Every lane listed = fail closed.
+  refuse_on_store_failure: z.array(z.enum(LANES)).default(["flex", "batch"]),
 });
 const TenantLimitsSchema = z.strictObject({
   requests_per_minute: perMinute.optional(),

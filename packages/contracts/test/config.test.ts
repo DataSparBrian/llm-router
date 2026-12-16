@@ -116,8 +116,22 @@ describe("router quotas", () => {
         max_in_flight_share: 0.25,
       },
       default_output_tokens: 1024,
+      refuse_on_store_failure: ["flex", "batch"],
     });
     expect(tenants).toEqual({ "example-tenant": { requests_per_minute: 1200 } });
+  });
+
+  test("lanes refused on store failure default to Flex and Batch, and must be real lanes", () => {
+    const omitted = example.replace(/ *refuse_on_store_failure:.*\n/, "");
+    expect(omitted).not.toBe(example);
+    expect(parseRouterConfig(omitted).quotas.refuse_on_store_failure).toEqual(["flex", "batch"]);
+    const none = example.replace(/refuse_on_store_failure: \[.*\]/, "refuse_on_store_failure: []");
+    expect(parseRouterConfig(none).quotas.refuse_on_store_failure).toEqual([]);
+    const bad = example.replace(
+      /refuse_on_store_failure: \[.*\]/,
+      "refuse_on_store_failure: [gold]",
+    );
+    expect(() => parseRouterConfig(bad)).toThrow(ConfigError);
   });
 
   test("zero, negative and fractional limits are rejected", () => {
@@ -161,7 +175,7 @@ describe("router quotas", () => {
   });
 
   test("quotas are required; tenants may be omitted", () => {
-    const noQuotas = example.replace(/ {2}quotas:[\s\S]*?default_output_tokens: 1024.*\n/, "");
+    const noQuotas = example.replace(/ {2}quotas:[\s\S]*?refuse_on_store_failure:.*\n/, "");
     expect(noQuotas).not.toBe(example);
     expect(errorPath(() => parseRouterConfig(noQuotas))).toBe("router.quotas");
     const noTenants = example.replace(/ {2}tenants:.*\n.*\n/, "");

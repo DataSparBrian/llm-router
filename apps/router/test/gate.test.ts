@@ -132,6 +132,50 @@ describe("gate", () => {
     expect(events().at(-1)).toMatchObject({ event: "quota_breaker_open" });
   });
 
+  it("refuses Flex and Batch 503 QUOTA_UNAVAILABLE when the store fails, and admits the rest", async () => {
+    const { deps, redis, events } = setup();
+    redis.admitReply = spinError("upstream failure");
+    const flex = ctx({ laneHeader: "flex", scopes: ["chat", "lane:flex"] });
+    const batch = ctx({ laneHeader: "batch", scopes: ["chat", "lane:batch"] });
+    for (const request of [flex, batch]) {
+      expect(await gate(request, deps)).toMatchObject({
+        ok: false,
+        reason: "QUOTA_UNAVAILABLE",
+        retryAfterS: 2,
+        ctx: { lane: request.laneHeader },
+      });
+    }
+    expect(await gate(ctx(), deps)).toMatchObject({ ok: true, ctx: { lane: "standard" } });
+    expect(events().filter((e) => e.event === "quota_store_unavailable")).toHaveLength(3);
+  });
+
+  it("refuses Flex while the breaker is open, without calling the store", async () => {
+    const { deps, redis } = setup();
+    redis.openError = new Error("connection refused");
+    for (let i = 0; i < 3; i += 1) await gate(ctx(), deps);
+    const opens = redis.urls.length;
+    const flex = ctx({ laneHeader: "flex", scopes: ["chat", "lane:flex"] });
+    expect(await gate(flex, deps)).toMatchObject({ ok: false, reason: "QUOTA_UNAVAILABLE" });
+    expect(await gate(ctx(), deps)).toMatchObject({ ok: true });
+    expect(redis.urls).toHaveLength(opens);
+  });
+
+  it("follows the configured lanes: none refused, or every lane (fail closed)", async () => {
+    const { deps, redis } = setup();
+    redis.admitReply = spinError("upstream failure");
+    const flex = ctx({ laneHeader: "flex", scopes: ["chat", "lane:flex"] });
+    const quotas = (refuse: ("reserved" | "priority" | "standard" | "flex" | "batch")[]) => ({
+      ...deps,
+      config: {
+        ...deps.config,
+        quotas: { ...deps.config.quotas, refuse_on_store_failure: refuse },
+      },
+    });
+    expect(await gate(flex, quotas([]))).toMatchObject({ ok: true, ctx: { lane: "flex" } });
+    const all = quotas(["reserved", "priority", "standard", "flex", "batch"]);
+    expect(await gate(ctx(), all)).toMatchObject({ ok: false, reason: "QUOTA_UNAVAILABLE" });
+  });
+
   it("never opens the breaker for defects", async () => {
     const { deps, redis, events } = setup();
     redis.admitReply = spinError("WRONGPASS invalid username-password pair");

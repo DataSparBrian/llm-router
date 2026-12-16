@@ -117,8 +117,8 @@ paths:
               $ref: "#/components/headers/Lane"
         "503":
           description: >-
-            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
-          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED ]
+            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED, QUOTA_UNAVAILABLE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -188,7 +188,7 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED and AUTH_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE and AUTH_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
@@ -222,6 +222,7 @@ components:
                 - NO_ALLOWED_TIER
                 - RATE_LIMITED
                 - LOAD_SHED
+                - QUOTA_UNAVAILABLE
             message: { type: string }
             request_id: { type: string }
     ChatRequest:

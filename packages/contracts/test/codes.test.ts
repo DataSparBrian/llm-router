@@ -102,6 +102,7 @@ describe("reason codes", () => {
       NO_ALLOWED_TIER: [503, "router", ""],
       RATE_LIMITED: [429, "router", ""],
       LOAD_SHED: [503, "router", ""],
+      QUOTA_UNAVAILABLE: [503, "router", ""],
     } satisfies Record<ReasonCode, unknown>);
   });
 });

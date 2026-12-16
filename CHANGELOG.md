@@ -2,6 +2,20 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0, any release may change the API.
 
+## [0.3.1] - 2026-12-16
+
+A review of the M3 load test found that fail open turns overload into more load: when overload makes quota calls fail, every request is admitted without limits, and the load bands cannot help because they are checked inside the call that fails.
+
+### Changed
+
+- When the quota store is unavailable or the breaker is open, lanes listed in the new setting `router.quotas.refuse_on_store_failure` (default Flex and Batch) are refused 503 `QUOTA_UNAVAILABLE` with `Retry-After: 2`; the other lanes are still admitted without limits. List every lane to fail closed. Amends plan decision D2 and ADR 0018 (amendment 1); owner-approved.
+- New reason `QUOTA_UNAVAILABLE` in the status table and both OpenAPI files.
+- The failure drills check that Flex is refused while the breaker is open.
+
+### Fixed
+
+- `docs/results/m3-baseline.md` and the 0.3.0 notes overstated the evidence: the headroom figure comes from one 30 s run per rate with short streams and a local Redis; the local stack's limit is Docker's published-port path, most likely its ports rather than its CPU (a 5-minute run at 400 requests a second failed quota calls in bursts from about 35 s); and the load bands are not a guard against store failures. ADR 0018 no longer says only three requests per node wait during an outage.
+
 ## [0.3.0] - 2026-12-16
 
 M3, quotas and lanes: every chat request is admitted or refused at the edge by its tenant's rate limits and by the site's load, in the lane its token entitles it to. A burst gets 429 with `Retry-After`; untagged traffic runs in Standard.
@@ -15,7 +29,7 @@ M3, quotas and lanes: every chat request is admitted or refused at the edge by i
 - Metrics: an OpenTelemetry Collector receives traces, logs and Spin's metrics, forwards traces to Jaeger, and serves Prometheus metrics derived from log lines: `llm_router_log_events_total` by event, reason, lane and quota failure class, and `llm_router_quota_call_duration_milliseconds` from the new `quotaMs` log field.
 - `packages/quota` (admission script, lane resolution, cost estimate, error classes) and a circuit breaker in `packages/spin-support`.
 - `scripts/redis.sh` breaks and repairs the local quota store (stop, pause, network cut, wrong password); end-to-end tests in CI: burst refusal and recovery, lane entitlement, load shedding, and the failure drills. Runbook sections: change a tenant's limits, read the metrics, Redis down, Redis failover, proxy down.
-- M3 baseline (`docs/results/m3-baseline.md`): router adds 15.70 ms at p95 with quotas on (target 25 ms), the quota call 2.25 ms, a burst is refused in 10.75 ms, issuer 8.33 ms (target 50 ms); one node holds the target to at least 800 requests a second with the proxy on loopback.
+- M3 baseline (`docs/results/m3-baseline.md`): router adds 15.70 ms at p95 with quotas on (target 25 ms), the quota call 2.25 ms, a burst is refused in 10.75 ms, issuer 8.33 ms (target 50 ms); in one 30 s run per rate, one node held the target at 800 requests a second with the proxy on loopback (local Redis, short streams).
 - Load tests: `tests/load/burst.k6.js` (one tenant far over its limit), a load-test tenant whose limits are never reached, and a short load run in CI (`scripts/ci-load.sh`, k6 installed by the checksum-verified `scripts/install-k6.sh`; it only warns until 2026-12-23, then fails the job).
 
 ### Changed
@@ -31,7 +45,7 @@ M3, quotas and lanes: every chat request is admitted or refused at the edge by i
 
 ### Known limitations
 
-- Quotas fail open: while the store is unreachable, limits are not enforced. Money will be protected by the budget ledger, which fails closed (M4). Overload that makes the quota call fail has the same effect: on the test machine, with the proxy behind Docker's port proxy, 800 requests a second did that (`docs/results/m3-baseline.md`); set `site_max_in_flight` so the load bands shed first.
+- Quotas fail open: while the store is unreachable, limits are not enforced. Money will be protected by the budget ledger, which fails closed (M4). Overload that makes the quota call fail has the same effect: on the test machine, with the proxy behind Docker's port proxy, 800 requests a second did that (`docs/results/m3-baseline.md`). The load bands do not prevent it; 0.3.1 refuses Flex and Batch during store failures.
 - The whole output cap is charged up front; unused tokens are refunded when the ledger settles real cost (M4).
 - Under Spin 4.3.1 a client that disconnects mid-stream is not reported, so its slot is held until `stream_hold_ms` (default 10 minutes).
 - Redis failover is documented but not rehearsed: the local stack has one Redis.

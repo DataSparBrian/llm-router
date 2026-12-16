@@ -155,7 +155,7 @@ describe("quotas and lanes (exit proof)", () => {
   });
 });
 
-describe("quota store failures (fail open, circuit breaker)", () => {
+describe("quota store failures (fail open except Flex and Batch, circuit breaker)", () => {
   for (const [breakIt, repairIt] of [
     ["stop", "start"],
     ["black-hole", "restore"],
@@ -181,6 +181,13 @@ describe("quota store failures (fail open, circuit breaker)", () => {
           expect(events(requestLines)).not.toContain("quota_store_unavailable");
           expect(decided(requestLines)).not.toHaveProperty("quotaMs");
         }
+        // Flex must not run without limits: refused while the breaker is open.
+        expect(await send("dev-client-flex", "flex")).toMatchObject({
+          status: 503,
+          lane: "flex",
+          reason: "QUOTA_UNAVAILABLE",
+          retryAfter: "2",
+        });
       } finally {
         redis(repairIt);
       }

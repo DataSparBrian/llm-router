@@ -155,6 +155,7 @@ components:
                 - NO_ALLOWED_TIER
                 - RATE_LIMITED
                 - LOAD_SHED
+                - QUOTA_UNAVAILABLE
             message: { type: string }
             request_id: { type: string }
     ChatRequest:
@@ -248,7 +249,7 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED and AUTH_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE and AUTH_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
