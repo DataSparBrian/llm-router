@@ -1,4 +1,5 @@
 import {
+  ASSERTION_HEADER,
   HEADER,
   errorResponse,
   sseErrorEvent,
@@ -8,6 +9,7 @@ import {
   type Logger,
   type ReasonCode,
 } from "@llm-router/contracts";
+import { sha256Base64url, signAssertion } from "@llm-router/auth/assertion";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
 import { isJsonObject } from "@llm-router/spin-support/json";
 import { isEventStream, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
@@ -23,13 +25,19 @@ export type ServeInput = {
   startedAt: number;
 };
 
+// What the router signs each gateway request with (ADR 0016).
+export type AssertionSigning = { kid: string; key: CryptoKey; audience: string; region: string };
+
 export type ServeDeps = {
   gatewayOrigin: string;
+  assertion: AssertionSigning;
   fetch: typeof fetch;
   timeouts: Timeouts;
   log: Logger;
   now: () => number;
 };
+
+const encoder = new TextEncoder();
 
 type Outcome = { ok: true; text: string } | { ok: false; reason: ErrorReason };
 
@@ -184,13 +192,34 @@ async function serveComplete(
 
 // Phase 5: sends the request to the gateway for the chosen tier and relays the answer.
 // Gateway error bodies are never relayed; the router answers with its own fixed error body.
+// Each request carries an HMAC assertion over its method, path, request id, audience, region and
+// body hash (ADR 0016); the gateway refuses anything else.
 export async function serve(input: ServeInput, deps: ServeDeps): Promise<Response> {
-  const url = `${deps.gatewayOrigin}/v1/tiers/${encodeURIComponent(input.tier)}/chat/completions`;
+  const path = `/v1/tiers/${encodeURIComponent(input.tier)}/chat/completions`;
+  const body = encoder.encode(JSON.stringify(input.body));
+  const { kid, key, audience, region } = deps.assertion;
+  const assertion = await signAssertion(
+    {
+      method: "POST",
+      pathAndQuery: path,
+      requestId: input.requestId,
+      audience,
+      region,
+      bodySha256: await sha256Base64url(body),
+    },
+    kid,
+    key,
+    Math.floor(deps.now() / 1000),
+  );
   deps.log.info({ ...logBase(input), event: "upstream_started" });
-  const pending = deps.fetch(url, {
+  const pending = deps.fetch(`${deps.gatewayOrigin}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", [HEADER.requestId]: input.requestId },
-    body: JSON.stringify(input.body),
+    headers: {
+      "content-type": "application/json",
+      [HEADER.requestId]: input.requestId,
+      [ASSERTION_HEADER]: assertion,
+    },
+    body,
   });
   return input.body.stream === true
     ? serveStream(input, deps, pending)

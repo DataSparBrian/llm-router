@@ -13,13 +13,14 @@ import {
   type RouterConfig,
   type TokenClaims,
 } from "@llm-router/contracts";
+import { importHmacKey, parseAssertionKey } from "@llm-router/auth/assertion";
 import { verifyToken } from "@llm-router/auth/jws";
 import { readBodyText } from "@llm-router/spin-support/body";
 import { parseOrigin } from "@llm-router/spin-support/origin";
 import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/settings";
 import { createKeyCache, parseIssuerOrigin, type KeyStore } from "./keys.ts";
 import { runPipeline } from "./pipeline.ts";
-import { serve, type Timeouts } from "./serve.ts";
+import { serve, type AssertionSigning, type Timeouts } from "./serve.ts";
 import { STAGES } from "./stages/index.ts";
 
 export type HandlerDeps = {
@@ -40,14 +41,16 @@ const TIMEOUT_VARIABLES = {
 } as const;
 
 type AuthSettings = { issuerOrigin: string; region: string; freshMs: number; staleMs: number };
+type AssertionSettings = { kid: string; raw: Uint8Array<ArrayBuffer>; audience: string };
 type Settings = {
   config: RouterConfig;
   gatewayOrigin: string;
   timeouts: Timeouts;
   auth: AuthSettings;
+  assertion: AssertionSettings;
 };
 
-const REGION = /^[A-Za-z0-9._-]{1,64}$/;
+const NAME = /^[A-Za-z0-9._-]{1,64}$/; // region and gateway_audience
 const BEARER = /^Bearer ([A-Za-z0-9._-]+)$/i;
 const CHALLENGE = 'Bearer realm="llm-router"';
 
@@ -94,7 +97,13 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
     };
     const issuerOrigin = parseIssuerOrigin(deps.getVariable("issuer_origin"));
     const region = deps.getVariable("region") ?? "";
-    if (issuerOrigin === undefined || !REGION.test(region)) return undefined;
+    if (issuerOrigin === undefined || !NAME.test(region)) return undefined;
+    const key = parseAssertionKey(
+      deps.getVariable("assertion_kid"),
+      deps.getVariable("assertion_key"),
+    );
+    const audience = deps.getVariable("gateway_audience") ?? "";
+    if (key === undefined || !NAME.test(audience)) return undefined;
     // Cache ages are whole seconds in the manifest; readMilliseconds only checks the digits.
     const auth = {
       issuerOrigin,
@@ -102,7 +111,7 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
       freshMs: readMilliseconds(deps.getVariable, "key_cache_fresh_s", 300) * 1000,
       staleMs: readMilliseconds(deps.getVariable, "key_cache_stale_s", 86_400) * 1000,
     };
-    return { config: deps.config, gatewayOrigin, timeouts, auth };
+    return { config: deps.config, gatewayOrigin, timeouts, auth, assertion: { ...key, audience } };
   } catch (error) {
     if (error instanceof InvalidSetting) return undefined;
     throw error;
@@ -215,6 +224,13 @@ async function handleChat(
   deps.log.info({ ...logBase(scope), event: "request_received" });
   const settings = loadSettings(deps);
   if (settings === undefined) return reject(scope, deps, "CONFIG_INVALID");
+  const { kid, raw, audience } = settings.assertion;
+  const signing: AssertionSigning = {
+    kid,
+    key: await importHmacKey(raw, "sign"), // length already checked by loadSettings
+    audience,
+    region: settings.auth.region,
+  };
 
   const auth = await authenticate(request, scope, deps, settings.auth);
   if (!auth.ok) {
@@ -251,6 +267,7 @@ async function handleChat(
     { ...scope, tier: decision.tier, reason: decision.reason, body },
     {
       gatewayOrigin: settings.gatewayOrigin,
+      assertion: signing,
       fetch: deps.fetch,
       timeouts: settings.timeouts,
       log: deps.log,

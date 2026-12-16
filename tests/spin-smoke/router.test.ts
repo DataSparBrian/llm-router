@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { CHUNKS, startMockProvider, type MockProvider } from "@llm-router/mock-provider";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { devToken, startIssuer, startSpinApp, type SpinApp } from "./spin.ts";
+import { assertionVariables, devToken, startIssuer, startSpinApp, type SpinApp } from "./spin.ts";
 
 const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 const REQUEST_ID = "router-smoke-0001";
@@ -17,12 +17,13 @@ beforeAll(async () => {
     tier_small_origin: mock.url,
     tier_large_origin: mock.url,
     tier_frontier_origin: mock.url,
+    ...assertionVariables("gateway"),
   });
   issuer = await startIssuer();
   router = await startSpinApp("router", {
     gateway_origin: gateway.url,
     issuer_origin: issuer.url,
-    region: "region-a",
+    ...assertionVariables("router"),
   });
   token = await devToken(issuer.url);
 }, 120_000);

@@ -14,6 +14,11 @@ issuer_origin = { required = true } # scheme://host:port of the token issuer; ht
 region = { required = true }        # must equal the token's region claim
 key_cache_fresh_s = { default = "300" }   # ADR 0017
 key_cache_stale_s = { default = "86400" }
+# Router-to-gateway assertion (ADR 0016): the HMAC key (base64url, at least 32 bytes) and its id,
+# and the gateway's audience. The region above is signed into each assertion too.
+assertion_key = { required = true, secret = true }
+assertion_kid = { required = true }
+gateway_audience = { required = true }
 
 [[trigger.http]]
 route = "/..."
@@ -35,6 +40,9 @@ issuer_origin = "{{ issuer_origin }}"
 region = "{{ region }}"
 key_cache_fresh_s = "{{ key_cache_fresh_s }}"
 key_cache_stale_s = "{{ key_cache_stale_s }}"
+assertion_key = "{{ assertion_key }}"
+assertion_kid = "{{ assertion_kid }}"
+gateway_audience = "{{ gateway_audience }}"
 
 [component.router.build]
 command = "npm run build"

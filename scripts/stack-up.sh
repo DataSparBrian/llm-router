@@ -31,6 +31,9 @@ start_router() {
   start "$name" env \
     SPIN_VARIABLE_ISSUER_ORIGIN="$issuer" \
     SPIN_VARIABLE_REGION="$REGION" \
+    SPIN_VARIABLE_ASSERTION_KID="$assertion_kid" \
+    SPIN_VARIABLE_ASSERTION_KEY="$assertion_key" \
+    SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
     SPIN_VARIABLE_KEY_CACHE_FRESH_S="$KEY_CACHE_FRESH_S" \
     SPIN_VARIABLE_KEY_CACHE_STALE_S="$KEY_CACHE_STALE_S" \
     OTEL_SERVICE_NAME=llm-router-edge \
@@ -49,6 +52,17 @@ if [[ ! -f "$keys/signing.json" ]]; then
   echo "no dev keys in $keys: run npm run gen:dev first" >&2
   exit 1
 fi
+
+# Router-to-gateway HMAC keys (ADR 0016): the gateway accepts both, the routers sign with the first.
+read_assertion() {
+  node -e 'const keys = Object.entries(require(process.argv[1]));
+    const pick = { all: () => keys.map(([kid, key]) => `${kid}:${key}`).join(","),
+      kid: () => keys[0][0], key: () => keys[0][1] };
+    process.stdout.write(pick[process.argv[2]]());' "$PWD/$keys/assertion.json" "$1"
+}
+assertion_keys="$(read_assertion all)"
+assertion_kid="$(read_assertion kid)"
+assertion_key="$(read_assertion key)"
 
 mock="http://127.0.0.1:$MOCK_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
@@ -72,6 +86,9 @@ start gateway env \
   SPIN_VARIABLE_UPSTREAM_HEADERS_TIMEOUT_MS="$GATEWAY_HEADERS_MS" \
   SPIN_VARIABLE_UPSTREAM_IDLE_TIMEOUT_MS="$GATEWAY_IDLE_MS" \
   SPIN_VARIABLE_UPSTREAM_TOTAL_TIMEOUT_MS="$GATEWAY_TOTAL_MS" \
+  SPIN_VARIABLE_ASSERTION_KEYS="$assertion_keys" \
+  SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
+  SPIN_VARIABLE_REGION="$REGION" \
   spin up --from apps/gateway --listen "127.0.0.1:$GATEWAY_PORT"
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
 start_router router-no-gateway "$ROUTER_NO_GATEWAY_PORT" "http://127.0.0.1:$UNUSED_PORT" "$otlp"

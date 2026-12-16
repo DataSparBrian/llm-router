@@ -111,3 +111,17 @@ export async function devToken(issuerUrl: string, client = "dev-client-a"): Prom
   if (!response.ok) throw new Error(`token request failed: ${String(response.status)}`);
   return ((await response.json()) as { access_token: string }).access_token;
 }
+
+export const GATEWAY_AUDIENCE = "llm-router-gateway";
+export const REGION = "region-a";
+
+// Router-to-gateway assertion settings from .stack/keys/assertion.json (ADR 0016): the gateway
+// accepts every key there; the router signs with the first.
+export function assertionVariables(app: "gateway" | "router"): Record<string, string> {
+  const keys = Object.entries(devKeys("assertion.json") as Record<string, string>);
+  const [kid, key] = keys[0] ?? ["", ""];
+  const shared = { gateway_audience: GATEWAY_AUDIENCE, region: REGION };
+  return app === "gateway"
+    ? { ...shared, assertion_keys: keys.map(([id, raw]) => `${id}:${raw}`).join(",") }
+    : { ...shared, assertion_kid: kid, assertion_key: key };
+}

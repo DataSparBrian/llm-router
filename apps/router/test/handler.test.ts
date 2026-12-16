@@ -9,7 +9,20 @@ import { describe, expect, it, vi } from "vitest";
 import type { RouterConfig } from "@llm-router/contracts";
 import { handleRequest, type HandlerDeps } from "../src/handler.ts";
 import type { KeyStore } from "../src/keys.ts";
-import { AUTH_VARIABLES, TOKEN, routerConfig, seededStore } from "./helpers.ts";
+import {
+  checkAssertion,
+  checkAssertionHeader,
+  importHmacKey,
+  sha256Base64url,
+} from "@llm-router/auth/assertion";
+import {
+  ASSERTION_RAW,
+  AUTH_VARIABLES,
+  GATEWAY_AUDIENCE,
+  TOKEN,
+  routerConfig,
+  seededStore,
+} from "./helpers.ts";
 
 const PROMPT = "SECRET-PROMPT-7f3a";
 const CHAT = "http://router.test/v1/chat/completions";
@@ -187,9 +200,9 @@ describe("calling the gateway", () => {
     const headers = new Headers(calls[0]?.init.headers);
     expect(headers.get("x-request-id")).toBe("client-id-0001");
     expect(headers.get("content-type")).toBe("application/json");
-    expect(
-      JSON.parse(typeof calls[0]?.init.body === "string" ? calls[0].init.body : "null"),
-    ).toEqual(VALID);
+    const sent = calls[0]?.init.body;
+    expect(sent).toBeInstanceOf(Uint8Array);
+    expect(JSON.parse(new TextDecoder().decode(sent as Uint8Array))).toEqual(VALID);
   });
 
   it("replaces an invalid inbound request id", async () => {
@@ -348,6 +361,76 @@ describe("logging", () => {
         expect(lines.join("\n")).not.toContain(PROMPT);
         expect(lines.length).toBeGreaterThan(0);
       }
+    }
+  });
+});
+
+describe("signing gateway requests (ADR 0016)", () => {
+  it("signs method, path, request id, audience, region and body so the gateway can verify", async () => {
+    const { deps, calls } = setup();
+    deps.now = () => 200_400; // 200 s: inside the token's lifetime and the key cache's freshness
+    const response = await handleRequest(chat(VALID, { "x-request-id": "client-id-0001" }), deps);
+    await readText(response.body);
+    expect(calls).toHaveLength(1);
+    const headers = new Headers(calls[0]?.init.headers);
+    const header = checkAssertionHeader(headers.get("x-llm-router-assertion"), 200);
+    expect(header).toMatchObject({ ok: true, parsed: { kid: "hmac-test-1", ts: 200 } });
+    if (!header.ok) return;
+    const verifyKey = await importHmacKey(ASSERTION_RAW, "verify");
+    const input = {
+      method: "POST",
+      pathAndQuery: "/v1/tiers/small/chat/completions",
+      requestId: "client-id-0001",
+      audience: GATEWAY_AUDIENCE,
+      region: "region-a",
+      bodySha256: await sha256Base64url(calls[0]?.init.body as Uint8Array<ArrayBuffer>),
+    };
+    const keys = (kid: string) => Promise.resolve(kid === "hmac-test-1" ? verifyKey : undefined);
+    expect(await checkAssertion(header.parsed, input, keys)).toEqual({ ok: true });
+    // The same signature does not cover another region, audience or body.
+    for (const changed of [
+      { region: "region-b" },
+      { audience: "other-gateway" },
+      { bodySha256: await sha256Base64url(new TextEncoder().encode("{}")) },
+    ]) {
+      expect(await checkAssertion(header.parsed, { ...input, ...changed }, keys)).toEqual({
+        ok: false,
+        failure: "bad_signature",
+      });
+    }
+  });
+
+  it("maps a gateway 401 to 502 GATEWAY_ERROR, streaming or not", async () => {
+    for (const stream of [true, false]) {
+      const { deps } = setup({
+        respond: () => Promise.resolve(gatewayError(401, "ASSERTION_INVALID")),
+      });
+      const response = await handleRequest(chat({ ...VALID, stream }), deps);
+      expect(response.status).toBe(502);
+      expect(response.headers.get("x-llm-router-reason")).toBe("GATEWAY_ERROR");
+      expect(await response.json()).toEqual(errorBody("GATEWAY_ERROR", "generated-id-0001"));
+    }
+  });
+
+  it("returns 500 CONFIG_INVALID for a missing, short or malformed signing setting", async () => {
+    const short = Buffer.from(ASSERTION_RAW.subarray(0, 31)).toString("base64url");
+    for (const change of [
+      { assertion_key: short },
+      { assertion_key: "not base64url" },
+      { assertion_kid: "bad kid" },
+      { gateway_audience: "" },
+      { gateway_audience: "a\nb" },
+    ]) {
+      const { deps, fetchStub } = setup();
+      const base = deps.getVariable;
+      deps.getVariable = (name) =>
+        Object.hasOwn(change, name)
+          ? ((change as Record<string, string>)[name] ?? null)
+          : base(name);
+      const response = await handleRequest(chat(VALID), deps);
+      expect(response.status).toBe(500);
+      expect(response.headers.get("x-llm-router-reason")).toBe("CONFIG_INVALID");
+      expect(fetchStub).not.toHaveBeenCalled();
     }
   });
 });
