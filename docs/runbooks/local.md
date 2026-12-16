@@ -13,7 +13,7 @@ The local stack is the mock provider, the token issuer, the provider gateway and
 ```sh
 npm run gen:dev                                     # dev keys in .stack/keys, then apps/*/config/*.yaml
 npm run build                                       # builds both Wasm components
-docker compose -f deploy/local/compose.yaml up -d   # Jaeger: OTLP 4318, UI and API 16686
+docker compose -f deploy/local/compose.yaml up -d   # Jaeger (4318, 16686); Redis behind its proxy (6380, admin 9901)
 scripts/stack-up.sh
 scripts/wait-ready.sh                               # waits up to 60 s, exits 1 if anything is not up
 ```
@@ -30,7 +30,9 @@ scripts/wait-ready.sh                               # waits up to 60 s, exits 1 
 
 Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
 
-`npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, and two clients (`dev-client-a` in `region-a`, `dev-client-b` in `region-b`) with their secrets in `.stack/keys/clients.json`. `.stack` is git-ignored. Rebuild after it (`npm run build`): the client list is part of the issuer's built config.
+`npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read), and five clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`) and `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): the client list is part of the issuer's built config, and Redis and the proxy read their passwords at start.
+
+The quota store has its own tests: `npm run test:redis` (needs the redis and proxy containers; it waits for the proxy's `/ready`).
 
 ## Health checks
 

@@ -58,6 +58,8 @@ export type {
   TokenClaims,
   TokenClaimsInput,
 } from "./auth.ts";
+export { DEFAULT_LANE, LANES, QUOTA_FAILURES, isLane, laneScope } from "./quota.ts";
+export type { Lane, QuotaFailure } from "./quota.ts";
 export { LOG_EVENTS, createLogger, traceIdFromTraceparent } from "./log.ts";
 export type { LogEvent, LogFields, Logger } from "./log.ts";
 export { warmValidators } from "./warm.ts";

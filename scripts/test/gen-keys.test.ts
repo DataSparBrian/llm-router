@@ -1,17 +1,25 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { parseIssuerConfig } from "../../packages/contracts/src/config.ts";
+import { parseIssuerConfig, parseRouterConfig } from "../../packages/contracts/src/config.ts";
 import { JwkSchema } from "../../packages/contracts/src/auth.ts";
-import { CLIENTS, signingKey, stackConfig } from "../gen-keys.ts";
+import { CLIENTS, redisAcl, signingKey, stackConfig } from "../gen-keys.ts";
+import { splitConfig } from "../gen-config.ts";
 
 const example = readFileSync(new URL("../../config/example.yaml", import.meta.url), "utf8");
 
-test("the stack config replaces the clients with one per region, storing only secret hashes", () => {
+test("the stack config replaces the clients, storing only secret hashes", () => {
   const secrets = { "dev-client-a": "secret-a", "dev-client-b": "secret-b" };
   const text = stackConfig(example, secrets);
   expect(text).not.toContain("secret-a");
   const issuer = parseIssuerConfig(text);
+  expect(Object.keys(issuer.clients)).toEqual([
+    "dev-client-a",
+    "dev-client-b",
+    "dev-client-std",
+    "dev-client-flex",
+    "dev-client-burst",
+  ]);
   expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
   expect(issuer.clients["dev-client-b"]).toMatchObject({
     region: "region-b",
@@ -30,4 +38,38 @@ test("the stack config lists the current key as previous, so it outlives a rotat
   const key = signingKey("kid-1");
   const issuer = parseIssuerConfig(stackConfig(example, {}, [key.publicJwk]));
   expect(issuer.previous_public_keys.map((jwk) => jwk.kid)).toEqual(["kid-1"]);
+});
+
+test("dev clients hold the lane scopes the quota tests need, and the burst tenant has a low limit", () => {
+  const text = stackConfig(example, {});
+  const issuer = parseIssuerConfig(text);
+  const scopes = Object.fromEntries(
+    Object.entries(issuer.clients).map(([id, client]) => [id, client.scopes.join(" ")]),
+  );
+  expect(scopes).toEqual({
+    "dev-client-a": "chat lane:priority",
+    "dev-client-b": "chat",
+    "dev-client-std": "chat",
+    "dev-client-flex": "chat lane:flex",
+    "dev-client-burst": "chat",
+  });
+  expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
+  expect(parseRouterConfig(text).tenants).toEqual({
+    "dev-tenant-burst": { requests_per_minute: 5 },
+  });
+  expect(() => splitConfig(text)).not.toThrow();
+});
+
+test("the Redis ACL stores password hashes only and limits the router user to its keys", () => {
+  const acl = redisAcl({ router: "router-pass", admin: "admin-pass" });
+  expect(acl).not.toContain("router-pass");
+  expect(acl).not.toContain("admin-pass");
+  const lines = acl.trim().split("\n");
+  expect(lines[0]).toBe("user default off resetpass -@all");
+  const router = lines.find((line) => line.startsWith("user router "));
+  expect(router).toContain(`#${createHash("sha256").update("router-pass").digest("hex")}`);
+  expect(router).toContain("~q:* ~site:*");
+  expect(router).toContain("-@all");
+  expect(router).not.toMatch(/[+]@all|~[*]/u);
+  expect(lines.find((line) => line.startsWith("user admin "))).toContain("~* &* +@all");
 });

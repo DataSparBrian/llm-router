@@ -46,3 +46,12 @@ test("the router must expect the issuer id and audience the issuer uses", () => 
   expect(wrongAudience).not.toBe(example);
   expect(() => splitConfig(wrongAudience)).toThrow("router.auth.audience");
 });
+
+test("a router tenant limit must name a tenant some issuer client belongs to", () => {
+  const typo = example.replace(
+    "example-tenant: { requests_per_minute",
+    "exmaple-tenant: { requests_per_minute",
+  );
+  expect(typo).not.toBe(example);
+  expect(() => splitConfig(typo)).toThrow("router.tenants.exmaple-tenant");
+});

@@ -2,6 +2,7 @@ export const HEADER = {
   requestId: "x-request-id",
   tier: "x-llm-router-tier",
   reason: "x-llm-router-reason",
+  lane: "x-llm-router-lane",
 } as const;
 
 // Request ids are echoed in headers and logs, so only this shape is ever accepted.
@@ -127,6 +128,18 @@ export const REASONS = {
   NO_ALLOWED_TIER: {
     status: 503,
     message: "No tier is allowed for this request.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  RATE_LIMITED: {
+    status: 429,
+    message: "The tenant's rate or concurrency limit was reached. Retry after the given delay.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  LOAD_SHED: {
+    status: 503,
+    message: "The site is shedding load for this lane. Retry after the given delay.",
     emittedBy: ["router"],
     passedThroughBy: [],
   },
