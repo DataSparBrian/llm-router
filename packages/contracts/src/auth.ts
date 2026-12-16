@@ -129,5 +129,7 @@ export const OAUTH_ERRORS = {
   invalid_client: 401,
   unsupported_grant_type: 400,
   invalid_scope: 400,
+  // Not in RFC 6749 section 5.2; used for a missing or invalid signing key.
+  server_error: 500,
 } as const;
 export type OAuthError = keyof typeof OAUTH_ERRORS;

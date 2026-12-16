@@ -20,7 +20,9 @@
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "build": "npm run build --workspaces --if-present",
     "gen:openapi": "node scripts/gen-openapi.ts",
-    "gen:config": "node scripts/gen-config.ts"
+    "gen:config": "node scripts/gen-config.ts",
+    "gen:keys": "node scripts/gen-keys.ts",
+    "gen:dev": "node scripts/gen-keys.ts && node scripts/gen-config.ts .stack/config.yaml"
   },
   "devDependencies": {
     "@bytecodealliance/componentize-js": "0.25.0",
