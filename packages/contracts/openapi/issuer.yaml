@@ -50,6 +50,12 @@ paths:
             x-request-id: { $ref: "#/components/headers/RequestId" }
           content:
             application/json: { schema: { $ref: "#/components/schemas/OAuthError" } }
+        "500":
+          description: The signing key variables are missing or invalid.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/OAuthError" } }
   /.well-known/jwks.json:
     get:
       operationId: getSigningKeys
@@ -97,7 +103,7 @@ components:
       properties:
         error:
           type: string
-          enum: [ invalid_request, invalid_client, unsupported_grant_type, invalid_scope ]
+          enum: [ invalid_request, invalid_client, unsupported_grant_type, invalid_scope, server_error ]
     Jwk:
       type: object
       required: [ kty, crv, x, kid, use, alg ]

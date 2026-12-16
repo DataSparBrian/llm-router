@@ -55,7 +55,7 @@ jobs:
           cache: npm
       - run: scripts/install-spin.sh "$RUNNER_TEMP/spin" && echo "$RUNNER_TEMP/spin" >> "$GITHUB_PATH"
       - run: npm ci
-      - run: npm run gen:config
+      - run: npm run gen:dev
       - run: npm run build
       - run: npm run test:spin
       - if: failure()
@@ -84,7 +84,7 @@ jobs:
           cache: npm
       - run: scripts/install-spin.sh "$RUNNER_TEMP/spin" && echo "$RUNNER_TEMP/spin" >> "$GITHUB_PATH"
       - run: npm ci
-      - run: npm run gen:config
+      - run: npm run gen:dev
       - run: npm run build
       - run: scripts/stack-up.sh
       - run: scripts/wait-ready.sh

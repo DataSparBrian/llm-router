@@ -1,0 +1,31 @@
+spin_manifest_version = 2
+
+[application]
+name = "llm-router-issuer"
+version = "0.1.0"
+description = "Token issuer: signs short-lived Ed25519 tokens for configured clients and publishes the public keys."
+
+[variables]
+# Private JWK of the current Ed25519 signing key (kty, crv, x, d). Written by scripts/gen-keys.ts.
+signing_key = { required = true, secret = true }
+signing_kid = { required = true }
+# Public JWK of the next signing key, published before it is used (ADR 0017). Empty for none.
+next_public_key = { default = "" }
+
+[[trigger.http]]
+route = "/..."
+component = "issuer"
+
+[component.issuer]
+source = "dist/issuer.wasm"
+# The issuer calls nothing.
+allowed_outbound_hosts = []
+
+[component.issuer.variables]
+signing_key = "{{ signing_key }}"
+signing_kid = "{{ signing_kid }}"
+next_public_key = "{{ next_public_key }}"
+
+[component.issuer.build]
+command = "npm run build"
+watch = ["src/**/*.ts"]
