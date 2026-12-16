@@ -92,3 +92,43 @@ describe("traceIdFromTraceparent", () => {
     expect(traceIdFromTraceparent(`00-${traceId}-${"0".repeat(16)}-01`)).toBeUndefined();
   });
 });
+
+test("auth fields keep identifiers and known failures only", () => {
+  const { log, parsed } = capture();
+  log.error({
+    requestId: "req-12345678",
+    event: "request_failed",
+    reason: "TOKEN_INVALID",
+    tenant: "tenant-a",
+    sub: "client-a",
+    kid: "key-1",
+    jti: "token-0001",
+    authFailure: "expired",
+  });
+  const token =
+    "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlLXNpZ25hdHVyZS1zaWduYXR1cmUtc2lnbmF0dXJl";
+  log.error({
+    requestId: "req-12345678",
+    event: "request_failed",
+    sub: token,
+    authFailure: "the token was bad",
+    assertionFailure: "clock_skew",
+  } as unknown as Parameters<typeof log.error>[0]);
+  const [first, second] = parsed();
+  expect(first).toMatchObject({
+    tenant: "tenant-a",
+    sub: "client-a",
+    kid: "key-1",
+    jti: "token-0001",
+    authFailure: "expired",
+  });
+  expect(second).toMatchObject({ sub: "invalid", assertionFailure: "clock_skew" });
+  expect(second).not.toHaveProperty("authFailure");
+  expect(JSON.stringify(second)).not.toContain("eyJ");
+});
+
+test("key-cache events are allowed", () => {
+  const { log, parsed } = capture();
+  log.info({ requestId: "req-12345678", event: "key_cache_stale", kid: "key-1" });
+  expect(parsed()[0]).toMatchObject({ event: "key_cache_stale", kid: "key-1" });
+});

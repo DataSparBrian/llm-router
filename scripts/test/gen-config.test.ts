@@ -29,3 +29,20 @@ test("every router tier must exist in the gateway section", () => {
 test("an empty source is a ConfigError, not a crash", () => {
   expect(() => splitConfig("")).toThrow("router");
 });
+
+test("the issuer section is written to its own file", () => {
+  const { issuer } = splitConfig(example);
+  expect(Object.keys(parse(issuer) as object)).toEqual(["issuer"]);
+});
+
+test("the router must expect the issuer id and audience the issuer uses", () => {
+  const wrongIssuer = example.replace(
+    "auth: { issuer_id: example-issuer",
+    "auth: { issuer_id: other",
+  );
+  expect(wrongIssuer).not.toBe(example);
+  expect(() => splitConfig(wrongIssuer)).toThrow("router.auth.issuer_id");
+  const wrongAudience = example.replace("audience: llm-router }", "audience: other }");
+  expect(wrongAudience).not.toBe(example);
+  expect(() => splitConfig(wrongAudience)).toThrow("router.auth.audience");
+});

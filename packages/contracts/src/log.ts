@@ -1,3 +1,9 @@
+import {
+  ASSERTION_FAILURES,
+  AUTH_FAILURES,
+  type AssertionFailure,
+  type AuthFailure,
+} from "./auth.ts";
 import { isReasonCode, isValidRequestId, type ReasonCode } from "./codes.ts";
 
 // Named events only. There is deliberately no free-text field. At run time the logger writes
@@ -9,6 +15,10 @@ export const LOG_EVENTS = [
   "upstream_started",
   "request_completed",
   "request_failed",
+  "key_cache_refreshed",
+  "key_cache_stale",
+  "key_cache_refresh_failed",
+  "key_cache_store_error",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -20,6 +30,13 @@ export type LogFields = {
   reason?: ReasonCode;
   status?: number;
   durationMs?: number;
+  // Authentication (M2). Identifiers only: never a token, signature, secret or key.
+  tenant?: string;
+  sub?: string;
+  kid?: string;
+  jti?: string;
+  authFailure?: AuthFailure;
+  assertionFailure?: AssertionFailure;
 };
 
 export type Logger = {
@@ -29,6 +46,8 @@ export type Logger = {
 
 const TRACE_ID = /^[0-9a-f]{32}$/;
 const TIER = /^[a-z][a-z0-9_]*$/;
+const IDENTIFIER = /^[A-Za-z0-9._-]{1,64}$/;
+const IDENTIFIER_FIELDS = ["tenant", "sub", "kid", "jti"] as const;
 
 const isEvent = (value: unknown): value is LogEvent =>
   typeof value === "string" && (LOG_EVENTS as readonly string[]).includes(value);
@@ -57,6 +76,18 @@ function safeLine(level: "info" | "error", fields: LogFields): Record<string, un
     fields.durationMs >= 0
   ) {
     line.durationMs = fields.durationMs;
+  }
+  for (const field of IDENTIFIER_FIELDS) {
+    const value = fields[field];
+    if (value !== undefined) {
+      line[field] = typeof value === "string" && IDENTIFIER.test(value) ? value : "invalid";
+    }
+  }
+  if ((AUTH_FAILURES as readonly unknown[]).includes(fields.authFailure)) {
+    line.authFailure = fields.authFailure;
+  }
+  if ((ASSERTION_FAILURES as readonly unknown[]).includes(fields.assertionFailure)) {
+    line.assertionFailure = fields.assertionFailure;
   }
   return line;
 }

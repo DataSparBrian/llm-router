@@ -1,0 +1,111 @@
+openapi: 3.1.0
+info:
+  title: llm-router token issuer
+  version: 0.1.0
+  description: >-
+    Issues short-lived EdDSA (Ed25519) bearer tokens to configured clients with the OAuth 2.0 client-credentials grant, and publishes the public signing keys. Token profile: ADR 0015. Every response carries x-request-id. Token endpoint errors use the OAuth 2.0 error shape (RFC 6749 section 5.2).
+paths:
+  /oauth/token:
+    post:
+      operationId: issueToken
+      security: [ { clientSecret: [] } ]
+      requestBody:
+        required: true
+        description: Form body, at most 4 KB.
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [ grant_type ]
+              properties:
+                grant_type: { const: client_credentials }
+                scope:
+                  type: string
+                  description: Space-separated subset of the client's scopes. Omitted means all of them.
+      responses:
+        "200":
+          description: A token.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+            cache-control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ access_token, token_type, expires_in ]
+                properties:
+                  access_token: { type: string }
+                  token_type: { const: Bearer }
+                  expires_in: { type: integer, minimum: 1, maximum: 3600 }
+                  scope: { type: string }
+        "400":
+          description: Malformed or oversized body, wrong grant type, or a scope the client does not have.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/OAuthError" } }
+        "401":
+          description: "Missing, unknown or wrong client credentials. `WWW-Authenticate: Basic`."
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/OAuthError" } }
+  /.well-known/jwks.json:
+    get:
+      operationId: getSigningKeys
+      responses:
+        "200":
+          description: >-
+            Public keys: the current signing key, the next key once published, and retired keys whose tokens may still be valid.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+            cache-control: { schema: { const: "max-age=300" } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ keys ]
+                properties:
+                  keys:
+                    type: array
+                    minItems: 1
+                    maxItems: 10
+                    items: { $ref: "#/components/schemas/Jwk" }
+  /healthz:
+    get:
+      operationId: health
+      responses:
+        "200":
+          description: The service is running.
+          content:
+            application/json:
+              schema: { type: object, required: [ status ], properties: { status: { const: ok } } }
+components:
+  securitySchemes:
+    clientSecret:
+      type: http
+      scheme: basic
+      description: Client id and 256-bit client secret (RFC 6749 section 2.3.1).
+  headers:
+    RequestId:
+      description: Request identifier.
+      schema: { type: string, pattern: "^[A-Za-z0-9-]{8,64}$" }
+  schemas:
+    OAuthError:
+      type: object
+      required: [ error ]
+      properties:
+        error:
+          type: string
+          enum: [ invalid_request, invalid_client, unsupported_grant_type, invalid_scope ]
+    Jwk:
+      type: object
+      required: [ kty, crv, x, kid, use, alg ]
+      additionalProperties: false
+      properties:
+        kty: { const: OKP }
+        crv: { const: Ed25519 }
+        x: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
+        kid: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
+        use: { const: sig }
+        alg: { const: EdDSA }

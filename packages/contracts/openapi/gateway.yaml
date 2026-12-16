@@ -8,6 +8,7 @@ paths:
   /v1/tiers/{tier}/chat/completions:
     post:
       operationId: forwardChatCompletion
+      security: [ { routerAssertion: [] } ]
       parameters:
         - name: tier
           in: path
@@ -29,6 +30,16 @@ paths:
               schema: { type: string }
             application/json:
               schema: { type: object }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+        "401":
+          description: >-
+            Missing, malformed, stale or wrongly signed router assertion (ADR 0016). Checked before the tier is looked up, so it reveals no tier names.
+          x-reasons: [ ASSERTION_INVALID ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
@@ -107,6 +118,13 @@ x-unrouted-responses:
       x-llm-router-reason:
         $ref: "#/components/headers/Reason"
 components:
+  securitySchemes:
+    routerAssertion:
+      type: apiKey
+      in: header
+      name: x-llm-router-assertion
+      description: >-
+        `v1;kid=<id>;ts=<unix s>;sig=<base64url>`: HMAC-SHA256 by the router over the method, path and query, request id, timestamp, gateway audience, region and the SHA-256 of the body; accepted within 60 s (ADR 0016).
   schemas:
     Error:
       type: object
@@ -129,6 +147,11 @@ components:
                 - UPSTREAM_ERROR
                 - GATEWAY_UNAVAILABLE
                 - GATEWAY_ERROR
+                - AUTH_REQUIRED
+                - TOKEN_INVALID
+                - ASSERTION_INVALID
+                - INSUFFICIENT_SCOPE
+                - AUTH_UNAVAILABLE
                 - NO_ALLOWED_TIER
             message: { type: string }
             request_id: { type: string }

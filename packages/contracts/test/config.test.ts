@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { ConfigError, parseGatewayConfig, parseRouterConfig } from "../src/config.ts";
+import {
+  ConfigError,
+  parseGatewayConfig,
+  parseIssuerConfig,
+  parseRouterConfig,
+} from "../src/config.ts";
 
 const example = readFileSync(new URL("../../../config/example.yaml", import.meta.url), "utf8");
 
@@ -98,5 +103,54 @@ describe("config validation edge cases", () => {
     expect(() =>
       parseGatewayConfig(example.replace(/router:[\s\S]*gateway:/, "router: 42\ngateway:")),
     ).not.toThrow();
+  });
+});
+
+describe("issuer config", () => {
+  test("the example parses", () => {
+    const issuer = parseIssuerConfig(example);
+    expect(issuer.default_lifetime_s).toBe(900);
+    expect(issuer.previous_public_keys).toEqual([]);
+  });
+
+  test("a client with a scope the issuer does not define is rejected", () => {
+    const bad = example.replace(
+      "scopes: [chat],\n        region",
+      "scopes: [chat, admin],\n        region",
+    );
+    expect(bad).not.toBe(example);
+    expect(errorPath(() => parseIssuerConfig(bad))).toBe("issuer.clients.example-client.scopes[1]");
+  });
+
+  test("a secret hash that is not 64 hex characters is rejected", () => {
+    const bad = example.replace(/"0{64}"/, '"plaintext-secret"');
+    expect(bad).not.toBe(example);
+    expect(errorPath(() => parseIssuerConfig(bad))).toBe(
+      "issuer.clients.example-client.secret_sha256",
+    );
+  });
+
+  test("lifetimes over 3600 s, or a default above the maximum, are rejected", () => {
+    const tooLong = example.replace("max_lifetime_s: 3600", "max_lifetime_s: 7200");
+    expect(errorPath(() => parseIssuerConfig(tooLong))).toBe("issuer.max_lifetime_s");
+    const inverted = example.replace("max_lifetime_s: 3600", "max_lifetime_s: 600");
+    expect(errorPath(() => parseIssuerConfig(inverted))).toBe("issuer.default_lifetime_s");
+  });
+
+  test("a duplicate client id is rejected", () => {
+    const dup = example.replace(
+      "    example-client:\n",
+      '    example-client: { secret_sha256: "1111111111111111111111111111111111111111111111111111111111111111", tenant: t, scopes: [chat], region: r }\n    example-client:\n',
+    );
+    expect(dup).not.toBe(example);
+    expect(() => parseIssuerConfig(dup)).toThrow(ConfigError);
+  });
+
+  test("a previous public key with private members is rejected", () => {
+    const bad = example.replace(
+      "previous_public_keys: []",
+      'previous_public_keys: [{ kty: OKP, crv: Ed25519, x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", kid: old, use: sig, alg: EdDSA, d: "AAAA" }]',
+    );
+    expect(errorPath(() => parseIssuerConfig(bad))).toBe("issuer.previous_public_keys[0]");
   });
 });

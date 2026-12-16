@@ -24,8 +24,39 @@ export {
   GatewayConfigSchema,
   RouterConfigSchema,
   parseGatewayConfig,
+  IssuerConfigSchema,
+  parseIssuerConfig,
   parseRouterConfig,
 } from "./config.ts";
-export type { GatewayConfig, RouterConfig } from "./config.ts";
+export type { GatewayConfig, IssuerConfig, RouterConfig } from "./config.ts";
+export {
+  ASSERTION_FAILURES,
+  ASSERTION_HEADER,
+  ASSERTION_WINDOW_S,
+  AUTH_FAILURES,
+  CHAT_SCOPE,
+  CLOCK_SKEW_S,
+  JwkSchema,
+  JwksSchema,
+  MAX_AUTHORIZATION_BYTES,
+  MAX_JWKS_KEYS,
+  MAX_TOKEN_LIFETIME_S,
+  MIN_HMAC_KEY_BYTES,
+  OAUTH_ERRORS,
+  ScopeStringSchema,
+  TOKEN_ALG,
+  TOKEN_CRV,
+  TokenClaimsSchema,
+  TokenHeaderSchema,
+} from "./auth.ts";
+export type {
+  AssertionFailure,
+  AuthFailure,
+  Jwk,
+  Jwks,
+  OAuthError,
+  TokenClaims,
+  TokenClaimsInput,
+} from "./auth.ts";
 export { LOG_EVENTS, createLogger, traceIdFromTraceparent } from "./log.ts";
 export type { LogEvent, LogFields, Logger } from "./log.ts";
