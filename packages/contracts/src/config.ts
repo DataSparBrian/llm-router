@@ -1,5 +1,6 @@
 import { parse } from "yaml";
 import { z } from "zod";
+import { JwkSchema, MAX_JWKS_KEYS, MAX_TOKEN_LIFETIME_S } from "./auth.ts";
 
 export class ConfigError extends Error {
   readonly path: string;
@@ -15,11 +16,18 @@ const name = z.string().regex(/^[a-z][a-z0-9_]*$/);
 
 const has = (record: object, key: string): boolean => Object.hasOwn(record, key);
 
+const identifier = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+const scopeName = z.string().regex(/^[a-z0-9:_-]{1,32}$/);
+
+// Who issues tokens and for whom. Shared by the issuer and the router; gen-config checks they match.
+const AuthIdentitySchema = z.strictObject({ issuer_id: identifier, audience: identifier });
+
 export const RouterConfigSchema = z
   .strictObject({
     tiers: z.record(name, z.strictObject({})),
     data_classes: z.record(name, z.array(name)),
     fallback_data_class: name,
+    auth: AuthIdentitySchema,
   })
   .superRefine((config, ctx) => {
     if (Object.keys(config.tiers).length === 0) {
@@ -77,7 +85,52 @@ export const GatewayConfigSchema = z.strictObject({
   ),
 });
 
+// Clients authenticate with a 256-bit random secret; only its SHA-256 is stored (M2 plan, Task 4).
+// Adding a client changes config, so it needs a rebuild of the issuer (ADR 0014).
+export const IssuerConfigSchema = z
+  .strictObject({
+    issuer_id: identifier,
+    audience: identifier,
+    default_lifetime_s: z.number().int().min(60).max(MAX_TOKEN_LIFETIME_S),
+    max_lifetime_s: z.number().int().min(60).max(MAX_TOKEN_LIFETIME_S),
+    scopes: z.array(scopeName).min(1).max(16),
+    previous_public_keys: z
+      .array(JwkSchema)
+      .max(MAX_JWKS_KEYS - 2)
+      .default([]),
+    clients: z.record(
+      identifier,
+      z.strictObject({
+        secret_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+        tenant: identifier,
+        scopes: z.array(scopeName).min(1).max(16),
+        region: identifier,
+      }),
+    ),
+  })
+  .superRefine((config, ctx) => {
+    if (config.default_lifetime_s > config.max_lifetime_s) {
+      ctx.addIssue({
+        code: "custom",
+        message: "must not exceed max_lifetime_s",
+        path: ["default_lifetime_s"],
+      });
+    }
+    for (const [clientId, client] of Object.entries(config.clients)) {
+      client.scopes.forEach((scope, index) => {
+        if (!config.scopes.includes(scope)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `unknown scope "${scope}"`,
+            path: ["clients", clientId, "scopes", index],
+          });
+        }
+      });
+    }
+  });
+
 export type RouterConfig = z.infer<typeof RouterConfigSchema>;
+export type IssuerConfig = z.infer<typeof IssuerConfigSchema>;
 export type GatewayConfig = z.infer<typeof GatewayConfigSchema>;
 
 function formatPath(section: string, path: readonly PropertyKey[]): string {
@@ -115,4 +168,8 @@ export function parseRouterConfig(yamlText: string): RouterConfig {
 
 export function parseGatewayConfig(yamlText: string): GatewayConfig {
   return parseSection(yamlText, "gateway", GatewayConfigSchema);
+}
+
+export function parseIssuerConfig(yamlText: string): IssuerConfig {
+  return parseSection(yamlText, "issuer", IssuerConfigSchema);
 }

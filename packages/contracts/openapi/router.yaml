@@ -8,6 +8,7 @@ paths:
   /v1/chat/completions:
     post:
       operationId: createChatCompletion
+      security: [ { bearerToken: [ chat ] } ]
       requestBody:
         required: true
         content:
@@ -34,6 +35,26 @@ paths:
         "400":
           description: Body is not JSON or fails the schema.
           x-reasons: [ INVALID_REQUEST ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+        "401":
+          description: >-
+            No usable bearer token (AUTH_REQUIRED, with `WWW-Authenticate: Bearer`), or the token failed verification (TOKEN_INVALID, with `WWW-Authenticate: Bearer error="invalid_token"`). The token is checked before the body is read.
+          x-reasons: [ AUTH_REQUIRED, TOKEN_INVALID ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+        "403":
+          description: >-
+            The token lacks the `chat` scope. `WWW-Authenticate: Bearer error="insufficient_scope"`.
+          x-reasons: [ INSUFFICIENT_SCOPE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -68,8 +89,9 @@ paths:
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
         "503":
-          description: The request's data class allows no tier.
-          x-reasons: [ NO_ALLOWED_TIER ]
+          description: >-
+            The request's data class allows no tier (NO_ALLOWED_TIER), or no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`).
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -103,6 +125,13 @@ x-unrouted-responses:
       x-llm-router-reason:
         $ref: "#/components/headers/Reason"
 components:
+  securitySchemes:
+    bearerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        EdDSA (Ed25519) JWS from the token issuer (issuer.yaml), verified locally against the issuer's cached JWKS (ADR 0005, ADR 0015, ADR 0017).
   headers:
     RequestId:
       description: Request identifier. An inbound value matching ^[A-Za-z0-9-]{8,64}$ is reused.
@@ -139,6 +168,11 @@ components:
                 - UPSTREAM_ERROR
                 - GATEWAY_UNAVAILABLE
                 - GATEWAY_ERROR
+                - AUTH_REQUIRED
+                - TOKEN_INVALID
+                - ASSERTION_INVALID
+                - INSUFFICIENT_SCOPE
+                - AUTH_UNAVAILABLE
                 - NO_ALLOWED_TIER
             message: { type: string }
             request_id: { type: string }

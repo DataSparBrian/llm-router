@@ -17,5 +17,7 @@
 | [0013](0013-config-validation-enforces-the-fallback-rule.md) | Config validation enforces the fallback rule | Accepted |
 | [0014](0014-config-validated-at-build-time.md) | Config is validated at build time and embedded in each app | Accepted |
 | [0015](0015-token-profile-and-lifetime.md) | Token profile and lifetime | Accepted |
+| [0016](0016-router-to-gateway-hmac-assertion.md) | The router signs each request to the gateway with an HMAC assertion | Accepted |
+| [0017](0017-signing-keys-cached-in-key-value-store.md) | The issuer's public keys are cached in the Spin key-value store | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

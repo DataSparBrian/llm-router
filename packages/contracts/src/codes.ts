@@ -94,6 +94,36 @@ export const REASONS = {
     emittedBy: ["router"],
     passedThroughBy: [],
   },
+  AUTH_REQUIRED: {
+    status: 401,
+    message: "A bearer token is required.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  TOKEN_INVALID: {
+    status: 401,
+    message: "The bearer token is not valid.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  ASSERTION_INVALID: {
+    status: 401,
+    message: "The request was not signed by the router.",
+    emittedBy: ["gateway"],
+    passedThroughBy: [],
+  },
+  INSUFFICIENT_SCOPE: {
+    status: 403,
+    message: "The token does not grant access to this operation.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  AUTH_UNAVAILABLE: {
+    status: 503,
+    message: "Token verification is temporarily unavailable.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
   NO_ALLOWED_TIER: {
     status: 503,
     message: "No tier is allowed for this request.",
@@ -132,7 +162,7 @@ export function sseErrorEvent(reason: ErrorReason, requestId: string): string {
 export function errorResponse(
   reason: ErrorReason,
   requestId: string,
-  options: { allow?: string } = {},
+  options: { allow?: string; wwwAuthenticate?: string; retryAfterS?: number } = {},
 ): Response {
   const row = REASONS[reason];
   if (row.status < 400) throw new Error(`${reason} is not an error reason`);
@@ -142,6 +172,8 @@ export function errorResponse(
     [HEADER.reason]: reason,
   };
   if (options.allow !== undefined) headers.allow = options.allow;
+  if (options.wwwAuthenticate !== undefined) headers["www-authenticate"] = options.wwwAuthenticate;
+  if (options.retryAfterS !== undefined) headers["retry-after"] = String(options.retryAfterS);
   return new Response(JSON.stringify(errorBody(reason, requestId)), {
     status: row.status,
     headers,

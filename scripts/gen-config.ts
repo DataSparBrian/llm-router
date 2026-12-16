@@ -8,16 +8,25 @@ import { parse, stringify } from "yaml";
 import {
   ConfigError,
   parseGatewayConfig,
+  parseIssuerConfig,
   parseRouterConfig,
 } from "../packages/contracts/src/config.ts";
 
 const root = new URL("../", import.meta.url);
 
-// The two apps load separate files, so this is where the cross-file rule is enforced:
-// every tier the router can choose must be one the gateway knows how to reach (ADR 0013).
-export function splitConfig(yamlText: string): { router: string; gateway: string } {
+// The apps load separate files, so this is where the cross-file rules are enforced: every tier
+// the router can choose must be one the gateway knows how to reach (ADR 0013), and the router
+// must expect the issuer and audience the issuer actually puts in its tokens.
+export function splitConfig(yamlText: string): { router: string; gateway: string; issuer: string } {
   const routerConfig = parseRouterConfig(yamlText);
   const gatewayConfig = parseGatewayConfig(yamlText);
+  const issuerConfig = parseIssuerConfig(yamlText);
+  if (routerConfig.auth.issuer_id !== issuerConfig.issuer_id) {
+    throw new ConfigError("router.auth.issuer_id", "does not match issuer.issuer_id");
+  }
+  if (routerConfig.auth.audience !== issuerConfig.audience) {
+    throw new ConfigError("router.auth.audience", "does not match issuer.audience");
+  }
   for (const tier of Object.keys(routerConfig.tiers)) {
     if (!Object.hasOwn(gatewayConfig.tiers, tier)) {
       throw new ConfigError(`gateway.tiers.${tier}`, "router tier is missing from the gateway");
@@ -27,6 +36,7 @@ export function splitConfig(yamlText: string): { router: string; gateway: string
   return {
     router: stringify({ router: document.router }),
     gateway: stringify({ gateway: document.gateway }),
+    issuer: stringify({ issuer: document.issuer }),
   };
 }
 
@@ -37,11 +47,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     (existsSync(local)
       ? fileURLToPath(local)
       : fileURLToPath(new URL("config/example.yaml", root)));
-  const { router, gateway } = splitConfig(readFileSync(source, "utf8"));
+  const { router, gateway, issuer } = splitConfig(readFileSync(source, "utf8"));
   const header = `# Generated from ${source.replace(fileURLToPath(root), "")} by scripts/gen-config.ts. Do not edit.\n`;
   for (const [file, text] of [
     ["apps/router/config/router.yaml", router],
     ["apps/gateway/config/gateway.yaml", gateway],
+    ["apps/issuer/config/issuer.yaml", issuer],
   ] as const) {
     const target = fileURLToPath(new URL(file, root));
     mkdirSync(dirname(target), { recursive: true });

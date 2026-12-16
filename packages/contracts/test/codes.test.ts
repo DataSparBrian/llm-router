@@ -10,6 +10,18 @@ import {
 } from "../src/codes.ts";
 
 describe("reason codes", () => {
+  test("auth errors can carry WWW-Authenticate and Retry-After", () => {
+    const requestId = "req-12345678";
+    const denied = errorResponse("TOKEN_INVALID", requestId, {
+      wwwAuthenticate: 'Bearer error="invalid_token"',
+    });
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get("www-authenticate")).toBe('Bearer error="invalid_token"');
+    const unavailable = errorResponse("AUTH_UNAVAILABLE", requestId, { retryAfterS: 2 });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get("retry-after")).toBe("2");
+  });
+
   test("errorResponse builds the fixed status, headers and body", async () => {
     const response = errorResponse("UPSTREAM_ERROR", "req-12345678");
     expect(response.status).toBe(502);
@@ -71,6 +83,11 @@ describe("reason codes", () => {
       UPSTREAM_ERROR: [502, "gateway", "router"],
       GATEWAY_UNAVAILABLE: [502, "router", ""],
       GATEWAY_ERROR: [502, "router", ""],
+      AUTH_REQUIRED: [401, "router", ""],
+      TOKEN_INVALID: [401, "router", ""],
+      ASSERTION_INVALID: [401, "gateway", ""],
+      INSUFFICIENT_SCOPE: [403, "router", ""],
+      AUTH_UNAVAILABLE: [503, "router", ""],
       NO_ALLOWED_TIER: [503, "router", ""],
     } satisfies Record<ReasonCode, unknown>);
   });
