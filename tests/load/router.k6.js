@@ -1,4 +1,4 @@
-// Load test for M1 (k6 v2.4.0): a constant 50 streaming requests per second for 60 s.
+// Router load test (k6 v2.4.0): a constant 50 streaming requests per second for 60 s.
 //
 //   1. Baseline, straight to the mock provider:
 //        k6 run -e TARGET_URL=http://127.0.0.1:8090/v1/chat/completions tests/load/router.k6.js
@@ -7,12 +7,18 @@
 //               -e BASE_P95_MS=<from run 1> -e TARGET_MS=25 tests/load/router.k6.js
 // scripts/bench.sh runs both. Use the stack with production timeouts (STACK_TIMEOUTS=production).
 //
+// With -e ISSUER_URL, -e CLIENT_ID and -e CLIENT_SECRET, setup() fetches one token and every
+// request carries it, as a client would for the token's lifetime (15 min, longer than the run).
+// bench.sh sends it on both runs; the mock ignores it, so the baseline is unchanged. setup()
+// also sends one untimed request first, to fill the router's key cache.
+//
 // Time to first byte is k6's http_req_waiting. Run 2 fails if its p95 exceeds
 // BASE_P95_MS + TARGET_MS. Every run fails if more than 1% of requests fail, if more than 1% of
 // streams do not end with [DONE] (an error event inside a 200 counts as a failure), or if k6
 // could not keep the arrival rate (dropped iterations). k6 then exits non-zero.
 // With -e SUMMARY_FILE=<path>, the end-of-test summary is also written there as JSON.
 import http from "k6/http";
+import encoding from "k6/encoding";
 import { check } from "k6";
 
 const url = __ENV.TARGET_URL;
@@ -49,8 +55,29 @@ const body = JSON.stringify({
   stream: true,
 });
 
-export default function () {
-  const response = http.post(url, body, { headers: { "content-type": "application/json" } });
+export function setup() {
+  if (!__ENV.ISSUER_URL) return { headers: { "content-type": "application/json" } };
+  const basic = encoding.b64encode(`${__ENV.CLIENT_ID}:${__ENV.CLIENT_SECRET}`);
+  const response = http.post(`${__ENV.ISSUER_URL}/oauth/token`, "grant_type=client_credentials", {
+    headers: {
+      authorization: `Basic ${basic}`,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+  });
+  if (response.status !== 200) throw new Error(`token request: ${String(response.status)}`);
+  const headers = {
+    "content-type": "application/json",
+    authorization: `Bearer ${response.json("access_token")}`,
+  };
+  // One request before the run, so the router has fetched the issuer's keys before load starts,
+  // as the runbook says to do after a deploy. Without it, requests that arrive while the first
+  // fetch is in flight get 503 AUTH_UNAVAILABLE.
+  http.post(url, body, { headers });
+  return { headers };
+}
+
+export default function (data) {
+  const response = http.post(url, body, { headers: data.headers });
   check(response, {
     "status 200": (r) => r.status === 200,
     "ends with [DONE]": (r) =>

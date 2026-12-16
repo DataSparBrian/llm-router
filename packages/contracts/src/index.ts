@@ -60,3 +60,4 @@ export type {
 } from "./auth.ts";
 export { LOG_EVENTS, createLogger, traceIdFromTraceparent } from "./log.ts";
 export type { LogEvent, LogFields, Logger } from "./log.ts";
+export { warmValidators } from "./warm.ts";
