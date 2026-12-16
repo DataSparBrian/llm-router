@@ -45,6 +45,7 @@ export const gate: Stage = (ctx, deps) => {
     ? config.tenants[ctx.tenantId]
     : undefined;
   const defaults = config.quotas.default;
+  const started = quota.monotonicMs();
   const result = admit(quota.open, {
     tenant: ctx.tenantId,
     site: quota.site,
@@ -61,13 +62,20 @@ export const gate: Stage = (ctx, deps) => {
     siteMaxInFlight: quota.siteMaxInFlight,
     holdMs: quota.holdMs,
   });
+  const quotaMs = Math.max(0, quota.monotonicMs() - started);
+  const timed: RequestContext = { ...laned, quotaMs };
 
   if (!result.ok && result.reason === "STORE_UNAVAILABLE") {
-    quota.log.error({ ...base, event: "quota_store_unavailable", quotaFailure: result.failure });
+    quota.log.error({
+      ...base,
+      event: "quota_store_unavailable",
+      quotaFailure: result.failure,
+      quotaMs,
+    });
     if (countsTowardBreaker(result.failure) && breaker.failure()) {
       quota.log.error({ ...base, event: "quota_breaker_open" });
     }
-    return Promise.resolve({ ok: true, ctx: laned });
+    return Promise.resolve({ ok: true, ctx: timed });
   }
   if (breaker.success()) quota.log.info({ ...base, event: "quota_breaker_closed" });
 
@@ -76,12 +84,12 @@ export const gate: Stage = (ctx, deps) => {
       ok: false,
       reason: result.reason,
       retryAfterS: result.retryAfterS,
-      ctx: { ...laned, inFlight: result.inFlight },
+      ctx: { ...timed, inFlight: result.inFlight },
     });
   }
   if (result.clamped) quota.log.info({ ...base, event: "quota_cost_clamped" });
   return Promise.resolve({
     ok: true,
-    ctx: { ...laned, slot: result.slot, inFlight: result.inFlight },
+    ctx: { ...timed, slot: result.slot, inFlight: result.inFlight },
   });
 };

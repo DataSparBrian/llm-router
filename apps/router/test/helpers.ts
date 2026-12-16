@@ -61,6 +61,7 @@ export function quotaDeps(redis = new FakeRedis(), store = new MemoryStore()): Q
     siteMaxInFlight: 100,
     holdMs: 1_000,
     log: createLogger(() => undefined),
+    monotonicMs: () => 0,
   };
 }
 

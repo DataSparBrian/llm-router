@@ -21,6 +21,7 @@ export type RequestContext = {
   laneRequested?: Lane | "invalid"; // the header's lane, if one was sent
   slot?: string; // the admitted request's in-flight slot, released when the request ends
   inFlight?: number; // the site's in-flight count the quota store reported
+  quotaMs?: number; // how long the quota store call took
   dataClass?: string;
   allowedTiers?: readonly string[];
   decision?: { tier: string; reason: ReasonCode };
@@ -44,6 +45,7 @@ export type QuotaDeps = {
   siteMaxInFlight: number;
   holdMs: number; // how long an admitted request holds its slot if it is never released
   log: Logger;
+  monotonicMs: () => number; // a clock for measuring the call (performance.now in Spin)
 };
 
 export type PipelineDeps = { config: RouterConfig; quota: QuotaDeps };

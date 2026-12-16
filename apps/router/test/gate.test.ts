@@ -157,3 +157,16 @@ describe("gate", () => {
     expect(lines.join("\n")).not.toContain("cannot connect");
   });
 });
+
+describe("gate timing", () => {
+  it("records how long the store call took, and none when the breaker skips it", async () => {
+    const { deps, redis } = setup();
+    let clock = 10;
+    const timed = { ...deps, quota: { ...deps.quota, monotonicMs: () => (clock += 2.5) } };
+    expect(await gate(ctx(), timed)).toMatchObject({ ok: true, ctx: { quotaMs: 2.5 } });
+    redis.openError = new Error("refused");
+    for (let i = 0; i < 3; i += 1) await gate(ctx(), timed);
+    const skipped = await gate(ctx(), timed);
+    expect(skipped.ok && skipped.ctx).not.toHaveProperty("quotaMs");
+  });
+});

@@ -86,7 +86,9 @@ jobs:
           path: .stack/logs
           retention-days: 7
 
-  # Runs the whole stack (mock, gateway, routers) under Spin with Jaeger, then the end-to-end tests.
+  # Runs the whole stack (mock, gateway, routers) under Spin with its containers (Collector,
+  # Jaeger, Redis behind its proxy), then the end-to-end tests. The containers are started with
+  # compose after checkout because they read configuration and generated keys from the repository.
   integration:
     needs: spin
     runs-on: ubuntu-latest
@@ -100,14 +102,16 @@ jobs:
       - run: scripts/install-spin.sh "$RUNNER_TEMP/spin" && echo "$RUNNER_TEMP/spin" >> "$GITHUB_PATH"
       - run: npm ci
       - run: npm run gen:dev
-      - run: npm run build
       - run: scripts/ci-registry-mirror.sh
-      - run: docker compose -f deploy/local/compose.yaml up -d jaeger
+      - run: docker compose -f deploy/local/compose.yaml up -d
+      - run: npm run build
       - run: scripts/stack-up.sh
       - run: scripts/wait-ready.sh
       - run: npm run test:e2e
       - if: always()
         run: scripts/stack-down.sh
+      - if: failure()
+        run: docker compose -f deploy/local/compose.yaml logs > .stack/logs/containers.log 2>&1
       - if: always()
         run: docker compose -f deploy/local/compose.yaml down
       - if: failure()

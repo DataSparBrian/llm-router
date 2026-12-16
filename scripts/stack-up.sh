@@ -2,19 +2,30 @@
 # Starts the mock provider, the token issuer, the gateway and four routers in the background:
 #   router                (ROUTER_PORT)             normal path, traced
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
-#   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) trace collector unreachable
+#   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) telemetry collector unreachable
 #   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
-# Needs: npm run gen:dev (keys and config), npm run build, spin on PATH. Jaeger, Redis and its
-# proxy run separately (deploy/local/compose.yaml; Jaeger is a service container in CI). Without
-# the proxy the routers fail open and log quota_store_unavailable (ADR 0018).
+# Needs: npm run gen:dev (keys and config), npm run build, spin on PATH, and the containers in
+# deploy/local/compose.yaml (Collector, Jaeger, Redis and its proxy). Without the proxy the routers
+# fail open and log quota_store_unavailable (ADR 0018).
 # Logs: .stack/logs/<name>.log. Stop with scripts/stack-down.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
 
 mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids"
-otlp="http://127.0.0.1:${JAEGER_OTLP_PORT}/v1/traces"
-dead_otlp="http://127.0.0.1:${UNUSED_OTLP_PORT}/v1/traces"
+# Spin sends traces, logs and metrics to the Collector, which forwards traces to Jaeger.
+otlp="http://127.0.0.1:${OTLP_PORT}"
+dead_otlp="http://127.0.0.1:${UNUSED_OTLP_PORT}"
+# OTLP settings for a Spin app (into the array otel): all three signals to one collector,
+# flushed quickly.
+otel_env() {
+  otel=(
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=$1/v1/traces"
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=$1/v1/logs"
+    "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=$1/v1/metrics"
+    OTEL_BSP_SCHEDULE_DELAY=500 OTEL_BLRP_SCHEDULE_DELAY=500 OTEL_METRIC_EXPORT_INTERVAL=5000
+  )
+}
 
 start() {
   local name="$1"
@@ -49,6 +60,7 @@ start_router() {
   local issuer_origin="${5:-$issuer}" auth_keys="${6:-$PWD/apps/router/.spin/auth-keys.db}"
   local config
   config="$(runtime_config "$name" "$auth_keys")"
+  otel_env "$collector"
   start "$name" env \
     SPIN_VARIABLE_ISSUER_ORIGIN="$issuer_origin" \
     SPIN_VARIABLE_REGION="$REGION" \
@@ -62,8 +74,7 @@ start_router() {
     SPIN_VARIABLE_SITE_ID="$SITE_ID" \
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
     OTEL_SERVICE_NAME=llm-router-edge \
-    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="$collector" \
-    OTEL_BSP_SCHEDULE_DELAY=500 \
+    "${otel[@]}" \
     SPIN_VARIABLE_GATEWAY_ORIGIN="$gateway" \
     SPIN_VARIABLE_GATEWAY_HEADERS_TIMEOUT_MS="$ROUTER_HEADERS_MS" \
     SPIN_VARIABLE_GATEWAY_IDLE_TIMEOUT_MS="$ROUTER_IDLE_MS" \
@@ -101,10 +112,10 @@ rm -f apps/router/.spin/auth-keys.db "$STACK_DIR/no-issuer-auth-keys.db" "$STACK
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
 : >"$STACK_DIR/logs/issuer.log"
 scripts/issuer.sh start current
+otel_env "$otlp"
 start gateway env \
   OTEL_SERVICE_NAME=llm-router-gateway \
-  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="$otlp" \
-  OTEL_BSP_SCHEDULE_DELAY=500 \
+  "${otel[@]}" \
   SPIN_VARIABLE_TIER_SMALL_ORIGIN="$mock" \
   SPIN_VARIABLE_TIER_LARGE_ORIGIN="$mock" \
   SPIN_VARIABLE_TIER_FRONTIER_ORIGIN="$mock" \
