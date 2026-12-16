@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseRouterConfig, type RouterConfig } from "@llm-router/contracts";
 import { stringify, parse } from "yaml";
@@ -26,7 +27,18 @@ import { signToken } from "@llm-router/auth/jws";
 import type { Jwk, TokenClaimsInput } from "@llm-router/contracts";
 import { ENTRY_KEY, type KeyStore } from "../src/keys.ts";
 
-export const AUTH_VARIABLES = { issuer_origin: "http://127.0.0.1:3004", region: "region-a" };
+// The router-to-gateway HMAC key is generated per run, so no key material is in the repo.
+export const ASSERTION_RAW = new Uint8Array(randomBytes(32));
+export const ASSERTION_KID = "hmac-test-1";
+export const GATEWAY_AUDIENCE = "gateway-test";
+
+export const AUTH_VARIABLES = {
+  issuer_origin: "http://127.0.0.1:3004",
+  region: "region-a",
+  assertion_kid: ASSERTION_KID,
+  assertion_key: Buffer.from(ASSERTION_RAW).toString("base64url"),
+  gateway_audience: GATEWAY_AUDIENCE,
+};
 
 export const CLAIMS: TokenClaimsInput = {
   iss: "example-issuer",

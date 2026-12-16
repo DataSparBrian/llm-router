@@ -1,8 +1,15 @@
 import { readFileSync } from "node:fs";
+import { importHmacKey, sha256Base64url, signAssertion } from "@llm-router/auth/assertion";
 import { MAX_REQUEST_BODY_BYTES } from "@llm-router/contracts";
 import { CHUNKS, startMockProvider, type MockProvider } from "@llm-router/mock-provider";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startSpinApp, type SpinApp } from "./spin.ts";
+import {
+  GATEWAY_AUDIENCE,
+  REGION,
+  assertionVariables,
+  startSpinApp,
+  type SpinApp,
+} from "./spin.ts";
 
 const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 const REQUEST_ID = "smoke-test-0001";
@@ -18,6 +25,7 @@ beforeAll(async () => {
     upstream_headers_timeout_ms: "1000",
     upstream_idle_timeout_ms: "2000",
     upstream_total_timeout_ms: "5000",
+    ...assertionVariables("gateway"),
   });
 }, 90_000);
 
@@ -26,12 +34,39 @@ afterAll(async () => {
   await mock.close();
 });
 
-const chat = (body: Record<string, unknown>, tier = "small") =>
-  fetch(`${gateway.url}/v1/tiers/${tier}/chat/completions`, {
+// Signs the way the router does (ADR 0016), with the router's key from .stack/keys.
+async function signedPost(path: string, body: string): Promise<Response> {
+  const { assertion_kid: kid = "", assertion_key: key = "" } = assertionVariables("router");
+  const bytes = new TextEncoder().encode(body);
+  const assertion = await signAssertion(
+    {
+      method: "POST",
+      pathAndQuery: path,
+      requestId: REQUEST_ID,
+      audience: GATEWAY_AUDIENCE,
+      region: REGION,
+      bodySha256: await sha256Base64url(bytes),
+    },
+    kid,
+    await importHmacKey(new Uint8Array(Buffer.from(key, "base64url")), "sign"),
+    Math.floor(Date.now() / 1000),
+  );
+  return fetch(`${gateway.url}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-request-id": REQUEST_ID },
-    body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }], ...body }),
+    headers: {
+      "content-type": "application/json",
+      "x-request-id": REQUEST_ID,
+      "x-llm-router-assertion": assertion,
+    },
+    body: bytes,
   });
+}
+
+const chatBody = (body: Record<string, unknown>) =>
+  JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }], ...body });
+
+const chat = (body: Record<string, unknown>, tier = "small") =>
+  signedPost(`/v1/tiers/${tier}/chat/completions`, chatBody(body));
 
 const armFault = (mode: string) =>
   fetch(`${mock.url}/__control/next-fault`, { method: "POST", body: JSON.stringify({ mode }) });
@@ -73,11 +108,23 @@ describe("gateway under Spin", () => {
     expect(response.headers.get("x-llm-router-reason")).toBe("UNKNOWN_TIER");
   });
 
+  it("refuses an unsigned request with 401 ASSERTION_INVALID, before the tier lookup", async () => {
+    for (const tier of ["small", "missing"]) {
+      const response = await fetch(`${gateway.url}/v1/tiers/${tier}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: chatBody({ stream: true }),
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("x-llm-router-reason")).toBe("ASSERTION_INVALID");
+    }
+  });
+
   it("returns 413 BODY_TOO_LARGE for a body over the limit", async () => {
-    const response = await fetch(`${gateway.url}/v1/tiers/small/chat/completions`, {
-      method: "POST",
-      body: " ".repeat(MAX_REQUEST_BODY_BYTES + 1),
-    });
+    const response = await signedPost(
+      "/v1/tiers/small/chat/completions",
+      " ".repeat(MAX_REQUEST_BODY_BYTES + 1),
+    );
     expect(response.status).toBe(413);
     expect(response.headers.get("x-llm-router-reason")).toBe("BODY_TOO_LARGE");
   });

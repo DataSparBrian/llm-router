@@ -81,6 +81,37 @@ export function checkAssertionHeader(
   return { ok: true, parsed: { kid: match[1] ?? "", ts, sig } };
 }
 
+const KID = /^[A-Za-z0-9._-]{1,64}$/;
+
+// Parses a key list `kid:base64url,kid:base64url` (the gateway's assertion_keys, ADR 0016).
+// Returns undefined for an empty list, a bad kid, a repeated kid, bad base64url or a key under
+// MIN_HMAC_KEY_BYTES.
+export function parseAssertionKeys(
+  value: string | null,
+): Map<string, Uint8Array<ArrayBuffer>> | undefined {
+  if (value === null || value === "") return undefined;
+  const keys = new Map<string, Uint8Array<ArrayBuffer>>();
+  for (const entry of value.split(",")) {
+    const colon = entry.indexOf(":");
+    if (colon < 0) return undefined;
+    const parsed = parseAssertionKey(entry.slice(0, colon), entry.slice(colon + 1));
+    if (parsed === undefined || keys.has(parsed.kid)) return undefined;
+    keys.set(parsed.kid, parsed.raw);
+  }
+  return keys;
+}
+
+// One kid and its base64url key (the router's assertion_kid and assertion_key).
+export function parseAssertionKey(
+  kid: string | null,
+  key: string | null,
+): { kid: string; raw: Uint8Array<ArrayBuffer> } | undefined {
+  if (kid === null || key === null || !KID.test(kid)) return undefined;
+  const raw = decodeBase64url(key);
+  if (raw === undefined || raw.length < MIN_HMAC_KEY_BYTES) return undefined;
+  return { kid, raw };
+}
+
 export async function checkAssertion(
   parsed: ParsedAssertion,
   input: AssertionInput,

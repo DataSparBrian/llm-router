@@ -1,15 +1,24 @@
 import {
+  ASSERTION_HEADER,
   ChatRequestSchema,
   MAX_REQUEST_BODY_BYTES,
   HEADER,
   errorResponse,
   isValidRequestId,
   traceIdFromTraceparent,
+  type AssertionFailure,
   type ErrorReason,
   type GatewayConfig,
   type LogFields,
   type Logger,
 } from "@llm-router/contracts";
+import {
+  checkAssertion,
+  checkAssertionHeader,
+  importHmacKey,
+  parseAssertionKeys,
+  sha256Base64url,
+} from "@llm-router/auth/assertion";
 import { readBodyText } from "@llm-router/spin-support/body";
 import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/settings";
 import { forward, type Timeouts } from "./forward.ts";
@@ -25,6 +34,8 @@ export type HandlerDeps = {
 
 const CHAT_PATH = /^\/v1\/tiers\/([^/]+)\/chat\/completions$/;
 const TIER_NAME = /^[a-z][a-z0-9_]*$/;
+const NAME = /^[A-Za-z0-9._-]{1,64}$/; // gateway_audience and region
+const encoder = new TextEncoder();
 const TIMEOUT_VARIABLES = {
   headersMs: { name: "upstream_headers_timeout_ms", fallback: 10_000 },
   idleMs: { name: "upstream_idle_timeout_ms", fallback: 30_000 },
@@ -58,10 +69,12 @@ function reject(
   deps: HandlerDeps,
   reason: ErrorReason,
   options: { allow?: string } = {},
+  fields: Partial<LogFields> = {},
 ): Response {
   const response = errorResponse(reason, scope.requestId, options);
   deps.log.error({
     ...logBase(scope),
+    ...fields,
     event: "request_failed",
     reason,
     status: response.status,
@@ -70,26 +83,38 @@ function reject(
   return response;
 }
 
-// An invalid timeout variable is CONFIG_INVALID; any other failure (for example the host failing
-// to answer a variable lookup) propagates as INTERNAL_ERROR. The tier config itself cannot be
-// invalid here: it is validated when the component is built (ADR 0014).
-function loadSettings(
-  deps: HandlerDeps,
-): { config: GatewayConfig; timeouts: Timeouts } | undefined {
+type AssertionSettings = {
+  keys: Map<string, Uint8Array<ArrayBuffer>>;
+  audience: string;
+  region: string;
+};
+type Settings = { config: GatewayConfig; timeouts: Timeouts; assertion: AssertionSettings };
+
+// An invalid timeout or assertion variable (a key under 32 bytes included) is CONFIG_INVALID; any
+// other failure (for example the host failing to answer a variable lookup) propagates as
+// INTERNAL_ERROR. The tier config itself cannot be invalid here: it is validated when the
+// component is built (ADR 0014).
+function loadSettings(deps: HandlerDeps): Settings | undefined {
   try {
-    return { config: deps.config, timeouts: readTimeouts(deps.getVariable) };
+    const keys = parseAssertionKeys(deps.getVariable("assertion_keys"));
+    const audience = deps.getVariable("gateway_audience") ?? "";
+    const region = deps.getVariable("region") ?? "";
+    if (keys === undefined || !NAME.test(audience) || !NAME.test(region)) return undefined;
+    return {
+      config: deps.config,
+      timeouts: readTimeouts(deps.getVariable),
+      assertion: { keys, audience, region },
+    };
   } catch (error) {
     if (error instanceof InvalidSetting) return undefined;
     throw error;
   }
 }
 
-async function readChatRequest(request: Request) {
-  const body = await readBodyText(request, MAX_REQUEST_BODY_BYTES);
-  if (!body.ok) return body.problem === "too_large" ? "BODY_TOO_LARGE" : "INVALID_REQUEST";
+function parseChatRequest(text: string) {
   let value: unknown;
   try {
-    value = JSON.parse(body.text);
+    value = JSON.parse(text);
   } catch {
     return "INVALID_REQUEST";
   }
@@ -105,14 +130,59 @@ async function handleChat(
 ): Promise<Response> {
   const settings = loadSettings(deps);
   if (settings === undefined) return reject(scope, deps, "CONFIG_INVALID");
-  if (!TIER_NAME.test(tier)) return reject(scope, deps, "UNKNOWN_TIER");
+  const denied = (assertionFailure: AssertionFailure) =>
+    reject(scope, deps, "ASSERTION_INVALID", {}, { assertionFailure });
 
-  const body = await readChatRequest(request);
+  // The header's shape and timestamp are checked before the body is read, the signature once the
+  // body's hash is known, and only then the tier (ADR 0016), so an unsigned caller learns nothing
+  // about tier names.
+  const header = checkAssertionHeader(
+    request.headers.get(ASSERTION_HEADER),
+    Math.floor(deps.now() / 1000),
+  );
+  if (!header.ok) {
+    await request.body?.cancel().catch(() => undefined);
+    return denied(header.failure);
+  }
+  const text = await readBodyText(request, MAX_REQUEST_BODY_BYTES);
+  if (!text.ok) {
+    return reject(scope, deps, text.problem === "too_large" ? "BODY_TOO_LARGE" : "INVALID_REQUEST");
+  }
+  const url = new URL(request.url);
+  const { keys, audience, region } = settings.assertion;
+  const verdict = await checkAssertion(
+    header.parsed,
+    {
+      method: request.method,
+      pathAndQuery: url.pathname + url.search,
+      requestId: request.headers.get(HEADER.requestId) ?? "",
+      audience,
+      region,
+      // The text was decoded strictly, so re-encoding gives the bytes sent (a leading BOM, which
+      // the decoder drops, makes the hash differ and the request fail; the router sends none).
+      bodySha256: await sha256Base64url(encoder.encode(text.text)),
+    },
+    async (kid) => {
+      const raw = keys.get(kid);
+      return raw === undefined ? undefined : importHmacKey(raw, "verify");
+    },
+  );
+  if (!verdict.ok) return denied(verdict.failure);
+
+  if (!TIER_NAME.test(tier)) return reject(scope, deps, "UNKNOWN_TIER");
+  const body = parseChatRequest(text.text);
   if (typeof body === "string") return reject(scope, deps, body);
 
   return forward(
     { ...scope, tier, body },
-    { ...settings, getVariable: deps.getVariable, fetch: deps.fetch, log: deps.log, now: deps.now },
+    {
+      config: settings.config,
+      timeouts: settings.timeouts,
+      getVariable: deps.getVariable,
+      fetch: deps.fetch,
+      log: deps.log,
+      now: deps.now,
+    },
   );
 }
 

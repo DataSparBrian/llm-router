@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"
   },
   "dependencies": {
+    "@llm-router/auth": "0.1.0",
     "@llm-router/contracts": "0.1.0",
     "@llm-router/spin-support": "0.1.0",
     "@spinframework/spin-variables": "1.0.1",

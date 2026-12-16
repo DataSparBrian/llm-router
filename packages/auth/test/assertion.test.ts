@@ -3,6 +3,8 @@ import {
   checkAssertion,
   checkAssertionHeader,
   importHmacKey,
+  parseAssertionKey,
+  parseAssertionKeys,
   sha256Base64url,
   signAssertion,
   type AssertionInput,
@@ -99,5 +101,39 @@ describe("router assertion", () => {
 
   test("keys under 32 bytes are refused", async () => {
     await expect(importHmacKey(raw(7, 31), "sign")).rejects.toThrow(RangeError);
+  });
+});
+
+describe("assertion key settings", () => {
+  const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+
+  test("parses a list of kid:key pairs", () => {
+    const keys = parseAssertionKeys(`k1:${b64(raw(1))},k2:${b64(raw(2, 48))}`);
+    expect([...(keys ?? new Map()).keys()]).toEqual(["k1", "k2"]);
+    expect(keys?.get("k2")).toEqual(raw(2, 48));
+  });
+
+  test("refuses empty, malformed, repeated or short entries", () => {
+    const good = `k1:${b64(raw(1))}`;
+    for (const value of [
+      null,
+      "",
+      "k1",
+      `${good},`,
+      `${good},${good}`,
+      `bad kid:${b64(raw(1))}`,
+      `:${b64(raw(1))}`,
+      `k1:${b64(raw(1, 31))}`,
+      "k1:not+base64",
+    ]) {
+      expect(parseAssertionKeys(value)).toBeUndefined();
+    }
+  });
+
+  test("parses one kid and key, refusing a short key or a missing value", () => {
+    expect(parseAssertionKey("k1", b64(raw(3)))).toEqual({ kid: "k1", raw: raw(3) });
+    expect(parseAssertionKey("k1", b64(raw(3, 31)))).toBeUndefined();
+    expect(parseAssertionKey(null, b64(raw(3)))).toBeUndefined();
+    expect(parseAssertionKey("k1", null)).toBeUndefined();
   });
 });

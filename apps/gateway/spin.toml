@@ -14,6 +14,11 @@ tier_frontier_key = { default = "", secret = true }
 upstream_headers_timeout_ms = { default = "10000" }
 upstream_idle_timeout_ms = { default = "30000" }
 upstream_total_timeout_ms = { default = "120000" }
+# Router-to-gateway assertion (ADR 0016): accepted HMAC keys as kid:base64url,kid:base64url
+# (two during a rotation), each at least 32 bytes; the audience and region signed into each one.
+assertion_keys = { required = true, secret = true }
+gateway_audience = { required = true }
+region = { required = true }
 
 [[trigger.http]]
 route = "/..."
@@ -35,6 +40,9 @@ tier_frontier_key = "{{ tier_frontier_key }}"
 upstream_headers_timeout_ms = "{{ upstream_headers_timeout_ms }}"
 upstream_idle_timeout_ms = "{{ upstream_idle_timeout_ms }}"
 upstream_total_timeout_ms = "{{ upstream_total_timeout_ms }}"
+assertion_keys = "{{ assertion_keys }}"
+gateway_audience = "{{ gateway_audience }}"
+region = "{{ region }}"
 
 [component.gateway.build]
 command = "npm run build"
