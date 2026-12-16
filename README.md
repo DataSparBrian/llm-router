@@ -2,7 +2,7 @@
 
 An enterprise LLM routing platform: one endpoint, compatible with a documented subset of the OpenAI chat-completions API, in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
 
-Status: M1 (walking skeleton) complete: a request streams client → edge router → provider gateway → model and back, traced across both apps, with every routing stage still a stub. See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
+Status: M3 (quotas and lanes) complete. A client fetches a short-lived token from the issuer; the edge router checks it, admits or refuses the request by the tenant's rate limits and the site's load, in the lane the token entitles it to, and streams it through the provider gateway to the model and back, traced across the apps and counted in Prometheus metrics. Routing itself (data class, tier choice) is still a stub. See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -51,7 +51,7 @@ npm run build                   # both Wasm components
 npm run test:spin               # each app under Spin, with the mock behind it
 ```
 
-The full local stack (mock, gateway, routers, Jaeger), the end-to-end tests and the load test are in the [runbook](docs/runbooks/local.md).
+The full local stack (mock, issuer, gateway, routers, and in Docker the OpenTelemetry Collector, Jaeger and Redis behind its proxy), the end-to-end tests, the failure drills and the load tests are in the [runbook](docs/runbooks/local.md).
 
 ## Repository layout
 
@@ -62,14 +62,18 @@ The full local stack (mock, gateway, routers, Jaeger), the end-to-end tests and 
 | `docs/plans/` | Per-milestone implementation plans |
 | `packages/contracts/` | Request schema, status and reason codes, config schemas, logger, OpenAPI files |
 | `packages/mock-provider/` | Deterministic fake model server with switchable faults, for tests |
-| `packages/spin-support/` | Helpers for the Spin apps: fetch-event wiring, deadline races, SSE watcher, body limit |
-| `apps/router/` | Edge router (Spin app): validation, routing pipeline, gateway call ([README](apps/router/README.md)) |
+| `packages/spin-support/` | Helpers for the Spin apps: fetch-event wiring, deadline races, SSE watcher, body limit, key-value store, circuit breaker |
+| `packages/auth/` | Token (JWS) signing and checks, and the router-to-gateway signature |
+| `packages/quota/` | Admission: the Redis script (token buckets, in-flight caps, load bands), lane and cost estimate, error classes |
+| `apps/router/` | Edge router (Spin app): token check, quotas and lanes, routing pipeline, gateway call ([README](apps/router/README.md)) |
 | `apps/gateway/` | Provider gateway (Spin app): the only component that holds provider credentials |
+| `apps/issuer/` | Token issuer (Spin app): OAuth 2.0 client credentials ([README](apps/issuer/README.md)) |
 | `tests/spin-smoke/` | Tests that run each built app under Spin |
-| `tests/integration/` | End-to-end tests against the full stack |
-| `tests/load/` | k6 load test |
-| `scripts/` | Config and OpenAPI generators, Spin installer, local stack and load-test scripts |
-| `deploy/local/` | Jaeger for local traces |
+| `tests/integration/` | End-to-end tests against the full stack, including the quota failure drills |
+| `tests/redis/` | Harness for the Redis tests (`npm run test:redis`; the admission script's own are in `packages/quota/test/redis/`) |
+| `tests/load/` | k6 load tests (router, burst, issuer) |
+| `scripts/` | Config, key and OpenAPI generators, Spin and k6 installers, local stack, failure-drill and load-test scripts |
+| `deploy/local/` | Containers for the local stack and CI: OpenTelemetry Collector, Jaeger, Redis and its Envoy proxy |
 | `docs/runbooks/` | How to run and inspect the stack |
 | `docs/results/` | Measured results (spike, baselines) |
 | `config/example.yaml` | Shape of the configuration (placeholder values only) |

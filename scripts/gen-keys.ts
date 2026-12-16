@@ -40,10 +40,15 @@ export const CLIENTS = {
     scopes: ["chat", "lane:flex"],
   },
   "dev-client-burst": { tenant: "dev-tenant-burst", region: "region-a", scopes: ["chat"] },
+  "dev-client-load": { tenant: "dev-tenant-load", region: "region-a", scopes: ["chat"] },
 } as const;
 
-// A low limit so the end-to-end tests can reach it in a few requests.
-export const TENANT_LIMITS = { "dev-tenant-burst": { requests_per_minute: 5 } };
+// A low limit so the end-to-end tests can reach it in a few requests, and limits the load tests
+// never reach, so they measure what admission costs rather than refusals.
+export const TENANT_LIMITS = {
+  "dev-tenant-burst": { requests_per_minute: 5 },
+  "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },
+};
 
 // Commands the router's Redis user may run: EVAL, and what the admission and release scripts call
 // (packages/quota/src/script.ts). Inside a script, Redis checks each command against the same ACL.

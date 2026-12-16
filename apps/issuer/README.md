@@ -43,6 +43,6 @@ Clients, scopes, tenants, lifetimes and retired public keys are in the `issuer` 
 
 Publish the next key (`next_public_key`), wait until every router has refreshed its cache (`key_cache_fresh_s` plus 30 s), switch `signing_key` to it, and move the old public key to `previous_public_keys` until the longest token lifetime has passed. The runbook has the commands for the local stack ("Rotate the signing key"); the end-to-end tests run the drill on every CI run.
 
-## Latency target (provisional)
+## Latency target
 
-p95 under **50 ms** for `POST /oauth/token` at 20 requests per second, checked by `tests/load/issuer.k6.js`. Measured 8.03 ms on the test machine (`docs/results/m2-baseline.md`). Final targets are set in M3.
+p95 under **50 ms** for `POST /oauth/token` at 20 requests per second, checked by `tests/load/issuer.k6.js` through `scripts/bench.sh`; final since M3 (plan D7). Results: `docs/results/m2-baseline.md` and `docs/results/m3-baseline.md`.

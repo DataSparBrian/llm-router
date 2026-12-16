@@ -19,6 +19,7 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-std",
     "dev-client-flex",
     "dev-client-burst",
+    "dev-client-load",
   ]);
   expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
   expect(issuer.clients["dev-client-b"]).toMatchObject({
@@ -52,10 +53,12 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-std": "chat",
     "dev-client-flex": "chat lane:flex",
     "dev-client-burst": "chat",
+    "dev-client-load": "chat",
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
   expect(parseRouterConfig(text).tenants).toEqual({
     "dev-tenant-burst": { requests_per_minute: 5 },
+    "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },
   });
   expect(() => splitConfig(text)).not.toThrow();
 });
