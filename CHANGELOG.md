@@ -2,6 +2,41 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0, any release may change the API.
 
+## [0.3.0] - 2026-12-16
+
+M3, quotas and lanes: every chat request is admitted or refused at the edge by its tenant's rate limits and by the site's load, in the lane its token entitles it to. A burst gets 429 with `Retry-After`; untagged traffic runs in Standard.
+
+### Added
+
+- Router `gate` stage: one call per request to a regional Redis through a proxy on the same machine (Envoy, ADR 0018) runs one script that refills and charges the tenant's two token buckets (requests and tokens per minute; defaults 600 and 1,000,000, each holding 10 seconds' worth), checks the tenant's in-flight cap (25% of the site's) and the site's load band, and records the request's slot. Refusals: 429 `RATE_LIMITED` and 503 `LOAD_SHED`, both with `Retry-After`. The slot is released when the answer ends, on every path.
+- Lanes (ADR 0011 addendum): Reserved, Priority, Standard, Flex, Batch. The `x-llm-router-lane` request header is honoured only with the token scope `lane:<name>`; otherwise the request runs in Standard. Under load, lower lanes are shed first (all lanes below 70% of the site's in-flight capacity, Standard and above to 90%, then Reserved and Priority only). Every response from admission on carries `x-llm-router-lane`.
+- A request with no output limit gets `max_completion_tokens` set to `default_output_tokens` (1,024), and the whole cap is charged to the tokens bucket up front.
+- Fail open with a circuit breaker: if the store cannot be reached the request is admitted and `quota_store_unavailable` logged with its class (`connect`, `slow`, `auth`, `readonly`, `script`, `other`); three outages in a row open the breaker, which skips the store for 5 s and then lets one request through every 2 s as a probe; the first that succeeds closes it. Defects (`auth`, `script`) never open it, so they stay visible.
+- Metrics: an OpenTelemetry Collector receives traces, logs and Spin's metrics, forwards traces to Jaeger, and serves Prometheus metrics derived from log lines: `llm_router_log_events_total` by event, reason, lane and quota failure class, and `llm_router_quota_call_duration_milliseconds` from the new `quotaMs` log field.
+- `packages/quota` (admission script, lane resolution, cost estimate, error classes) and a circuit breaker in `packages/spin-support`.
+- `scripts/redis.sh` breaks and repairs the local quota store (stop, pause, network cut, wrong password); end-to-end tests in CI: burst refusal and recovery, lane entitlement, load shedding, and the failure drills. Runbook sections: change a tenant's limits, read the metrics, Redis down, Redis failover, proxy down.
+- M3 baseline (`docs/results/m3-baseline.md`): router adds 15.70 ms at p95 with quotas on (target 25 ms), the quota call 2.25 ms, a burst is refused in 10.75 ms, issuer 8.33 ms (target 50 ms); one node holds the target to at least 800 requests a second with the proxy on loopback.
+- Load tests: `tests/load/burst.k6.js` (one tenant far over its limit), a load-test tenant whose limits are never reached, and a short load run in CI (`scripts/ci-load.sh`, k6 installed by the checksum-verified `scripts/install-k6.sh`; it only warns until 2026-12-23, then fails the job).
+
+### Changed
+
+- Latency targets are final (plan D7), measured with the quota path on: router-added p95 time to first byte 25 ms, issuer p95 50 ms. CI checks added p95 under 50 ms.
+- New router Spin variables: `quota_store_address` (must be a loopback address), `quota_store_password` (secret), `site_id`, `site_max_in_flight`, and optional `stream_hold_ms`; new key-value store `breaker`. The config requires `router.quotas`; `router.tenants` sets per-tenant limits.
+- The local stack and CI run the Collector, Jaeger, Redis and the proxy from `deploy/local/compose.yaml`; Jaeger receives traces through the Collector.
+- CI pulls Docker Hub images through `mirror.gcr.io` (images stay pinned by digest), because GitHub's shared runners hit Docker Hub's anonymous pull limit.
+
+### Security
+
+- Two Dependabot alerts for `minimatch` (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4, medium) dismissed as not used: it reaches the repository only at build time through `@spinframework/build-tools` → `@bytecodealliance/jco` → `jco-std`, whose glob shim no component imports, and no outside input reaches it. The fix needs a new major version the build tools do not use. Recheck when `@spinframework/build-tools` updates.
+
+### Known limitations
+
+- Quotas fail open: while the store is unreachable, limits are not enforced. Money will be protected by the budget ledger, which fails closed (M4). Overload that makes the quota call fail has the same effect: on the test machine, with the proxy behind Docker's port proxy, 800 requests a second did that (`docs/results/m3-baseline.md`); set `site_max_in_flight` so the load bands shed first.
+- The whole output cap is charged up front; unused tokens are refunded when the ledger settles real cost (M4).
+- Under Spin 4.3.1 a client that disconnects mid-stream is not reported, so its slot is held until `stream_hold_ms` (default 10 minutes).
+- Redis failover is documented but not rehearsed: the local stack has one Redis.
+- Spin exports no spans for Redis calls, so the quota call's time comes from the router's own `quotaMs` field. The Collector connectors used are alpha.
+
 ## [0.2.0] - 2026-12-16
 
 M2, authentication: every chat request carries a short-lived signed token from a new issuer, and every router-to-gateway request is signed, so only known clients reach the router and only routers reach the gateway.

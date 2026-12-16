@@ -30,7 +30,7 @@ scripts/wait-ready.sh                               # waits up to 60 s, exits 1 
 
 Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
 
-`npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read from `.stack/redis` and `.stack/proxy`), and five clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`) and `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): the client list is part of the issuer's built config, and Redis and the proxy read their passwords at start.
+`npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read from `.stack/redis` and `.stack/proxy`), and six clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`), `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute) and `dev-client-load` (tenant `dev-tenant-load`, limits the load tests never reach), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): the client list is part of the issuer's built config, and Redis and the proxy read their passwords at start.
 
 The quota store has its own tests: `npm run test:redis` (needs the redis and proxy containers; it waits for the proxy's `/ready`).
 
@@ -226,12 +226,16 @@ The router's only route to Redis is the proxy on its own machine, so a stopped p
 
 ## Load test
 
-Needs k6 v2.4.0 on `PATH`. Start the stack with production timeouts, so slow answers are measured rather than cut off:
+Needs k6 v2.4.0 on `PATH` (`scripts/install-k6.sh <dir>` installs it on Linux after checking its SHA-256). Start the stack with production timeouts, so slow answers are measured rather than cut off:
 
 ```sh
 scripts/stack-down.sh
 STACK_TIMEOUTS=production scripts/stack-up.sh && scripts/wait-ready.sh
-scripts/bench.sh            # baseline to the mock, then through the router; exit 0 = thresholds met
+scripts/bench.sh            # mock baseline, router, burst, issuer; exit 0 = thresholds met
 ```
 
-`bench.sh` prints both p95 times to first byte and the difference; full summaries are in `.stack/bench-mock.json` and `.stack/bench-router.json`. Record results in `docs/results/`.
+`bench.sh` prints the p95 times to first byte straight to the mock and through the router, and the difference (target 25 ms); then a burst from `dev-client-burst`, which must be refused with 429 and `Retry-After` in under 25 ms at p95; then the issuer (target 50 ms). The router runs use `dev-client-load`, whose tenant limits are never reached, so they measure what admission costs, not refusals. `RATE` and `DURATION` change the router runs (default 50 a second for 60 s); `SKIP_ISSUER=1` skips the issuer. To find how far one node goes, raise `SITE_MAX_IN_FLIGHT` before `stack-up.sh` (so the load bands do not shed) and repeat at rising rates. Full summaries are in `.stack/bench-{mock,router,burst,issuer}.json`. Record results in `docs/results/`.
+
+In this stack the routers reach the proxy through a port Docker publishes, which passes through Docker's own port proxy; above a few hundred requests a second that becomes the bottleneck (`docs/results/m3-baseline.md`). In production the proxy listens on the router machine's loopback.
+
+CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a second for 10 s against the CI stack, with added p95 under 50 ms. Until 2026-12-23 a miss is a warning; from then on it fails the job.

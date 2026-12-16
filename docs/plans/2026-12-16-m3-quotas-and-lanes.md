@@ -126,16 +126,18 @@ Implementation notes (Task 6): `scripts/redis.sh` also has `wrong-password | rig
 
 Accepted, recorded in ADR 0018: a denied request still opens a connection to the proxy (loopback, cheap; Redis sees the proxy's pooled connections only).
 
+Implementation notes (Task 7): the router runs use a new client, `dev-client-load` (tenant `dev-tenant-load`, 1,000,000 requests and 1,000,000,000 tokens a minute); `bench.sh` takes `RATE`, `DURATION` and `SKIP_ISSUER`; `burst.k6.js` checks every refusal is 429 `RATE_LIMITED` with `Retry-After` and its p95 under the target; `scripts/install-k6.sh` pins k6 2.4.0 by SHA-256 (Linux x86-64 and arm64); `scripts/ci-load.sh` runs at 20 a second for 10 s and turns a miss into a warning until 2026-12-23, so the switch to blocking needs no follow-up change. Results (`docs/results/m3-baseline.md`): added p95 15.70 ms, quota call p95 2.25 ms, release call about 1 ms on the last bytes; headroom at least 800 requests a second per node with the proxy on loopback. Found: through Docker's published port the local stack saturates Docker's port proxy at 800 requests a second, quota calls fail, the breaker opens and limits stop applying (fail open, as designed); recorded as a known limitation, with the load bands as the guard.
+
 ---
 
 ## Gate check for M3
 
 | Gate | Status | Evidence |
 |---|---|---|
-| Contract | | |
-| SLO | | |
-| Failure mode | | |
-| Observability | | |
-| Tests in CI | | |
-| Least privilege, no secrets | | |
-| Versioned deploys | | |
+| Contract | Met | `RATE_LIMITED` 429 and `LOAD_SHED` 503 with `Retry-After`, the lane request header and `x-llm-router-lane` in the router's OpenAPI file; config schemas for `router.quotas` and `router.tenants`; contract tests check the status table and schemas |
+| SLO | Met (final) | Router-added p95 TTFB 15.70 ms against 25 ms with the token check and quota call on, quota call p95 2.25 ms against its 4 ms budget, burst refusals p95 10.75 ms, issuer p95 8.33 ms against 50 ms, 0% failures (`docs/results/m3-baseline.md`); headroom at least 800 requests a second per node with the proxy on loopback. CI load run (`scripts/ci-load.sh`), warning only until 2026-12-23 |
+| Failure mode | Met | End to end in CI (Task 6): Redis stopped, paused and cut off: at most three requests wait, each under the proxy timeout, then the breaker opens and requests are admitted at normal speed; restored, one probe closes it. A wrong password is logged as `auth` and never opens the breaker. Fail open under node overload found and documented (known limitation); failover documented, not rehearsed |
+| Observability | Met | Prometheus metrics through the OpenTelemetry Collector: log events by event, reason, lane and quota failure class, and the quota call's duration histogram (`quotaMs`); one trace still spans router and gateway; Spin exports no Redis spans (Task 5 amendment) |
+| Tests in CI | Met | Required jobs plus `quota` (Redis tests through the proxy); 430 unit tests, 16 Spin smoke tests, 23 Redis tests, 28 end-to-end tests including the M3 exit proof and failure drills |
+| Least privilege, no secrets | Met | Redis ACL: default user off, the router's user limited to `q:*` and `site:*` keys and the commands its scripts run; only the proxy holds the Redis password, the router only its password to the proxy, and `quota_store_address` must be loopback; passwords generated per checkout, never logged (checked in the smoke test). Secret store still in M9 |
+| Versioned deploys | Met | Changelog, runbook and READMEs updated; `v0.3.0` tagged with a GitHub release |

@@ -1,4 +1,5 @@
-// Router load test (k6 v2.4.0): a constant 50 streaming requests per second for 60 s.
+// Router load test (k6 v2.4.0): a constant 50 streaming requests per second for 60 s
+// (-e RATE and -e DURATION change both; CI runs 20 per second for 10 s).
 //
 //   1. Baseline, straight to the mock provider:
 //        k6 run -e TARGET_URL=http://127.0.0.1:8090/v1/chat/completions tests/load/router.k6.js
@@ -24,6 +25,7 @@ import { check } from "k6";
 const url = __ENV.TARGET_URL;
 if (!url) throw new Error("set TARGET_URL");
 const base = Number(__ENV.BASE_P95_MS);
+const rate = Number(__ENV.RATE ?? "50");
 const target = Number(__ENV.TARGET_MS);
 
 const thresholds = {
@@ -39,11 +41,13 @@ export const options = {
   scenarios: {
     streaming: {
       executor: "constant-arrival-rate",
-      rate: 50,
+      rate,
       timeUnit: "1s",
-      duration: "60s",
-      preAllocatedVUs: 50,
-      maxVUs: 200,
+      duration: __ENV.DURATION ?? "60s",
+      // A request takes about 0.1 s, so rate / 2 VUs leave room; k6 starting VUs mid-run drops
+      // iterations.
+      preAllocatedVUs: Math.max(50, Math.ceil(rate / 2)),
+      maxVUs: Math.max(200, rate * 2),
     },
   },
   thresholds,
