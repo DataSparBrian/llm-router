@@ -55,6 +55,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run gen:dev
+      - run: scripts/ci-registry-mirror.sh
       - run: docker compose -f deploy/local/compose.yaml up -d redis proxy
       - run: npm run test:redis
       - if: failure()
@@ -90,12 +91,6 @@ jobs:
     needs: spin
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      jaeger:
-        image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
-        ports:
-          - 4318:4318
-          - 16686:16686
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -106,11 +101,15 @@ jobs:
       - run: npm ci
       - run: npm run gen:dev
       - run: npm run build
+      - run: scripts/ci-registry-mirror.sh
+      - run: docker compose -f deploy/local/compose.yaml up -d jaeger
       - run: scripts/stack-up.sh
       - run: scripts/wait-ready.sh
       - run: npm run test:e2e
       - if: always()
         run: scripts/stack-down.sh
+      - if: always()
+        run: docker compose -f deploy/local/compose.yaml down
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
