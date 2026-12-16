@@ -16,7 +16,9 @@ async function proxyReady(): Promise<boolean> {
 export default async function setup(): Promise<void> {
   const started = Date.now();
   while (Date.now() - started < DEADLINE_MS) {
-    if ((await proxyReady()) && viaProxy(["PING"]).output === "PONG") return;
+    // PING would be answered by the proxy itself; a script has to reach Redis.
+    if ((await proxyReady()) && viaProxy(["EVAL", "return 1", "1", "q:ready"]).output === "1")
+      return;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(

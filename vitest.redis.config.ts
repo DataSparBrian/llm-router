@@ -4,9 +4,9 @@ import { defineConfig } from "vitest/config";
 // `docker compose -f deploy/local/compose.yaml up -d redis proxy` (after `npm run gen:dev`).
 export default defineConfig({
   test: {
-    include: ["tests/redis/**/*.test.ts"],
+    include: ["tests/redis/**/*.test.ts", "packages/*/test/redis/**/*.test.ts"],
     globalSetup: ["tests/redis/setup.ts"],
     fileParallelism: false,
-    testTimeout: 20_000,
+    testTimeout: 60_000, // each command is a docker exec, about 80 ms
   },
 });

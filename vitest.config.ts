@@ -13,6 +13,7 @@ export default defineConfig({
       "tests/spin-smoke/**",
       "tests/integration/**",
       "tests/redis/**",
+      "packages/*/test/redis/**",
     ],
   },
 });

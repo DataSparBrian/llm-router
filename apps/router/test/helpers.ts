@@ -25,7 +25,8 @@ export const CONTEXT: RequestContext = {
 // valid token. The handler clock in these tests starts at 0, so tokens are issued at time 0.
 import { signToken } from "@llm-router/auth/jws";
 import type { Jwk, TokenClaimsInput } from "@llm-router/contracts";
-import { ENTRY_KEY, type KeyStore } from "../src/keys.ts";
+import type { KeyStore } from "@llm-router/spin-support/key-store";
+import { ENTRY_KEY } from "../src/keys.ts";
 
 // The router-to-gateway HMAC key is generated per run, so no key material is in the repo.
 export const ASSERTION_RAW = new Uint8Array(randomBytes(32));

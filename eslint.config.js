@@ -31,6 +31,7 @@ export default tseslint.config(
       "packages/contracts/src/**/*.ts",
       "packages/spin-support/src/**/*.ts",
       "packages/auth/src/**/*.ts",
+      "packages/quota/src/**/*.ts",
       "apps/*/src/**/*.ts",
     ],
     rules: {
@@ -62,6 +63,7 @@ export default tseslint.config(
       "packages/contracts/src/**/*.ts",
       "packages/spin-support/src/**/*.ts",
       "packages/auth/src/**/*.ts",
+      "packages/quota/src/**/*.ts",
       "apps/*/src/**/*.ts",
     ],
     ignores: ["apps/*/src/index.ts"],

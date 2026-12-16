@@ -20,6 +20,8 @@ static_resources:
   clusters:
     - name: redis
       type: STRICT_DNS
+      # Re-resolve quickly, so a restarted or failed-over Redis is found again within about a second.
+      dns_refresh_rate: 1s
       connect_timeout: 0.25s
       lb_policy: RING_HASH
       load_assignment:

@@ -1,0 +1,20 @@
+{
+  "name": "@llm-router/quota",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./admit": "./src/admit.ts",
+    "./errors": "./src/errors.ts",
+    "./estimate": "./src/estimate.ts",
+    "./lane": "./src/lane.ts",
+    "./script": "./src/script.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"
+  },
+  "dependencies": {
+    "@llm-router/contracts": "0.1.0"
+  }
+}

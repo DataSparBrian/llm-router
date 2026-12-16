@@ -8,8 +8,8 @@ import {
   createKeyCache,
   parseIssuerOrigin,
   type KeyCacheDeps,
-  type KeyStore,
 } from "../src/keys.ts";
+import type { KeyStore } from "@llm-router/spin-support/key-store";
 
 const T0 = 1_800_000_000_000;
 const SETTINGS = { issuerOrigin: "http://127.0.0.1:3003", freshMs: 300_000, staleMs: 86_400_000 };

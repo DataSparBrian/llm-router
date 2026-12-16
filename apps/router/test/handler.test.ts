@@ -8,7 +8,7 @@ import { BREAK, HANG, readText, scripted, type Step } from "@llm-router/spin-sup
 import { describe, expect, it, vi } from "vitest";
 import type { RouterConfig } from "@llm-router/contracts";
 import { handleRequest, type HandlerDeps } from "../src/handler.ts";
-import type { KeyStore } from "../src/keys.ts";
+import type { KeyStore } from "@llm-router/spin-support/key-store";
 import {
   checkAssertion,
   checkAssertionHeader,

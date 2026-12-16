@@ -4,6 +4,7 @@ import { importVerifyKey } from "@llm-router/auth/jws";
 import { JwksSchema, type Jwk, type LogFields } from "@llm-router/contracts";
 import { readBodyText } from "@llm-router/spin-support/body";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
+import type { KeyStore } from "@llm-router/spin-support/key-store";
 import { isLoopback, parseOrigin } from "@llm-router/spin-support/origin";
 
 export const STORE_LABEL = "auth-keys";
@@ -13,11 +14,6 @@ export const FETCH_DEADLINE_MS = 2_000;
 export const MAX_JWKS_BYTES = 65_536;
 export const REFRESH_GAP_MS = 30_000; // at most one refresh per 30 s while a usable cache exists
 export const COLD_RETRY_GAP_MS = 2_000; // with no usable keys, retry every 2 s
-
-export type KeyStore = {
-  get(key: string): Uint8Array | null;
-  set(key: string, value: string): void;
-};
 
 export type KeyCacheSettings = { issuerOrigin: string; freshMs: number; staleMs: number };
 
