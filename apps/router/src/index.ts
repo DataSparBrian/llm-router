@@ -45,5 +45,6 @@ onFetch((request) =>
     openStore: () => keyStore(STORE_LABEL),
     openBreakerStore: () => keyStore(BREAKER_STORE),
     openRedis: (address) => Redis.open(address),
+    monotonicMs: () => performance.now(),
   }),
 );

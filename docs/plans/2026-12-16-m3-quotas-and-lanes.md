@@ -105,6 +105,8 @@ Implementation notes (Task 4): `quota_store_address` must name a loopback host (
 - [ ] **Step 1:** Collector: OTLP in; JSON log bodies parsed; `count` connector by `event`, `reason`, `lane` with `default_value: none`; `spanmetrics` for durations, including the Redis call span; Prometheus exporter; traces forwarded to Jaeger.
 - [ ] **Step 2:** End-to-end check: after one 429, the Prometheus endpoint shows the `RATE_LIMITED` count up by one, and a Redis call duration series exists. Commit `feat(stack): metrics through the OpenTelemetry Collector`.
 
+Amendment (Task 5, owner decision 2026-12-16): Spin 4.3.1 exports request spans, its own metrics and every guest log line over OTLP, but no spans for Redis or key-value calls (checked with trace-level logging), so D6's Redis duration cannot come from spans. The router measures the quota call itself and logs it as `quotaMs` on the request's line; the Collector's `signal_to_metrics` connector turns it into the histogram `llm_router_quota_call_duration_milliseconds`. Collector: `otel/opentelemetry-collector-contrib` 0.166.0, `sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f` (owner-approved; the connectors used are alpha). The connectors emit per-batch deltas, so a `delta_to_cumulative` processor sits before the Prometheus exporter. Jaeger no longer receives OTLP directly; the Collector forwards traces to it.
+
 ### Task 6: End-to-end exit proof
 
 **Files:** `tests/integration/quota.test.ts`, `scripts/redis.sh` (stop, start, pause, resume, black-hole), runbook sections.

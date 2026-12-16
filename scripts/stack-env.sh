@@ -11,7 +11,10 @@
 : "${GATEWAY_AUDIENCE:=llm-router-gateway}"
 : "${UNUSED_PORT:=3999}"              # nothing may listen here
 : "${UNUSED_OTLP_PORT:=4999}"         # nothing may listen here either
-: "${JAEGER_OTLP_PORT:=4318}"
+: "${OTLP_PORT:=4318}"                # the OpenTelemetry Collector (deploy/local/compose.yaml)
+: "${METRICS_PORT:=8889}"             # its Prometheus endpoint
+: "${COLLECTOR_HEALTH_PORT:=13133}"
+: "${QUOTA_PROXY_ADMIN_PORT:=9901}"
 : "${JAEGER_QUERY_PORT:=16686}"
 : "${QUOTA_PROXY_PORT:=6380}"         # the local Redis proxy (deploy/local/compose.yaml)
 : "${SITE_ID:=local-a}"
@@ -34,4 +37,4 @@ else
 fi
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \
   ISSUER_PORT ROUTER_NO_ISSUER_PORT REGION GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR \
-  QUOTA_PROXY_PORT SITE_ID SITE_MAX_IN_FLIGHT
+  QUOTA_PROXY_PORT QUOTA_PROXY_ADMIN_PORT SITE_ID SITE_MAX_IN_FLIGHT OTLP_PORT METRICS_PORT

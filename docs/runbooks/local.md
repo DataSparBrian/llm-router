@@ -13,7 +13,7 @@ The local stack is the mock provider, the token issuer, the provider gateway and
 ```sh
 npm run gen:dev                                     # dev keys in .stack/keys, then apps/*/config/*.yaml
 npm run build                                       # builds both Wasm components
-docker compose -f deploy/local/compose.yaml up -d   # Jaeger (4318, 16686); Redis behind its proxy (6380, admin 9901)
+docker compose -f deploy/local/compose.yaml up -d   # Collector (4318, metrics 8889), Jaeger (16686), Redis behind its proxy (6380, admin 9901)
 scripts/stack-up.sh
 scripts/wait-ready.sh                               # waits up to 60 s, exits 1 if anything is not up
 ```
@@ -86,6 +86,23 @@ Joining logs to a trace: gateway log lines always carry the `traceId`, because S
 ```sh
 grep "\"traceId\":\"$TRACE\"" .stack/logs/router.log .stack/logs/gateway.log
 ```
+
+## Metrics
+
+The apps send traces, logs and Spin's own metrics to the OpenTelemetry Collector (`deploy/local/otel-collector.yaml`), which forwards traces to Jaeger and serves Prometheus metrics. Nothing in the apps produces metrics; the Collector derives them from the log lines.
+
+```sh
+curl -s localhost:8889/metrics | grep -E '^llm_router_'
+```
+
+| Series | What it counts |
+|---|---|
+| `llm_router_log_events_total{event,reason,lane}` | Log lines; `none` where a line has no such field. `event="request_failed",reason="RATE_LIMITED"` is refusals for rate, `reason="LOAD_SHED"` for load, `event="quota_store_unavailable"` outages of the quota store |
+| `llm_router_quota_call_duration_milliseconds` | Histogram of the router's quota store call (the `quotaMs` field) |
+| `traces_span_metrics_*` | Calls and durations of Spin's spans, by span name and service |
+| `spin_*` | Spin's own metrics (request count, component memory and CPU) |
+
+In the local stack Spin sends logs within half a second and its own metrics every 5 s, so a count appears a second or two after the request.
 
 ## Stop
 

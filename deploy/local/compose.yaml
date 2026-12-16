@@ -1,17 +1,30 @@
 # Local dependencies for the stack. Start with: docker compose -f deploy/local/compose.yaml up -d
 # Run `npm run gen:dev` first: redis and proxy read their passwords from .stack/redis and
 # .stack/proxy, and must be recreated after it (up -d --force-recreate redis proxy).
-#   jaeger  trace collector and viewer: OTLP over HTTP on 4318 (traces only), UI on 16686
+#   collector  OpenTelemetry Collector (plan D6, deploy/local/otel-collector.yaml): OTLP over
+#              HTTP on 4318 for traces, logs and metrics; Prometheus metrics on 8889/metrics;
+#              health on 13133. Forwards traces to Jaeger.
+#   jaeger  trace viewer: UI and query API on 16686
 #   redis   quota store (ADR 0018); not published, reached only through the proxy
 #   proxy   Envoy Redis proxy (plan D9): the router's only path to Redis, on 6380; bounds every
 #           call to 250 ms and pools connections. Admin and readiness (/ready) on 9901.
-# Both published ports can be moved with QUOTA_PROXY_PORT and QUOTA_PROXY_ADMIN_PORT.
+# Published ports can be moved with JAEGER_QUERY_PORT, OTLP_PORT, METRICS_PORT, COLLECTOR_HEALTH_PORT,
+# QUOTA_PROXY_PORT and QUOTA_PROXY_ADMIN_PORT.
 services:
   jaeger:
     image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
     ports:
-      - "127.0.0.1:4318:4318"
-      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:${JAEGER_QUERY_PORT:-16686}:16686"
+  collector:
+    image: otel/opentelemetry-collector-contrib@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f # 0.166.0
+    command: [--config=/etc/otelcol-contrib/config.yaml]
+    depends_on: [jaeger]
+    ports:
+      - "127.0.0.1:${OTLP_PORT:-4318}:4318"
+      - "127.0.0.1:${METRICS_PORT:-8889}:8889"
+      - "127.0.0.1:${COLLECTOR_HEALTH_PORT:-13133}:13133"
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
   redis:
     image: redis@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030 # 8.12.2
     command: [redis-server, --aclfile, /etc/redis/local/users.acl, --save, "", --appendonly, "no"]

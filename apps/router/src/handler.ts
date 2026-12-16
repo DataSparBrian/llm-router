@@ -36,6 +36,7 @@ export type HandlerDeps = {
   openStore: () => KeyStore; // the auth-keys key-value store (ADR 0017)
   openBreakerStore: () => KeyStore; // the breaker key-value store (ADR 0018)
   openRedis: (address: string) => RedisConn; // a connection to the local quota proxy
+  monotonicMs: () => number; // for durations (performance.now in Spin)
 };
 
 const CHAT_PATH = "/v1/chat/completions";
@@ -307,6 +308,7 @@ async function handleChat(
         siteMaxInFlight: quota.siteMaxInFlight,
         holdMs: body.stream === true ? quota.streamHoldMs : settings.timeouts.totalMs,
         log: deps.log,
+        monotonicMs: deps.monotonicMs,
       },
     },
   );
@@ -369,6 +371,7 @@ function laneFields(ctx: RequestContext): Partial<LogFields> {
     ...(ctx.lane === undefined ? {} : { lane: ctx.lane }),
     ...(ctx.laneRequested === undefined ? {} : { laneRequested: ctx.laneRequested }),
     ...(ctx.inFlight === undefined ? {} : { inFlight: ctx.inFlight }),
+    ...(ctx.quotaMs === undefined ? {} : { quotaMs: ctx.quotaMs }),
   };
 }
 

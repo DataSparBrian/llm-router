@@ -48,6 +48,7 @@ export type LogFields = {
   laneRequested?: Lane | "invalid";
   quotaFailure?: QuotaFailure;
   inFlight?: number;
+  quotaMs?: number; // time spent on the quota store call; the Collector makes it a histogram
 };
 
 export type Logger = {
@@ -109,6 +110,13 @@ function safeLine(level: "info" | "error", fields: LogFields): Record<string, un
   }
   if (Number.isSafeInteger(fields.inFlight) && (fields.inFlight ?? -1) >= 0) {
     line.inFlight = fields.inFlight;
+  }
+  if (
+    typeof fields.quotaMs === "number" &&
+    Number.isFinite(fields.quotaMs) &&
+    fields.quotaMs >= 0
+  ) {
+    line.quotaMs = Math.round(fields.quotaMs * 100) / 100;
   }
   return line;
 }

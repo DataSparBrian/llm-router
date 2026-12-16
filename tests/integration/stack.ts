@@ -19,6 +19,7 @@ export const ROUTER_NO_COLLECTOR = local(env("ROUTER_NO_COLLECTOR_PORT", "3003")
 export const JAEGER = local(env("JAEGER_QUERY_PORT", "16686"));
 export const ISSUER = local(env("ISSUER_PORT", "3004"));
 export const ROUTER_NO_ISSUER = local(env("ROUTER_NO_ISSUER_PORT", "3005"));
+export const METRICS = local(env("METRICS_PORT", "8889"));
 export const KEY_CACHE_FRESH_S = Number(env("KEY_CACHE_FRESH_S", "2"));
 const LOG_DIR = join(ROOT, env("STACK_DIR", ".stack"), "logs");
 
@@ -170,4 +171,18 @@ export async function servicesInTrace(traceId: string, timeoutMs: number): Promi
     await new Promise((done) => setTimeout(done, 500));
   }
   return services;
+}
+
+// The sum of a Prometheus series over every label set that has all the given labels, read from
+// the Collector's endpoint (deploy/local/otel-collector.yaml). 0 if the series is absent.
+export async function metricValue(name: string, labels: Record<string, string> = {}) {
+  const text = await (await fetch(`${METRICS}/metrics`)).text();
+  let total = 0;
+  for (const line of text.split("\n")) {
+    if (!line.startsWith(`${name}{`) && !line.startsWith(`${name} `)) continue;
+    if (!Object.entries(labels).every(([key, value]) => line.includes(`${key}="${value}"`)))
+      continue;
+    total += Number(line.slice(line.lastIndexOf(" ") + 1));
+  }
+  return total;
 }

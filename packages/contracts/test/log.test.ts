@@ -77,6 +77,7 @@ test("quota fields are written only in their allowed shapes", () => {
     laneRequested: "priority",
     quotaFailure: "slow",
     inFlight: 12,
+    quotaMs: 1.23456,
   });
   log.info({ requestId: "req-12345678", event: "quota_breaker_open" });
   log.info({ requestId: "req-12345678", event: "quota_breaker_closed" });
@@ -88,6 +89,7 @@ test("quota fields are written only in their allowed shapes", () => {
     laneRequested: "SECRET-PROMPT-7f3a",
     quotaFailure: "ERR invalid password SECRET",
     inFlight: -1,
+    quotaMs: Number.NaN,
   } as unknown as Parameters<typeof log.info>[0];
   log.info(bad);
   log.info({ requestId: "req-12345678", event: "route_decided", laneRequested: "invalid" });
@@ -99,6 +101,7 @@ test("quota fields are written only in their allowed shapes", () => {
     laneRequested: "priority",
     quotaFailure: "slow",
     inFlight: 12,
+    quotaMs: 1.23,
   });
   expect([open?.event, closed?.event, clamped?.event]).toEqual([
     "quota_breaker_open",
@@ -109,6 +112,7 @@ test("quota fields are written only in their allowed shapes", () => {
   expect(second).toMatchObject({ lane: "invalid", laneRequested: "invalid" });
   expect(second).not.toHaveProperty("quotaFailure");
   expect(second).not.toHaveProperty("inFlight");
+  expect(second).not.toHaveProperty("quotaMs");
   expect(third).toMatchObject({ laneRequested: "invalid" });
 });
 

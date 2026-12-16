@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Waits up to 60 s for every stack component and Jaeger to answer. Exits 1 on timeout.
+# Waits up to 60 s for every stack component and the containers (Jaeger, the Collector, the quota
+# proxy) to answer. Exits 1 on timeout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
@@ -13,6 +14,8 @@ urls=(
   "http://127.0.0.1:$ROUTER_NO_COLLECTOR_PORT/healthz"
   "http://127.0.0.1:$ROUTER_NO_ISSUER_PORT/healthz"
   "http://127.0.0.1:$JAEGER_QUERY_PORT/"
+  "http://127.0.0.1:$COLLECTOR_HEALTH_PORT/"
+  "http://127.0.0.1:$QUOTA_PROXY_ADMIN_PORT/ready"
 )
 deadline=$((SECONDS + 60))
 for url in "${urls[@]}"; do
