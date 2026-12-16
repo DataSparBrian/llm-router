@@ -34,13 +34,15 @@ connectors:
   count:
     logs:
       llm_router.log_events:
-        description: Router, gateway and issuer log lines, by event, reason and lane.
+        description: Router, gateway and issuer log lines, by event, reason, lane and quota failure class.
         attributes:
           - key: event
             default_value: none
           - key: reason
             default_value: none
           - key: lane
+            default_value: none
+          - key: quotaFailure
             default_value: none
   signal_to_metrics:
     logs:

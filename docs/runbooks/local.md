@@ -97,7 +97,7 @@ curl -s localhost:8889/metrics | grep -E '^llm_router_'
 
 | Series | What it counts |
 |---|---|
-| `llm_router_log_events_total{event,reason,lane}` | Log lines; `none` where a line has no such field. `event="request_failed",reason="RATE_LIMITED"` is refusals for rate, `reason="LOAD_SHED"` for load, `event="quota_store_unavailable"` outages of the quota store |
+| `llm_router_log_events_total{event,reason,lane,quotaFailure}` | Log lines; `none` where a line has no such field. `event="request_failed",reason="RATE_LIMITED"` is refusals for rate, `reason="LOAD_SHED"` for load, `event="quota_store_unavailable"` failed calls to the quota store, by class in `quotaFailure` |
 | `llm_router_quota_call_duration_milliseconds` | Histogram of the router's quota store call (the `quotaMs` field) |
 | `traces_span_metrics_*` | Calls and durations of Spin's spans, by span name and service |
 | `spin_*` | Spin's own metrics (request count, component memory and CPU) |
@@ -179,6 +179,50 @@ No log line in either app contains prompt or answer text; the end-to-end tests c
 A provider's own error event inside a stream (`data: {"error":...}`) is not relayed: the gateway replaces it with the fixed `UPSTREAM_ERROR` event and logs `request_failed`.
 
 A client that disconnects mid-stream is not reported to the apps under Spin 4.3.1: both log `request_received` and `upstream_started`, then nothing, and the gateway keeps its provider call open until the provider finishes or the idle timeout fires.
+
+## Quotas and lanes
+
+Each chat request makes one call to the quota store (Redis, through the Envoy proxy on the same machine; ADR 0018) before it goes to the gateway, and one more to release its slot when it ends. A refusal for rate is 429 `RATE_LIMITED` with `Retry-After`; a refusal for site load is 503 `LOAD_SHED`. The response's `Lane` header gives the lane the request ran in. `tests/integration/quota.test.ts` runs every drill below except failover on each CI run.
+
+### Change a tenant's limits
+
+Limits are part of the router's built config (ADR 0014), so a change is a deploy. Add or edit the tenant under `router.quotas.tenants` (any of `requests_per_minute`, `tokens_per_minute`, `max_in_flight_share`; the rest come from `default`), then:
+
+```sh
+npm run gen:config && npm run build
+scripts/stack-down.sh && scripts/stack-up.sh && scripts/wait-ready.sh
+```
+
+The tenant's buckets in Redis need no change: a lower limit applies from the next request (a bucket never holds more than the new capacity), a higher one fills at the new rate. A tenant that is not an issuer client is refused by `gen:config`.
+
+### Read the metrics
+
+Refusals and outages are `llm_router_log_events_total` (see "Metrics"); the cost of the store call is `llm_router_quota_call_duration_milliseconds`. For example, refusals for rate by lane, and the count of store calls over 5 ms:
+
+```sh
+curl -s localhost:8889/metrics | grep -E 'llm_router_log_events_total\{.*reason="(RATE_LIMITED|LOAD_SHED)"'
+curl -s localhost:8889/metrics | grep -E 'llm_router_quota_call_duration_milliseconds_bucket\{.*le="5"'
+```
+
+### Redis down
+
+Whether Redis is stopped, frozen or cut off the network, the router admits the request (quotas fail open; money is guarded by the budget ledger, which fails closed) and logs `quota_store_unavailable` with `quotaFailure` `slow` or `connect`. The proxy bounds each call at 0.25 s. After three such failures the router's breaker opens: it logs `quota_breaker_open` and stops calling the store for 5 s, then lets one request through as a probe every 2 s; the first that succeeds logs `quota_breaker_closed` and limits apply again. Measured on the test machine: about 0.27 s per request while the breaker is closed, 0.015 s once it is open. Rehearse it with:
+
+```sh
+scripts/redis.sh stop       # or pause, or black-hole
+# send requests; grep -c quota_breaker_open .stack/logs/router.log
+scripts/redis.sh repair     # waits until a script runs through the proxy again
+```
+
+`scripts/redis.sh wrong-password` shows a defect rather than an outage: requests are admitted, `quotaFailure` is `auth` on every request, and the breaker never opens, so the failure stays loud until someone fixes the password. Alert on `event="quota_store_unavailable"` by `quotaFailure`, not on the breaker alone.
+
+### Redis failover
+
+Not rehearsed locally (the local stack has a single Redis). In production the proxy points at one endpoint in front of a primary with replicas (a managed service, or Sentinel with a proxy). While the endpoint still points at a node that has become a replica, calls fail with `READONLY`: requests are admitted, `quotaFailure` is `readonly`, and the breaker does not open, because the endpoint moves in seconds. If `readonly` persists, the endpoint has not moved; fix the endpoint. Writes the old primary had not yet replicated are lost, which can briefly let a tenant spend a little more than its limit.
+
+### Proxy down
+
+The router's only route to Redis is the proxy on its own machine, so a stopped proxy looks like Redis down (`quotaFailure` `connect`, refused at once, then the breaker opens); the Spin smoke test checks this with an address nothing listens on. Restart it with `docker compose -f deploy/local/compose.yaml up -d proxy` and check `curl -s localhost:9901/ready`. The proxy, not the router, holds the Redis password; the router has only its password to the proxy.
 
 ## Load test
 
