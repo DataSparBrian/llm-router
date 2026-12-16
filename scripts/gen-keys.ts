@@ -4,16 +4,18 @@
 //   .stack/keys/assertion.json  two router-to-gateway HMAC keys: { kid: base64url }
 //   .stack/keys/clients.json    the dev clients (CLIENTS below) and their secrets
 //   .stack/keys/quota.json      quota store passwords: { proxy, redisRouter, redisAdmin }
-//   .stack/keys/proxy-password.txt, redis-router-password.txt, redis.acl
-//                               the same values as files for the local Redis and its proxy
-//                               (deploy/local/compose.yaml); readable by the containers' users
+//   .stack/redis/users.acl      Redis users for the local quota store (hashes only)
+//   .stack/proxy/proxy-password, redis-password
+//                               the proxy's two passwords (deploy/local/compose.yaml mounts
+//                               these two directories; readable by the containers' users)
 //   .stack/config.yaml          config/example.yaml with those clients' secret hashes, the dev
 //                               tenant limits, and the current key's public JWK under
 //                               previous_public_keys, so it stays published after a rotation drill
 //                               switches signing to next.json (the issuer publishes each kid once)
 // Usage: node scripts/gen-keys.ts && node scripts/gen-config.ts .stack/config.yaml
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
 
@@ -43,8 +45,8 @@ export const CLIENTS = {
 // A low limit so the end-to-end tests can reach it in a few requests.
 export const TENANT_LIMITS = { "dev-tenant-burst": { requests_per_minute: 5 } };
 
-// Commands the router's Redis user may run: EVAL and what the admission script calls inside it,
-// plus ZREM for the release. Inside a script, Redis checks each command against the same ACL.
+// Commands the router's Redis user may run: EVAL, and what the admission and release scripts call
+// (packages/quota/src/script.ts). Inside a script, Redis checks each command against the same ACL.
 export const ROUTER_REDIS_COMMANDS = [
   "eval",
   "zrem",
@@ -55,6 +57,7 @@ export const ROUTER_REDIS_COMMANDS = [
   "zadd",
   "zcard",
   "zremrangebyscore",
+  "pttl",
 ] as const;
 
 // A Redis ACL file (ADR 0018): the default user is disabled, the router may touch only quota keys,
@@ -115,15 +118,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     redisAdmin: randomBytes(32).toString("base64url"),
   };
   write(".stack/keys/quota.json", quota);
-  // The containers run as their own users, so these three are world-readable inside the
-  // owner-only .stack/keys directory. No trailing newline: Envoy reads the files verbatim.
+  // The containers run as their own users, so these files are world-readable, in directories of
+  // their own (never .stack/keys). Each is replaced by a rename, not rewritten in place: Docker
+  // Desktop can keep serving a bind-mounted file's old content after an in-place rewrite.
+  // No trailing newline: Envoy reads the password files verbatim.
   const shared = (file: string, text: string) => {
-    writeFileSync(path(file), text, { mode: 0o644 });
-    chmodSync(path(file), 0o644);
+    mkdirSync(dirname(path(file)), { recursive: true, mode: 0o755 });
+    writeFileSync(path(`${file}.tmp`), text, { mode: 0o644 });
+    chmodSync(path(`${file}.tmp`), 0o644);
+    renameSync(path(`${file}.tmp`), path(file));
   };
-  shared(".stack/keys/proxy-password.txt", quota.proxy);
-  shared(".stack/keys/redis-router-password.txt", quota.redisRouter);
-  shared(".stack/keys/redis.acl", redisAcl({ router: quota.redisRouter, admin: quota.redisAdmin }));
+  shared(".stack/proxy/proxy-password", quota.proxy);
+  shared(".stack/proxy/redis-password", quota.redisRouter);
+  shared(
+    ".stack/redis/users.acl",
+    redisAcl({ router: quota.redisRouter, admin: quota.redisAdmin }),
+  );
   writeFileSync(
     path(".stack/config.yaml"),
     stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, [signing.publicJwk]),

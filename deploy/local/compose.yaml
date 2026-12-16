@@ -1,5 +1,6 @@
 # Local dependencies for the stack. Start with: docker compose -f deploy/local/compose.yaml up -d
-# Run `npm run gen:dev` first: redis and proxy read their passwords from .stack/keys.
+# Run `npm run gen:dev` first: redis and proxy read their passwords from .stack/redis and
+# .stack/proxy, and must be recreated after it (up -d --force-recreate redis proxy).
 #   jaeger  trace collector and viewer: OTLP over HTTP on 4318 (traces only), UI on 16686
 #   redis   quota store (ADR 0018); not published, reached only through the proxy
 #   proxy   Envoy Redis proxy (plan D9): the router's only path to Redis, on 6380; bounds every
@@ -13,9 +14,9 @@ services:
       - "127.0.0.1:16686:16686"
   redis:
     image: redis@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030 # 8.12.2
-    command: [redis-server, --aclfile, /etc/redis/users.acl, --save, "", --appendonly, "no"]
+    command: [redis-server, --aclfile, /etc/redis/local/users.acl, --save, "", --appendonly, "no"]
     volumes:
-      - ../../.stack/keys/redis.acl:/etc/redis/users.acl:ro
+      - ../../.stack/redis:/etc/redis/local:ro
   proxy:
     image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
     command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
@@ -25,5 +26,4 @@ services:
       - "127.0.0.1:${QUOTA_PROXY_ADMIN_PORT:-9901}:9901"
     volumes:
       - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
-      - ../../.stack/keys/proxy-password.txt:/etc/envoy/secrets/proxy-password:ro
-      - ../../.stack/keys/redis-router-password.txt:/etc/envoy/secrets/redis-password:ro
+      - ../../.stack/proxy:/etc/envoy/secrets:ro

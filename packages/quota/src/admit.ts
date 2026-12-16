@@ -1,0 +1,114 @@
+// The router's two calls to the quota store (ADR 0018): admit before forwarding, release when the
+// request ends. Both open their own connection to the local proxy, lazily, so a failing open is a
+// connect failure rather than an exception. Neither throws.
+import { LANES, type Lane, type QuotaFailure } from "@llm-router/contracts";
+import { classifyQuotaError } from "./errors.ts";
+import {
+  ADMIT_SCRIPT,
+  ADMITTED,
+  LOAD_SHED,
+  RATE_LIMITED,
+  RELEASE_SCRIPT,
+  admitKeys,
+  bucketCapacity,
+  releaseKeys,
+} from "./script.ts";
+
+// The subset of @spinframework/spin-redis this package uses, so it does not depend on Spin.
+export type RedisParameter = { tag: "int64"; val: bigint } | { tag: "binary"; val: Uint8Array };
+export type RedisResult =
+  | { tag: "nil" }
+  | { tag: "status"; val: string }
+  | { tag: "int64"; val: bigint }
+  | { tag: "binary"; val: Uint8Array };
+export type RedisConn = { execute(command: string, args: RedisParameter[]): RedisResult[] };
+
+export type AdmitInput = {
+  tenant: string;
+  site: string;
+  lane: Lane;
+  tokens: number;
+  limits: { rpm: number; tpm: number; tenantMaxInFlight: number };
+  siteMaxInFlight: number;
+  holdMs: number;
+};
+
+export type AdmitResult =
+  | { ok: true; slot: string; inFlight: number; clamped: boolean }
+  | { ok: false; reason: "RATE_LIMITED" | "LOAD_SHED"; retryAfterS: number; inFlight: number }
+  | { ok: false; reason: "STORE_UNAVAILABLE"; failure: QuotaFailure };
+
+const encoder = new TextEncoder();
+const text = (value: string): RedisParameter => ({ tag: "binary", val: encoder.encode(value) });
+const int = (value: number): RedisParameter => ({ tag: "int64", val: BigInt(Math.floor(value)) });
+
+// The EVAL arguments for an admission; exported so the Redis tests run exactly what admit sends.
+export function admitArgs(input: AdmitInput, slot: string, cost: number): RedisParameter[] {
+  return [
+    text(ADMIT_SCRIPT),
+    int(4),
+    ...admitKeys(input.tenant, input.site).map(text),
+    int(input.limits.rpm),
+    int(input.limits.tpm),
+    int(input.limits.tenantMaxInFlight),
+    int(input.siteMaxInFlight),
+    int(LANES.indexOf(input.lane)),
+    int(cost),
+    int(input.holdMs),
+    text(slot),
+  ];
+}
+
+function integers(results: RedisResult[]): number[] | undefined {
+  const values = results.map((r) => (r.tag === "int64" ? Number(r.val) : Number.NaN));
+  return values.length === 3 && values.every(Number.isSafeInteger) ? values : undefined;
+}
+
+export function admit(
+  open: () => RedisConn,
+  input: AdmitInput,
+  newSlot: () => string = () => crypto.randomUUID(),
+): AdmitResult {
+  const cost = Math.min(input.tokens, Math.floor(bucketCapacity(input.limits.tpm)));
+  const slot = newSlot();
+  let conn: RedisConn;
+  try {
+    conn = open();
+  } catch (error) {
+    return { ok: false, reason: "STORE_UNAVAILABLE", failure: classifyQuotaError(error, "open") };
+  }
+  let results: RedisResult[];
+  try {
+    results = conn.execute("EVAL", admitArgs(input, slot, cost));
+  } catch (error) {
+    return { ok: false, reason: "STORE_UNAVAILABLE", failure: classifyQuotaError(error, "call") };
+  }
+  const [code, retryAfterS, inFlight] = integers(results) ?? [];
+  if (code === undefined || retryAfterS === undefined || inFlight === undefined) {
+    return { ok: false, reason: "STORE_UNAVAILABLE", failure: "script" };
+  }
+  if (code === ADMITTED) return { ok: true, slot, inFlight, clamped: cost < input.tokens };
+  if (code === RATE_LIMITED || code === LOAD_SHED) {
+    const reason = code === RATE_LIMITED ? "RATE_LIMITED" : "LOAD_SHED";
+    return { ok: false, reason, retryAfterS: Math.max(1, retryAfterS), inFlight };
+  }
+  return { ok: false, reason: "STORE_UNAVAILABLE", failure: "script" };
+}
+
+// Best effort: an unreleased slot expires at its hold time anyway.
+export function release(
+  open: () => RedisConn,
+  keys: { tenant: string; site: string },
+  slot: string,
+): void {
+  try {
+    open().execute("EVAL", [
+      text(RELEASE_SCRIPT),
+      int(2),
+      ...releaseKeys(keys.tenant, keys.site).map(text),
+      text(slot),
+    ]);
+  } catch {
+    // Nothing to do: the slot's expiry frees it.
+  }
+}

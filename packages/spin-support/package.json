@@ -6,9 +6,11 @@
   "type": "module",
   "exports": {
     "./body": "./src/body.ts",
+    "./breaker": "./src/breaker.ts",
     "./deadline": "./src/deadline.ts",
     "./fetch-event": "./src/fetch-event.ts",
     "./json": "./src/json.ts",
+    "./key-store": "./src/key-store.ts",
     "./origin": "./src/origin.ts",
     "./settings": "./src/settings.ts",
     "./sse": "./src/sse.ts",
