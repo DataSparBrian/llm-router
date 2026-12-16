@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Stops or (re)starts the local stack's token issuer, for outage and key-rotation drills.
+#   scripts/issuer.sh stop
+#   scripts/issuer.sh start [current|next] [publish-next]
+#     current | next   which key in .stack/keys signs tokens (default: current = signing.json)
+#     publish-next     also publish next.json's public key (step 1 of a rotation)
+# The current key stays published after signing moves to next.json: gen-keys.ts lists it under
+# previous_public_keys in .stack/config.yaml. The log is appended to .stack/logs/issuer.log.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/stack-env.sh
+
+keys="$STACK_DIR/keys"
+pidfile="$STACK_DIR/pids/issuer.pid"
+health="http://127.0.0.1:$ISSUER_PORT/healthz"
+
+json_field() { # file, top-level field; objects are printed as JSON
+  node -e 'const v = require(process.argv[1])[process.argv[2]];
+    process.stdout.write(typeof v === "string" ? v : JSON.stringify(v))' "$PWD/$1" "$2"
+}
+
+stop() {
+  if [[ -f "$pidfile" ]]; then
+    local pid
+    pid="$(cat "$pidfile")"
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid"
+      for _ in $(seq 1 50); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
+    fi
+    rm -f "$pidfile"
+  fi
+  for _ in $(seq 1 50); do
+    curl --silent --output /dev/null "$health" || return 0
+    sleep 0.1
+  done
+  echo "issuer still answering on $health" >&2
+  exit 1
+}
+
+start() {
+  local signer="${1:-current}" publish="${2:-}" file next_public=""
+  case "$signer" in
+    current) file="$keys/signing.json" ;;
+    next) file="$keys/next.json" ;;
+    *) echo "usage: $0 start [current|next] [publish-next]" >&2 && exit 2 ;;
+  esac
+  if [[ "$publish" == "publish-next" ]]; then
+    next_public="$(json_field "$keys/next.json" publicJwk)"
+  elif [[ -n "$publish" ]]; then
+    echo "usage: $0 start [current|next] [publish-next]" >&2 && exit 2
+  fi
+  stop
+  mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids"
+  env \
+    SPIN_VARIABLE_SIGNING_KEY="$(json_field "$file" privateJwk)" \
+    SPIN_VARIABLE_SIGNING_KID="$(json_field "$file" kid)" \
+    SPIN_VARIABLE_NEXT_PUBLIC_KEY="$next_public" \
+    spin up --from apps/issuer --listen "127.0.0.1:$ISSUER_PORT" \
+    >>"$STACK_DIR/logs/issuer.log" 2>&1 &
+  echo $! >"$pidfile"
+  for _ in $(seq 1 300); do
+    if curl --silent --fail --output /dev/null "$health"; then
+      echo "issuer up (signing with $signer${publish:+, $publish})"
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "issuer did not start; see $STACK_DIR/logs/issuer.log" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  stop) stop ;;
+  start) start "${2:-}" "${3:-}" ;;
+  *) echo "usage: $0 stop | start [current|next] [publish-next]" >&2 && exit 2 ;;
+esac

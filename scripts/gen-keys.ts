@@ -3,7 +3,10 @@
 //   .stack/keys/next.json       next signing key, same shape (for rotation tests)
 //   .stack/keys/assertion.json  two router-to-gateway HMAC keys: { kid: base64url }
 //   .stack/keys/clients.json    two clients and their secrets, one per region
-//   .stack/config.yaml          config/example.yaml with those clients' secret hashes
+//   .stack/config.yaml          config/example.yaml with those clients' secret hashes, and the
+//                               current key's public JWK under previous_public_keys, so it stays
+//                               published after a rotation drill switches signing to next.json
+//                               (the issuer publishes each kid once)
 // Usage: node scripts/gen-keys.ts && node scripts/gen-config.ts .stack/config.yaml
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,7 +28,11 @@ export const CLIENTS = {
   "dev-client-b": { tenant: "dev-tenant-b", region: "region-b" },
 } as const;
 
-export function stackConfig(exampleText: string, secrets: Record<string, string>): string {
+export function stackConfig(
+  exampleText: string,
+  secrets: Record<string, string>,
+  previousPublicKeys: object[] = [],
+): string {
   const document = parseDocument(exampleText);
   const clients: Record<string, unknown> = {};
   for (const [id, client] of Object.entries(CLIENTS)) {
@@ -38,6 +45,7 @@ export function stackConfig(exampleText: string, secrets: Record<string, string>
     };
   }
   document.setIn(["issuer", "clients"], clients);
+  document.setIn(["issuer", "previous_public_keys"], previousPublicKeys);
   return document.toString();
 }
 
@@ -47,7 +55,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     writeFileSync(path(file), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   };
   const stamp = Date.now().toString(36);
-  write(".stack/keys/signing.json", signingKey(`dev-${stamp}-1`));
+  const signing = signingKey(`dev-${stamp}-1`);
+  write(".stack/keys/signing.json", signing);
   write(".stack/keys/next.json", signingKey(`dev-${stamp}-2`));
   write(".stack/keys/assertion.json", {
     [`hmac-${stamp}-1`]: randomBytes(32).toString("base64url"),
@@ -59,7 +68,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   write(".stack/keys/clients.json", secrets);
   writeFileSync(
     path(".stack/config.yaml"),
-    stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets),
+    stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, [signing.publicJwk]),
   );
   console.log("wrote .stack/keys/* and .stack/config.yaml");
 }

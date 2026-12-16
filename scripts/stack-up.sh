@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Starts the mock provider, the token issuer, the gateway and three routers in the background:
+# Starts the mock provider, the token issuer, the gateway and four routers in the background:
 #   router                (ROUTER_PORT)             normal path, traced
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
 #   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) trace collector unreachable
+#   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
 # Needs: npm run gen:dev (keys and config), npm run build, spin on PATH. Jaeger runs separately
 # (deploy/local/compose.yaml locally, a service container in CI).
 # Logs: .stack/logs/<name>.log. Stop with scripts/stack-down.sh.
@@ -28,8 +29,9 @@ start() {
 
 start_router() {
   local name="$1" port="$2" gateway="$3" collector="$4"
+  local issuer_origin="${5:-$issuer}" runtime_config="${6:-apps/router/runtime-config.toml}"
   start "$name" env \
-    SPIN_VARIABLE_ISSUER_ORIGIN="$issuer" \
+    SPIN_VARIABLE_ISSUER_ORIGIN="$issuer_origin" \
     SPIN_VARIABLE_REGION="$REGION" \
     SPIN_VARIABLE_ASSERTION_KID="$assertion_kid" \
     SPIN_VARIABLE_ASSERTION_KEY="$assertion_key" \
@@ -43,7 +45,7 @@ start_router() {
     SPIN_VARIABLE_GATEWAY_HEADERS_TIMEOUT_MS="$ROUTER_HEADERS_MS" \
     SPIN_VARIABLE_GATEWAY_IDLE_TIMEOUT_MS="$ROUTER_IDLE_MS" \
     SPIN_VARIABLE_GATEWAY_TOTAL_TIMEOUT_MS="$ROUTER_TOTAL_MS" \
-    spin up --from apps/router --runtime-config-file apps/router/runtime-config.toml \
+    spin up --from apps/router --runtime-config-file "$runtime_config" \
     --listen "127.0.0.1:$port"
 }
 
@@ -67,15 +69,18 @@ assertion_key="$(read_assertion key)"
 mock="http://127.0.0.1:$MOCK_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
 issuer="http://127.0.0.1:$ISSUER_PORT"
-# Every run starts with an empty key cache, so cache tests see a known state.
-rm -f apps/router/.spin/auth-keys.db
+# Every run starts with empty key caches, so cache tests see a known state. The no-issuer router
+# has its own store, which stays empty because its issuer never answers (the negative control).
+rm -f apps/router/.spin/auth-keys.db "$STACK_DIR/no-issuer-auth-keys.db"
+cat >"$STACK_DIR/no-issuer-runtime-config.toml" <<'TOML'
+[key_value_store.auth-keys]
+type = "spin"
+path = "no-issuer-auth-keys.db"
+TOML
 
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
-start issuer env \
-  SPIN_VARIABLE_SIGNING_KEY="$(node -e 'process.stdout.write(JSON.stringify(require(process.argv[1]).privateJwk))' "$PWD/$keys/signing.json")" \
-  SPIN_VARIABLE_SIGNING_KID="$(node -e 'process.stdout.write(require(process.argv[1]).kid)' "$PWD/$keys/signing.json")" \
-  SPIN_VARIABLE_NEXT_PUBLIC_KEY="${NEXT_PUBLIC_KEY:-}" \
-  spin up --from apps/issuer --listen "127.0.0.1:$ISSUER_PORT"
+: >"$STACK_DIR/logs/issuer.log"
+scripts/issuer.sh start current
 start gateway env \
   OTEL_SERVICE_NAME=llm-router-gateway \
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="$otlp" \
@@ -93,3 +98,5 @@ start gateway env \
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
 start_router router-no-gateway "$ROUTER_NO_GATEWAY_PORT" "http://127.0.0.1:$UNUSED_PORT" "$otlp"
 start_router router-no-collector "$ROUTER_NO_COLLECTOR_PORT" "$gateway" "$dead_otlp"
+start_router router-no-issuer "$ROUTER_NO_ISSUER_PORT" "$gateway" "$otlp" \
+  "http://127.0.0.1:$UNUSED_PORT" "$STACK_DIR/no-issuer-runtime-config.toml"
