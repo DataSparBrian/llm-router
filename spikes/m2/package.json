@@ -1,9 +1,0 @@
-{
-  "name": "m2-spike",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@spinframework/spin-kv": "1.0.1",
-    "@spinframework/wasi-http-proxy": "2.0.0"
-  }
-}
