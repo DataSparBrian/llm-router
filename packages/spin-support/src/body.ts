@@ -4,7 +4,10 @@ export type BodyResult =
 // Reads a request body as UTF-8 text, stopping as soon as it passes maxBytes, so an oversized
 // body is never buffered. A Content-Length over the limit is refused without reading at all.
 // Invalid UTF-8 is refused rather than replaced, so the text cannot grow when re-encoded.
-export async function readBodyText(request: Request, maxBytes: number): Promise<BodyResult> {
+export async function readBodyText(
+  request: Pick<Request, "headers" | "body">,
+  maxBytes: number,
+): Promise<BodyResult> {
   const declared = request.headers.get("content-length");
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
     await request.body?.cancel().catch(() => undefined);
