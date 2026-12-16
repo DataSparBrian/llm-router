@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Starts the mock provider, the gateway and three routers in the background:
+# Starts the mock provider, the token issuer, the gateway and three routers in the background:
 #   router                (ROUTER_PORT)             normal path, traced
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
 #   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) trace collector unreachable
-# Needs: npm run gen:config, npm run build, spin on PATH. Jaeger runs separately
+# Needs: npm run gen:dev (keys and config), npm run build, spin on PATH. Jaeger runs separately
 # (deploy/local/compose.yaml locally, a service container in CI).
 # Logs: .stack/logs/<name>.log. Stop with scripts/stack-down.sh.
 set -euo pipefail
@@ -29,6 +29,10 @@ start() {
 start_router() {
   local name="$1" port="$2" gateway="$3" collector="$4"
   start "$name" env \
+    SPIN_VARIABLE_ISSUER_ORIGIN="$issuer" \
+    SPIN_VARIABLE_REGION="$REGION" \
+    SPIN_VARIABLE_KEY_CACHE_FRESH_S="$KEY_CACHE_FRESH_S" \
+    SPIN_VARIABLE_KEY_CACHE_STALE_S="$KEY_CACHE_STALE_S" \
     OTEL_SERVICE_NAME=llm-router-edge \
     OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="$collector" \
     OTEL_BSP_SCHEDULE_DELAY=500 \
@@ -36,13 +40,28 @@ start_router() {
     SPIN_VARIABLE_GATEWAY_HEADERS_TIMEOUT_MS="$ROUTER_HEADERS_MS" \
     SPIN_VARIABLE_GATEWAY_IDLE_TIMEOUT_MS="$ROUTER_IDLE_MS" \
     SPIN_VARIABLE_GATEWAY_TOTAL_TIMEOUT_MS="$ROUTER_TOTAL_MS" \
-    spin up --from apps/router --listen "127.0.0.1:$port"
+    spin up --from apps/router --runtime-config-file apps/router/runtime-config.toml \
+    --listen "127.0.0.1:$port"
 }
+
+keys="$STACK_DIR/keys"
+if [[ ! -f "$keys/signing.json" ]]; then
+  echo "no dev keys in $keys: run npm run gen:dev first" >&2
+  exit 1
+fi
 
 mock="http://127.0.0.1:$MOCK_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
+issuer="http://127.0.0.1:$ISSUER_PORT"
+# Every run starts with an empty key cache, so cache tests see a known state.
+rm -f apps/router/.spin/auth-keys.db
 
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
+start issuer env \
+  SPIN_VARIABLE_SIGNING_KEY="$(node -e 'process.stdout.write(JSON.stringify(require(process.argv[1]).privateJwk))' "$PWD/$keys/signing.json")" \
+  SPIN_VARIABLE_SIGNING_KID="$(node -e 'process.stdout.write(require(process.argv[1]).kid)' "$PWD/$keys/signing.json")" \
+  SPIN_VARIABLE_NEXT_PUBLIC_KEY="${NEXT_PUBLIC_KEY:-}" \
+  spin up --from apps/issuer --listen "127.0.0.1:$ISSUER_PORT"
 start gateway env \
   OTEL_SERVICE_NAME=llm-router-gateway \
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="$otlp" \

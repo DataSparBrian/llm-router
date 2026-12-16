@@ -2,10 +2,12 @@
 // in handler.ts, pipeline.ts, stages/ and serve.ts.
 import { createLogger, parseRouterConfig } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
+import * as Kv from "@spinframework/spin-kv";
 import * as Variables from "@spinframework/spin-variables";
 import { z } from "zod";
 import configText from "../config/router.yaml";
 import { handleRequest } from "./handler.ts";
+import { STORE_LABEL } from "./keys.ts";
 
 // Wasm has no JIT, so zod must not try to generate code.
 z.config({ jitless: true });
@@ -26,5 +28,14 @@ onFetch((request) =>
     log,
     newId: () => crypto.randomUUID(),
     now: () => Date.now(),
+    openStore: () => {
+      const store = Kv.open(STORE_LABEL);
+      return {
+        get: (key) => store.get(key),
+        set: (key, value) => {
+          store.set(key, value);
+        },
+      };
+    },
   }),
 );

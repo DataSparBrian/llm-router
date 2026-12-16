@@ -1,0 +1,5 @@
+# Local and CI runtime config: the auth-keys store (ADR 0017) as a SQLite file under .spin/.
+# A deployment points this label at its platform's key-value store instead.
+[key_value_store.auth-keys]
+type = "spin"
+path = ".spin/auth-keys.db"

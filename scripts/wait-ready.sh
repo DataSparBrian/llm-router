@@ -6,6 +6,7 @@ source scripts/stack-env.sh
 
 urls=(
   "http://127.0.0.1:$MOCK_PORT/__control/stats"
+  "http://127.0.0.1:$ISSUER_PORT/healthz"
   "http://127.0.0.1:$GATEWAY_PORT/healthz"
   "http://127.0.0.1:$ROUTER_PORT/healthz"
   "http://127.0.0.1:$ROUTER_NO_GATEWAY_PORT/healthz"

@@ -5,6 +5,8 @@
 : "${ROUTER_PORT:=3000}"
 : "${ROUTER_NO_GATEWAY_PORT:=3002}"   # router whose gateway_origin points at nothing
 : "${ROUTER_NO_COLLECTOR_PORT:=3003}" # router whose trace collector points at nothing
+: "${ISSUER_PORT:=3004}"
+: "${REGION:=region-a}"
 : "${UNUSED_PORT:=3999}"              # nothing may listen here
 : "${UNUSED_OTLP_PORT:=4999}"         # nothing may listen here either
 : "${JAEGER_OTLP_PORT:=4318}"
@@ -19,5 +21,11 @@ else
   : "${ROUTER_HEADERS_MS:=2000}" "${ROUTER_IDLE_MS:=3000}" "${ROUTER_TOTAL_MS:=6000}"
 fi
 STACK_DIR=".stack"
+# Key-cache ages in seconds (ADR 0017); short in the test profile so stale-cache tests finish.
+if [[ "${STACK_TIMEOUTS:-test}" == "production" ]]; then
+  : "${KEY_CACHE_FRESH_S:=300}" "${KEY_CACHE_STALE_S:=86400}"
+else
+  : "${KEY_CACHE_FRESH_S:=2}" "${KEY_CACHE_STALE_S:=30}"
+fi
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \
-  JAEGER_QUERY_PORT STACK_DIR
+  ISSUER_PORT REGION KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR
