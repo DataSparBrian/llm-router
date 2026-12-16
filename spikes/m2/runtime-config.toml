@@ -1,0 +1,3 @@
+[key_value_store.auth-keys]
+type = "spin"
+path = "../../.stack/spike-auth-keys.db"

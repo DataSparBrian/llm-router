@@ -5,7 +5,16 @@ import tseslint from "typescript-eslint";
 const runtimeMessage = "Runtime code runs in Spin (WebAssembly), where Node.js APIs do not exist.";
 
 export default tseslint.config(
-  { ignores: ["**/node_modules/**", "**/dist/**", "**/build/**", "**/.spin/**", "spike/**"] },
+  {
+    ignores: [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/.spin/**",
+      "spike/**",
+      "spikes/**",
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   {

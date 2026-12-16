@@ -11,6 +11,7 @@
   "dependencies": {
     "@llm-router/contracts": "0.1.0",
     "@llm-router/spin-support": "0.1.0",
+    "@spinframework/spin-kv": "1.0.1",
     "@spinframework/spin-variables": "1.0.1",
     "@spinframework/wasi-http-proxy": "2.0.0",
     "zod": "4.6.7"

@@ -1,0 +1,10 @@
+spin_manifest_version = 2
+[application]
+name = "m2-spike"
+version = "0.0.0"
+[[trigger.http]]
+route = "/..."
+component = "spike"
+[component.spike]
+source = "dist/spike.wasm"
+key_value_stores = ["auth-keys"]
