@@ -310,7 +310,7 @@ Result (2026-12-15): 11 end-to-end tests pass against the real stack with Jaeger
 
 ---
 
-Result of Step 1 (2026-12-15): the router adds 31.75 ms at p95 against the 25 ms target, with 0% failures; recorded in `docs/results/m1-baseline.md`, issue #13 opened. About 18.6 ms is reading and validating the config file per request. Tag waits for the owner's decision.
+Result of Step 1 (2026-12-15): first run, the router added 31.75 ms at p95 against the 25 ms target, with 0% failures; about 18.6 ms was reading and validating the config file per request; issue #13 opened. Owner chose build-time validation (ADR 0014). Re-run at `dc2fddc`: **16.43 ms** added at p95, 0% failures, k6 exit 0. Both runs in `docs/results/m1-baseline.md`.
 
 ---
 
@@ -319,9 +319,9 @@ Result of Step 1 (2026-12-15): the router adds 31.75 ms at p95 against the 25 ms
 | Gate | Status | Evidence |
 |---|---|---|
 | Contract | Met | Task 2 OpenAPI files; status-table and schema-equality contract tests |
-| SLO | Partial: provisional target missed | Router-added p95 TTFB 31.75 ms against the 25 ms provisional target, 0% failures at 50 streaming req/s (`docs/results/m1-baseline.md`, issue #13); run by hand on a dedicated test machine; CI load runs and final targets in M3 |
+| SLO | Met (provisional) | Router-added p95 TTFB 16.43 ms against the 25 ms provisional target, 0% failures at 50 streaming req/s (`docs/results/m1-baseline.md`; first run missed at 31.75 ms, fixed by ADR 0014); run by hand on a dedicated test machine; CI load runs and final targets in M3 |
 | Failure mode | Met | Tasks 5, 7, 8: five provider faults, gateway unreachable and trace collector down, unit and end to end |
 | Observability | Partial | One trace across both apps, checked end to end (Task 8); prompt- and answer-free structured logs in both apps, asserted on real stdout with a positive control; router log lines carry the trace id only when the client sends `traceparent` (join through `requestId`); metrics not collected until M3 |
 | Tests in CI | Met after owner action | `checks`, `node-22-compat`, `spin` and `integration` jobs on every pull request; making `spin` and `integration` required checks is an owner action |
 | Least privilege, no secrets | Partial | Router can reach only the gateway; only the gateway holds provider keys; secrets as Spin variables. Router → gateway is unauthenticated until M2; a secret-store variable provider is chosen in M9 |
-| Versioned deploys | Met once tagged | Changelog and runbook in place; `v0.1.0` tag waits for the owner's decision on issue #13 |
+| Versioned deploys | Met | Changelog and runbook in place; `v0.1.0` tagged with a GitHub release |
