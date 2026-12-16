@@ -10,6 +10,10 @@ gateway_origin = { required = true } # scheme://host:port of the provider gatewa
 gateway_headers_timeout_ms = { default = "12000" }
 gateway_idle_timeout_ms = { default = "35000" }
 gateway_total_timeout_ms = { default = "125000" }
+issuer_origin = { required = true } # scheme://host:port of the token issuer; https except loopback
+region = { required = true }        # must equal the token's region claim
+key_cache_fresh_s = { default = "300" }   # ADR 0017
+key_cache_stale_s = { default = "86400" }
 
 [[trigger.http]]
 route = "/..."
@@ -17,14 +21,20 @@ component = "router"
 
 [component.router]
 source = "dist/router.wasm"
-# The router can reach the gateway and nothing else.
-allowed_outbound_hosts = ["{{ gateway_origin }}"]
+# The router can reach the gateway and the issuer's key endpoint, nothing else.
+allowed_outbound_hosts = ["{{ gateway_origin }}", "{{ issuer_origin }}"]
+# The issuer's public keys (ADR 0017). The label is defined in runtime-config.toml.
+key_value_stores = ["auth-keys"]
 
 [component.router.variables]
 gateway_origin = "{{ gateway_origin }}"
 gateway_headers_timeout_ms = "{{ gateway_headers_timeout_ms }}"
 gateway_idle_timeout_ms = "{{ gateway_idle_timeout_ms }}"
 gateway_total_timeout_ms = "{{ gateway_total_timeout_ms }}"
+issuer_origin = "{{ issuer_origin }}"
+region = "{{ region }}"
+key_cache_fresh_s = "{{ key_cache_fresh_s }}"
+key_cache_stale_s = "{{ key_cache_stale_s }}"
 
 [component.router.build]
 command = "npm run build"

@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { CHUNKS, startMockProvider, type MockProvider } from "@llm-router/mock-provider";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startSpinApp, type SpinApp } from "./spin.ts";
+import { devToken, startIssuer, startSpinApp, type SpinApp } from "./spin.ts";
 
 const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 const REQUEST_ID = "router-smoke-0001";
 let mock: MockProvider;
 let gateway: SpinApp;
 let router: SpinApp;
+let issuer: SpinApp;
+let token: string;
 
 beforeAll(async () => {
   mock = await startMockProvider({ port: 0, host: "127.0.0.1" });
@@ -16,11 +18,18 @@ beforeAll(async () => {
     tier_large_origin: mock.url,
     tier_frontier_origin: mock.url,
   });
-  router = await startSpinApp("router", { gateway_origin: gateway.url });
+  issuer = await startIssuer();
+  router = await startSpinApp("router", {
+    gateway_origin: gateway.url,
+    issuer_origin: issuer.url,
+    region: "region-a",
+  });
+  token = await devToken(issuer.url);
 }, 120_000);
 
 afterAll(async () => {
   await router.stop();
+  await issuer.stop();
   await gateway.stop();
   await mock.close();
 });
@@ -28,7 +37,11 @@ afterAll(async () => {
 const chat = (body: Record<string, unknown>) =>
   fetch(`${router.url}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-request-id": REQUEST_ID },
+    headers: {
+      "content-type": "application/json",
+      "x-request-id": REQUEST_ID,
+      authorization: `Bearer ${token}`,
+    },
     body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }], ...body }),
   });
 
@@ -60,6 +73,25 @@ describe("router in front of the gateway under Spin", () => {
     const response = await chat({ stream: true });
     expect(response.status).toBe(502);
     expect(response.headers.get("x-llm-router-reason")).toBe("UPSTREAM_ERROR");
+  });
+
+  it("refuses a missing or forged token before calling the gateway", async () => {
+    const stats = async () =>
+      ((await (await fetch(`${mock.url}/__control/stats`)).json()) as { chat_requests: number })
+        .chat_requests;
+    const before = await stats();
+    const none = await fetch(`${router.url}/v1/chat/completions`, { method: "POST", body: "{}" });
+    expect(none.status).toBe(401);
+    expect(none.headers.get("x-llm-router-reason")).toBe("AUTH_REQUIRED");
+    const [h, p] = token.split(".");
+    const forged = await fetch(`${router.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${h ?? ""}.${p ?? ""}.${"A".repeat(86)}` },
+      body: "{}",
+    });
+    expect(forged.status).toBe(401);
+    expect(forged.headers.get("x-llm-router-reason")).toBe("TOKEN_INVALID");
+    expect(await stats()).toBe(before);
   });
 
   it("writes prompt-free logs in both apps", async () => {

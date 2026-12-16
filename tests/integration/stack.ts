@@ -13,6 +13,7 @@ export const ROUTER = local(env("ROUTER_PORT", "3000"));
 export const ROUTER_NO_GATEWAY = local(env("ROUTER_NO_GATEWAY_PORT", "3002"));
 export const ROUTER_NO_COLLECTOR = local(env("ROUTER_NO_COLLECTOR_PORT", "3003"));
 export const JAEGER = local(env("JAEGER_QUERY_PORT", "16686"));
+export const ISSUER = local(env("ISSUER_PORT", "3004"));
 const LOG_DIR = join(ROOT, env("STACK_DIR", ".stack"), "logs");
 
 export const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
@@ -36,14 +37,49 @@ export async function armFault(mode: string): Promise<void> {
   if (!response.ok) throw new Error(`could not arm ${mode}: ${String(response.status)}`);
 }
 
-export function chat(
+// Dev key material from `npm run gen:dev`.
+export function devKeys(file: string): Record<string, unknown> {
+  return JSON.parse(
+    readFileSync(join(ROOT, env("STACK_DIR", ".stack"), "keys", file), "utf8"),
+  ) as Record<string, unknown>;
+}
+
+const tokens = new Map<string, Promise<string>>();
+
+// A token from the stack's issuer for one of the dev clients, fetched once per test file.
+export function token(client = "dev-client-a"): Promise<string> {
+  let pending = tokens.get(client);
+  if (pending === undefined) {
+    const secrets = devKeys("clients.json") as Record<string, string>;
+    pending = fetch(`${ISSUER}/oauth/token`, {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${btoa(`${client}:${secrets[client] ?? ""}`)}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: "grant_type=client_credentials",
+    }).then(async (response) => {
+      if (!response.ok) throw new Error(`token request failed: ${String(response.status)}`);
+      return ((await response.json()) as { access_token: string }).access_token;
+    });
+    tokens.set(client, pending);
+  }
+  return pending;
+}
+
+// Sends a chat request with a valid token unless headers set authorization themselves.
+export async function chat(
   base: string,
   body: Record<string, unknown>,
   headers: Record<string, string> = {},
 ): Promise<Response> {
   return fetch(`${base}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${await token()}`,
+      ...headers,
+    },
     body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }], ...body }),
   });
 }

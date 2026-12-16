@@ -8,7 +8,8 @@ import { BREAK, HANG, readText, scripted, type Step } from "@llm-router/spin-sup
 import { describe, expect, it, vi } from "vitest";
 import type { RouterConfig } from "@llm-router/contracts";
 import { handleRequest, type HandlerDeps } from "../src/handler.ts";
-import { routerConfig } from "./helpers.ts";
+import type { KeyStore } from "../src/keys.ts";
+import { AUTH_VARIABLES, TOKEN, routerConfig, seededStore } from "./helpers.ts";
 
 const PROMPT = "SECRET-PROMPT-7f3a";
 const CHAT = "http://router.test/v1/chat/completions";
@@ -34,15 +35,19 @@ function setup(
     respond?: () => Promise<Response>;
     variables?: Record<string, string>;
     config?: RouterConfig;
+    store?: () => KeyStore;
   } = {},
 ) {
   const lines: string[] = [];
   const calls: FetchCall[] = [];
-  const variables: Record<string, string> = options.variables ?? {
-    gateway_origin: "http://gateway.test:3001",
-    gateway_headers_timeout_ms: "1000",
-    gateway_idle_timeout_ms: "1000",
-    gateway_total_timeout_ms: "1000",
+  const variables: Record<string, string> = {
+    ...AUTH_VARIABLES,
+    ...(options.variables ?? {
+      gateway_origin: "http://gateway.test:3001",
+      gateway_headers_timeout_ms: "1000",
+      gateway_idle_timeout_ms: "1000",
+      gateway_total_timeout_ms: "1000",
+    }),
   };
   const fetchStub = vi.fn((url: string | URL | Request, init?: RequestInit) => {
     calls.push({ url: url instanceof Request ? url.url : url.toString(), init: init ?? {} });
@@ -57,6 +62,7 @@ function setup(
     log: createLogger((line) => lines.push(line)),
     newId: () => "generated-id-0001",
     now: () => 0,
+    openStore: options.store ?? seededStore,
   };
   const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   return { deps, calls, lines, events, fetchStub };
@@ -65,7 +71,11 @@ function setup(
 const chat = (body: unknown, headers: Record<string, string> = {}) =>
   new Request(CHAT, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${TOKEN}`,
+      ...headers,
+    },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 
@@ -112,7 +122,11 @@ describe("request validation", () => {
     for (const body of ["{", "", { messages: [] }, { ...VALID, extra: PROMPT }]) {
       await expectError(await handleRequest(chat(body), deps), 400, "INVALID_REQUEST");
     }
-    const binary = new Request(CHAT, { method: "POST", body: new Uint8Array([0x7b, 0xff]) });
+    const binary = new Request(CHAT, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}` },
+      body: new Uint8Array([0x7b, 0xff]),
+    });
     await expectError(await handleRequest(binary, deps), 400, "INVALID_REQUEST");
     expect(fetchStub).not.toHaveBeenCalled();
   });

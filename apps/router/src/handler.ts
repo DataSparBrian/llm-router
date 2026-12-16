@@ -2,6 +2,8 @@ import {
   ChatRequestSchema,
   HEADER,
   MAX_REQUEST_BODY_BYTES,
+  CHAT_SCOPE,
+  MAX_AUTHORIZATION_BYTES,
   errorResponse,
   isValidRequestId,
   traceIdFromTraceparent,
@@ -9,10 +11,13 @@ import {
   type LogFields,
   type Logger,
   type RouterConfig,
+  type TokenClaims,
 } from "@llm-router/contracts";
+import { verifyToken } from "@llm-router/auth/jws";
 import { readBodyText } from "@llm-router/spin-support/body";
 import { parseOrigin } from "@llm-router/spin-support/origin";
 import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/settings";
+import { createKeyCache, parseIssuerOrigin, type KeyStore } from "./keys.ts";
 import { runPipeline } from "./pipeline.ts";
 import { serve, type Timeouts } from "./serve.ts";
 import { STAGES } from "./stages/index.ts";
@@ -24,6 +29,7 @@ export type HandlerDeps = {
   log: Logger;
   newId: () => string;
   now: () => number;
+  openStore: () => KeyStore; // the auth-keys key-value store (ADR 0017)
 };
 
 const CHAT_PATH = "/v1/chat/completions";
@@ -33,7 +39,17 @@ const TIMEOUT_VARIABLES = {
   totalMs: { name: "gateway_total_timeout_ms", fallback: 125_000 },
 } as const;
 
-type Settings = { config: RouterConfig; gatewayOrigin: string; timeouts: Timeouts };
+type AuthSettings = { issuerOrigin: string; region: string; freshMs: number; staleMs: number };
+type Settings = {
+  config: RouterConfig;
+  gatewayOrigin: string;
+  timeouts: Timeouts;
+  auth: AuthSettings;
+};
+
+const REGION = /^[A-Za-z0-9._-]{1,64}$/;
+const BEARER = /^Bearer ([A-Za-z0-9._-]+)$/i;
+const CHALLENGE = 'Bearer realm="llm-router"';
 
 type RequestScope = { requestId: string; traceId?: string; startedAt: number };
 
@@ -47,11 +63,13 @@ function reject(
   scope: RequestScope,
   deps: HandlerDeps,
   reason: ErrorReason,
-  options: { allow?: string } = {},
+  options: { allow?: string; wwwAuthenticate?: string; retryAfterS?: number } = {},
+  fields: Partial<LogFields> = {},
 ): Response {
   const response = errorResponse(reason, scope.requestId, options);
   deps.log.error({
     ...logBase(scope),
+    ...fields,
     event: "request_failed",
     reason,
     status: response.status,
@@ -74,7 +92,17 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
       idleMs: read(TIMEOUT_VARIABLES.idleMs),
       totalMs: read(TIMEOUT_VARIABLES.totalMs),
     };
-    return { config: deps.config, gatewayOrigin, timeouts };
+    const issuerOrigin = parseIssuerOrigin(deps.getVariable("issuer_origin"));
+    const region = deps.getVariable("region") ?? "";
+    if (issuerOrigin === undefined || !REGION.test(region)) return undefined;
+    // Cache ages are whole seconds in the manifest; readMilliseconds only checks the digits.
+    const auth = {
+      issuerOrigin,
+      region,
+      freshMs: readMilliseconds(deps.getVariable, "key_cache_fresh_s", 300) * 1000,
+      staleMs: readMilliseconds(deps.getVariable, "key_cache_stale_s", 86_400) * 1000,
+    };
+    return { config: deps.config, gatewayOrigin, timeouts, auth };
   } catch (error) {
     if (error instanceof InvalidSetting) return undefined;
     throw error;
@@ -94,6 +122,91 @@ async function readChatRequest(request: Request) {
   return parsed.success ? parsed.data : "INVALID_REQUEST";
 }
 
+type Authenticated =
+  { ok: true; claims: TokenClaims; kid: string } | { ok: false; response: Response };
+
+// The token is checked before the body is read, so an unauthenticated caller never causes a
+// body read (M2 plan, global constraints).
+async function authenticate(
+  request: Request,
+  scope: RequestScope,
+  deps: HandlerDeps,
+  auth: AuthSettings,
+): Promise<Authenticated> {
+  const header = request.headers.get("authorization") ?? "";
+  const match = header.length <= MAX_AUTHORIZATION_BYTES ? BEARER.exec(header) : null;
+  if (match?.[1] === undefined) {
+    return {
+      ok: false,
+      response: reject(scope, deps, "AUTH_REQUIRED", { wwwAuthenticate: CHALLENGE }),
+    };
+  }
+  const keys = { unavailable: false };
+  const getKey = createKeyCache(auth, {
+    openStore: deps.openStore,
+    fetch: deps.fetch,
+    nowMs: deps.now,
+    log: (fields) => {
+      const line = { ...logBase(scope), ...fields };
+      if (fields.event === "key_cache_refreshed") deps.log.info(line);
+      else deps.log.error(line);
+    },
+  });
+  const result = await verifyToken(
+    match[1],
+    async (kid) => {
+      const key = await getKey(kid);
+      if (key === "unavailable") {
+        keys.unavailable = true;
+        return undefined;
+      }
+      return key;
+    },
+    {
+      issuer: deps.config.auth.issuer_id,
+      audience: deps.config.auth.audience,
+      region: auth.region,
+      nowS: Math.floor(deps.now() / 1000),
+    },
+  );
+  if (keys.unavailable) {
+    return { ok: false, response: reject(scope, deps, "AUTH_UNAVAILABLE", { retryAfterS: 2 }) };
+  }
+  if (!result.ok) {
+    const fields: Partial<LogFields> = { authFailure: result.failure };
+    if (result.kid !== undefined) fields.kid = result.kid;
+    return {
+      ok: false,
+      response: reject(
+        scope,
+        deps,
+        "TOKEN_INVALID",
+        { wwwAuthenticate: `${CHALLENGE}, error="invalid_token"` },
+        fields,
+      ),
+    };
+  }
+  const who = {
+    tenant: result.claims.tenant,
+    sub: result.claims.sub,
+    kid: result.kid,
+    jti: result.claims.jti,
+  };
+  if (!result.claims.scope.includes(CHAT_SCOPE)) {
+    return {
+      ok: false,
+      response: reject(
+        scope,
+        deps,
+        "INSUFFICIENT_SCOPE",
+        { wwwAuthenticate: `${CHALLENGE}, error="insufficient_scope", scope="${CHAT_SCOPE}"` },
+        who,
+      ),
+    };
+  }
+  return { ok: true, claims: result.claims, kid: result.kid };
+}
+
 async function handleChat(
   request: Request,
   scope: RequestScope,
@@ -103,20 +216,33 @@ async function handleChat(
   const settings = loadSettings(deps);
   if (settings === undefined) return reject(scope, deps, "CONFIG_INVALID");
 
+  const auth = await authenticate(request, scope, deps, settings.auth);
+  if (!auth.ok) {
+    await request.body?.cancel().catch(() => undefined);
+    return auth.response;
+  }
+  const who = {
+    tenant: auth.claims.tenant,
+    sub: auth.claims.sub,
+    kid: auth.kid,
+    jti: auth.claims.jti,
+  };
+
   const body = await readChatRequest(request);
-  if (typeof body === "string") return reject(scope, deps, body);
+  if (typeof body === "string") return reject(scope, deps, body, {}, who);
 
   const result = await runPipeline(
     STAGES,
-    { ...logBase(scope), tenantId: "anonymous", body },
+    { ...logBase(scope), tenantId: auth.claims.tenant, body },
     { config: settings.config },
   );
-  if (!result.ok) return reject(scope, deps, result.reason);
+  if (!result.ok) return reject(scope, deps, result.reason, {}, who);
   const decision = result.ctx.decision;
-  if (decision === undefined) return reject(scope, deps, "INTERNAL_ERROR");
+  if (decision === undefined) return reject(scope, deps, "INTERNAL_ERROR", {}, who);
 
   deps.log.info({
     ...logBase(scope),
+    ...who,
     event: "route_decided",
     tier: decision.tier,
     reason: decision.reason,

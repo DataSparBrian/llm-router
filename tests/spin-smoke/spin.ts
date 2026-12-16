@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, openSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 
@@ -42,11 +42,10 @@ export async function startSpinApp(
   for (const [name, value] of Object.entries(variables)) {
     env[`SPIN_VARIABLE_${name.toUpperCase()}`] = value;
   }
-  const child: ChildProcess = spawn(
-    "spin",
-    ["up", "--from", appDir, "--listen", `127.0.0.1:${String(port)}`],
-    { env, stdio: ["ignore", output, output] },
-  );
+  const runtimeConfig = join(appDir, "runtime-config.toml");
+  const args = ["up", "--from", appDir, "--listen", `127.0.0.1:${String(port)}`];
+  if (existsSync(runtimeConfig)) args.push("--runtime-config-file", runtimeConfig);
+  const child: ChildProcess = spawn("spin", args, { env, stdio: ["ignore", output, output] });
   const url = `http://127.0.0.1:${String(port)}`;
   await waitForHealth(url, child);
   return {
@@ -80,4 +79,35 @@ async function waitForHealth(url: string, child: ChildProcess): Promise<void> {
   }
   child.kill("SIGTERM");
   throw new Error("spin app did not become healthy within 60 s");
+}
+
+// Dev key material from `npm run gen:dev`.
+export function devKeys(file: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(join(ROOT, ".stack", "keys", file), "utf8")) as Record<
+    string,
+    unknown
+  >;
+}
+
+export async function startIssuer(): Promise<SpinApp> {
+  const signing = devKeys("signing.json") as { kid: string; privateJwk: object };
+  return startSpinApp("issuer", {
+    signing_key: JSON.stringify(signing.privateJwk),
+    signing_kid: signing.kid,
+  });
+}
+
+// A token for one of the dev clients, from a running issuer.
+export async function devToken(issuerUrl: string, client = "dev-client-a"): Promise<string> {
+  const secrets = devKeys("clients.json") as Record<string, string>;
+  const response = await fetch(`${issuerUrl}/oauth/token`, {
+    method: "POST",
+    headers: {
+      authorization: `Basic ${btoa(`${client}:${secrets[client] ?? ""}`)}`,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: "grant_type=client_credentials",
+  });
+  if (!response.ok) throw new Error(`token request failed: ${String(response.status)}`);
+  return ((await response.json()) as { access_token: string }).access_token;
 }
