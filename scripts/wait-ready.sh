@@ -11,6 +11,7 @@ urls=(
   "http://127.0.0.1:$ROUTER_PORT/healthz"
   "http://127.0.0.1:$ROUTER_NO_GATEWAY_PORT/healthz"
   "http://127.0.0.1:$ROUTER_NO_COLLECTOR_PORT/healthz"
+  "http://127.0.0.1:$ROUTER_NO_ISSUER_PORT/healthz"
   "http://127.0.0.1:$JAEGER_QUERY_PORT/"
 )
 deadline=$((SECONDS + 60))

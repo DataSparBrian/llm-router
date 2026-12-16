@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { signToken } from "@llm-router/auth/jws";
+import { parseRouterConfig } from "@llm-router/contracts";
 
 // Addresses of the stack started by scripts/stack-up.sh; same variables and defaults as
 // scripts/stack-env.sh.
@@ -14,6 +18,8 @@ export const ROUTER_NO_GATEWAY = local(env("ROUTER_NO_GATEWAY_PORT", "3002"));
 export const ROUTER_NO_COLLECTOR = local(env("ROUTER_NO_COLLECTOR_PORT", "3003"));
 export const JAEGER = local(env("JAEGER_QUERY_PORT", "16686"));
 export const ISSUER = local(env("ISSUER_PORT", "3004"));
+export const ROUTER_NO_ISSUER = local(env("ROUTER_NO_ISSUER_PORT", "3005"));
+export const KEY_CACHE_FRESH_S = Number(env("KEY_CACHE_FRESH_S", "2"));
 const LOG_DIR = join(ROOT, env("STACK_DIR", ".stack"), "logs");
 
 export const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
@@ -44,27 +50,85 @@ export function devKeys(file: string): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
+// A new token from the stack's issuer for one of the dev clients.
+export async function requestToken(client = "dev-client-a"): Promise<string> {
+  const secrets = devKeys("clients.json") as Record<string, string>;
+  const response = await fetch(`${ISSUER}/oauth/token`, {
+    method: "POST",
+    headers: {
+      authorization: `Basic ${btoa(`${client}:${secrets[client] ?? ""}`)}`,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: "grant_type=client_credentials",
+  });
+  if (!response.ok) throw new Error(`token request failed: ${String(response.status)}`);
+  return ((await response.json()) as { access_token: string }).access_token;
+}
+
 const tokens = new Map<string, Promise<string>>();
 
-// A token from the stack's issuer for one of the dev clients, fetched once per test file.
+// The same, fetched once per test file.
 export function token(client = "dev-client-a"): Promise<string> {
   let pending = tokens.get(client);
   if (pending === undefined) {
-    const secrets = devKeys("clients.json") as Record<string, string>;
-    pending = fetch(`${ISSUER}/oauth/token`, {
-      method: "POST",
-      headers: {
-        authorization: `Basic ${btoa(`${client}:${secrets[client] ?? ""}`)}`,
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: "grant_type=client_credentials",
-    }).then(async (response) => {
-      if (!response.ok) throw new Error(`token request failed: ${String(response.status)}`);
-      return ((await response.json()) as { access_token: string }).access_token;
-    });
+    pending = requestToken(client);
     tokens.set(client, pending);
   }
   return pending;
+}
+
+type SigningKeyFile = { kid: string; privateJwk: JsonWebKey; publicJwk: JsonWebKey };
+
+// Signs a token directly with a key file from .stack/keys (or any Ed25519 private JWK), for
+// tokens the issuer would never hand out: expired ones, or ones signed with an unpublished key.
+export async function signedToken(
+  signer: { kid: string; privateJwk: JsonWebKey },
+  claims: { iat?: number; exp?: number } = {},
+): Promise<string> {
+  // The issuer and audience the router was built with (gen-config writes this file).
+  const { auth } = parseRouterConfig(
+    readFileSync(join(ROOT, "apps", "router", "config", "router.yaml"), "utf8"),
+  );
+  const nowS = Math.floor(Date.now() / 1000);
+  const key = await crypto.subtle.importKey("jwk", signer.privateJwk, "Ed25519", false, ["sign"]);
+  return signToken(
+    {
+      iss: auth.issuer_id,
+      aud: auth.audience,
+      sub: "dev-client-a",
+      tenant: "dev-tenant-a",
+      scope: "chat",
+      region: env("REGION", "region-a"),
+      iat: claims.iat ?? nowS,
+      exp: claims.exp ?? nowS + 300,
+      jti: randomUUID(),
+    },
+    signer.kid,
+    key,
+  );
+}
+
+export const signingKeyFile = (file: "signing.json" | "next.json") =>
+  devKeys(file) as SigningKeyFile;
+
+export function kidOf(token: string): string {
+  const header = token.split(".")[0] ?? "";
+  return (JSON.parse(Buffer.from(header, "base64url").toString("utf8")) as { kid: string }).kid;
+}
+
+// Runs scripts/issuer.sh (stop, or start with a signer and an optional publish-next).
+export function issuer(...args: string[]): void {
+  execFileSync(join(ROOT, "scripts", "issuer.sh"), args, { stdio: "pipe" });
+}
+
+// Retries until check returns true or the time runs out; returns whether it succeeded.
+export async function eventually(check: () => Promise<boolean>, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+  return false;
 }
 
 // Sends a chat request with a valid token unless headers set authorization themselves.

@@ -1,6 +1,6 @@
 # Runbook: local stack
 
-The local stack is the mock provider, the provider gateway and three edge routers, run under Spin on one machine, with Jaeger for traces. CI runs the same stack (`integration` job). Nothing here talks to a real model.
+The local stack is the mock provider, the token issuer, the provider gateway and four edge routers, run under Spin on one machine, with Jaeger for traces. CI runs the same stack (`integration` job). Nothing here talks to a real model.
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ The local stack is the mock provider, the provider gateway and three edge router
 ## Start
 
 ```sh
-npm run gen:config                                  # writes apps/*/config/*.yaml from config/example.yaml
+npm run gen:dev                                     # dev keys in .stack/keys, then apps/*/config/*.yaml
 npm run build                                       # builds both Wasm components
 docker compose -f deploy/local/compose.yaml up -d   # Jaeger: OTLP 4318, UI and API 16686
 scripts/stack-up.sh
@@ -25,23 +25,39 @@ scripts/wait-ready.sh                               # waits up to 60 s, exits 1 
 | router | 3000 | `.stack/logs/router.log` |
 | router whose gateway is unreachable | 3002 | `.stack/logs/router-no-gateway.log` |
 | router whose trace collector is unreachable | 3003 | `.stack/logs/router-no-collector.log` |
+| token issuer | 3004 | `.stack/logs/issuer.log` |
+| router whose issuer is unreachable, own empty key cache | 3005 | `.stack/logs/router-no-issuer.log` |
 
-Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s.
+Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
+
+`npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, and two clients (`dev-client-a` in `region-a`, `dev-client-b` in `region-b`) with their secrets in `.stack/keys/clients.json`. `.stack` is git-ignored. Rebuild after it (`npm run build`): the client list is part of the issuer's built config.
 
 ## Health checks
 
 ```sh
 curl -s localhost:3000/healthz    # {"status":"ok"} from the router
 curl -s localhost:3001/healthz    # {"status":"ok"} from the gateway
+curl -s localhost:3004/healthz    # {"status":"ok"} from the issuer
 curl -s localhost:8090/__control/stats   # {"chat_requests":..,"faults_fired":..,"armed":..}
 ```
 
 The config file is validated when each app is built (ADR 0014), so a running app always has a valid config; edit `config/local.yaml`, then rerun `npm run gen:config` and `npm run build`. `/healthz` does not read Spin variables, so a healthy answer does not prove the origins and timeouts are valid; a chat request does.
 
+## Get a token
+
+```sh
+SECRET=$(node -p 'require("./.stack/keys/clients.json")["dev-client-a"]')
+TOKEN=$(curl -s localhost:3004/oauth/token -u "dev-client-a:$SECRET" \
+  -d grant_type=client_credentials | node -p 'JSON.parse(require("fs").readFileSync(0)).access_token')
+```
+
+The token lasts 15 minutes (`expires_in` in the answer); clients keep it until then rather than asking per request. A wrong secret is 401 `invalid_client`, logged by the issuer as `request_failed` with status 401; the log never holds the secret or the token.
+
 ## Send a request
 
 ```sh
 curl -sN localhost:3000/v1/chat/completions \
+  -H "authorization: Bearer $TOKEN" \
   -H 'x-request-id: manual-test-0001' \
   -d '{"messages":[{"role":"user","content":"hello"}],"stream":true}'
 ```
@@ -54,7 +70,7 @@ Send a `traceparent` with a trace id you choose (32 lowercase hex digits), then 
 
 ```sh
 TRACE=$(openssl rand -hex 16)
-curl -s -o /dev/null localhost:3000/v1/chat/completions \
+curl -s -o /dev/null localhost:3000/v1/chat/completions -H "authorization: Bearer $TOKEN" \
   -H "traceparent: 00-$TRACE-$(openssl rand -hex 8)-01" \
   -d '{"messages":[{"role":"user","content":"hello"}],"stream":true}'
 sleep 2
@@ -78,9 +94,56 @@ docker compose -f deploy/local/compose.yaml down
 
 Logs stay in `.stack/logs` until the next `stack-up.sh` overwrites them.
 
+## Tokens and keys
+
+What a refused request looks like: no or malformed `Authorization` is 401 `AUTH_REQUIRED`; a token that fails verification is 401 `TOKEN_INVALID` with `WWW-Authenticate: Bearer realm="llm-router", error="invalid_token"`, and the router log's `authFailure` gives the cause (`expired`, `bad_signature`, `unknown_kid`, `wrong_region`, ...); a token without the `chat` scope is 403 `INSUFFICIENT_SCOPE`. The router never reads the body of a refused request. A call to the gateway that the router did not sign is 401 `ASSERTION_INVALID`, cause in the gateway log's `assertionFailure`.
+
+### Rotate the signing key
+
+The router caches the issuer's public keys (ADR 0017) and refreshes them at most every 30 s, and only once its copy is older than `key_cache_fresh_s`. So publish the next key first and wait at least `key_cache_fresh_s` plus 30 s before signing with it:
+
+```sh
+scripts/issuer.sh start current publish-next   # 1. publish next.json's public key
+sleep 32                                       #    production: key_cache_fresh_s (300 s) + 30 s
+scripts/issuer.sh start next                   # 2. sign with next.json
+```
+
+Tokens signed with the old key keep working until they expire, because the old key stays published: in this stack `gen-keys.ts` lists it under `issuer.previous_public_keys`; in production, move the old public key there when you switch, and remove it once the longest token lifetime (`max_lifetime_s`) has passed. `tests/integration/auth.test.ts` runs this drill on every CI run.
+
+### Issuer down
+
+Routers keep verifying with their cached keys for `key_cache_stale_s` (here 30 s, production 24 h) and log `key_cache_stale` once their copy is older than `key_cache_fresh_s`, and `key_cache_refresh_failed` for each refresh that fails. Clients cannot get new tokens, so traffic continues only as long as their tokens last. Once the cache is older than `key_cache_stale_s`, or for a router that never fetched keys, chat requests are 503 `AUTH_UNAVAILABLE` with `Retry-After: 2`; the router on 3005 shows that state permanently. Restart the issuer with `scripts/issuer.sh start current`; routers pick its keys up on their next refresh.
+
+```sh
+scripts/issuer.sh stop
+grep -c key_cache_stale .stack/logs/router.log
+```
+
+### Purge the key cache
+
+Use it after removing a key that must stop working at once (a leaked key): the next request fetches the keys again from the issuer.
+
+```sh
+scripts/stack-down.sh
+rm -f apps/router/.spin/auth-keys.db     # the routers' key-value store (runtime-config.toml)
+scripts/stack-up.sh && scripts/wait-ready.sh
+```
+
+In production, delete the `jwks` entry from the `auth-keys` store instead of the file.
+
+### Warm the cache after a deploy
+
+A router with an empty cache fetches the keys on its first chat request, so that request waits for the issuer (at most 2 s). Send one request with a valid token through each new router before moving traffic to it, then check its log for `key_cache_refreshed`:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' localhost:3000/v1/chat/completions \
+  -H "authorization: Bearer $TOKEN" -d '{"messages":[{"role":"user","content":"warm-up"}]}'
+grep -c key_cache_refreshed .stack/logs/router.log
+```
+
 ## What each fault looks like
 
-Arm a fault for the next chat request with `curl -s -X POST localhost:8090/__control/next-fault -d '{"mode":"<mode>"}'`. A fault that does not apply to the next request (for example `stall` on a `stream:false` request) is not used: the mock answers that request with 409, which the client sees as 502 `UPSTREAM_ERROR`, and the fault stays armed (`armed` in `/__control/stats`). Reset with `POST /__control/reset`. Observed on the stack above, 2026-12-15 (timings for `stream:true`):
+These examples and the curl commands below need a token in `$TOKEN` (see "Get a token"). Arm a fault for the next chat request with `curl -s -X POST localhost:8090/__control/next-fault -d '{"mode":"<mode>"}'`. A fault that does not apply to the next request (for example `stall` on a `stream:false` request) is not used: the mock answers that request with 409, which the client sees as 502 `UPSTREAM_ERROR`, and the fault stays armed (`armed` in `/__control/stats`). Reset with `POST /__control/reset`. Observed on the stack above, 2026-12-15 (timings for `stream:true`):
 
 | Mode | Request | Client sees | Gateway log | Router log | Trace |
 |---|---|---|---|---|---|

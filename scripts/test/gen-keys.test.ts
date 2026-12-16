@@ -25,3 +25,9 @@ test("a generated signing key has a valid public JWK and a private member only i
   expect(key.privateJwk).toHaveProperty("d");
   expect(key.publicJwk).not.toHaveProperty("d");
 });
+
+test("the stack config lists the current key as previous, so it outlives a rotation drill", () => {
+  const key = signingKey("kid-1");
+  const issuer = parseIssuerConfig(stackConfig(example, {}, [key.publicJwk]));
+  expect(issuer.previous_public_keys.map((jwk) => jwk.kid)).toEqual(["kid-1"]);
+});

@@ -6,6 +6,7 @@
 : "${ROUTER_NO_GATEWAY_PORT:=3002}"   # router whose gateway_origin points at nothing
 : "${ROUTER_NO_COLLECTOR_PORT:=3003}" # router whose trace collector points at nothing
 : "${ISSUER_PORT:=3004}"
+: "${ROUTER_NO_ISSUER_PORT:=3005}"    # router whose issuer_origin points at nothing
 : "${REGION:=region-a}"
 : "${GATEWAY_AUDIENCE:=llm-router-gateway}"
 : "${UNUSED_PORT:=3999}"              # nothing may listen here
@@ -29,4 +30,4 @@ else
   : "${KEY_CACHE_FRESH_S:=2}" "${KEY_CACHE_STALE_S:=30}"
 fi
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \
-  ISSUER_PORT REGION GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR
+  ISSUER_PORT ROUTER_NO_ISSUER_PORT REGION GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR
