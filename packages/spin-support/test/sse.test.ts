@@ -1,16 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { isEventStream, watchSse } from "../src/sse.ts";
-import { BREAK, HANG, readText, scripted } from "../src/testing.ts";
+import { isEventStream, watchSse, type WatchOptions } from "../src/sse.ts";
+import { BREAK, HANG, readText, scripted, type Step } from "../src/testing.ts";
 
 const ERROR_EVENT = 'data: {"error":{"code":"TEST_ERROR"}}\n\n';
+const UPSTREAM_ERROR = 'data: {"error":{"message":"PROVIDER-DETAIL"}}\n\n';
 
-function watch(steps: Parameters<typeof scripted>[0], idleMs = 1000, endOnErrorEvent = false) {
+function watch(
+  steps: Step[],
+  idleMs = 1000,
+  upstreamErrorEvent: WatchOptions["upstreamErrorEvent"] = "replace",
+) {
   const upstream = scripted(steps);
   const onEnd = vi.fn();
   const stream = watchSse(upstream.stream, {
     idleMs,
     errorEvent: ERROR_EVENT,
-    endOnErrorEvent,
+    upstreamErrorEvent,
     onEnd,
   });
   return { stream, upstream: upstream.state, onEnd };
@@ -27,7 +32,7 @@ describe("isEventStream", () => {
 });
 
 describe("watchSse", () => {
-  it("passes chunks through byte for byte and ends cleanly after [DONE]", async () => {
+  it("relays events unchanged and ends cleanly after [DONE]", async () => {
     const chunks = ['data: {"a":1}\n\n', 'data: {"b":"é"}\n\n', "data: [DONE]\n\n"];
     const { stream, onEnd } = watch(chunks);
     expect(await readText(stream)).toBe(chunks.join(""));
@@ -45,20 +50,37 @@ describe("watchSse", () => {
       },
     });
     const output = new Uint8Array(
-      await new Response(watchSse(source, { idleMs: 1000, errorEvent: ERROR_EVENT })).arrayBuffer(),
+      await new Response(
+        watchSse(source, { idleMs: 1000, errorEvent: ERROR_EVENT, upstreamErrorEvent: "replace" }),
+      ).arrayBuffer(),
     );
     expect(output).toEqual(bytes);
   });
 
-  it("recognises [DONE] split across two chunks", async () => {
-    const { stream, onEnd } = watch(['data: {"a":1}\n\n', "data: [DO", "NE]\n\n"]);
+  it("reassembles events split across chunks, including [DONE]", async () => {
+    const { stream, onEnd } = watch(['data: {"a"', ":1}\n", "\ndata: [DO", "NE]\n\n"]);
     expect(await readText(stream)).toBe('data: {"a":1}\n\ndata: [DONE]\n\n');
     expect(onEnd).toHaveBeenCalledWith("completed");
   });
 
-  it("recognises [DONE] without the optional space and with CRLF line endings", async () => {
-    const { stream, onEnd } = watch(["data:[DONE]\r\n\r\n"]);
-    expect(await readText(stream)).toBe("data:[DONE]\r\n\r\n");
+  it("accepts [DONE] without the optional space and with CRLF line endings", async () => {
+    const { stream, onEnd } = watch(["data: 1\r\n\r\n", "data:[DONE]\r\n\r\n"]);
+    expect(await readText(stream)).toBe("data: 1\r\n\r\ndata:[DONE]\r\n\r\n");
+    expect(onEnd).toHaveBeenCalledWith("completed");
+  });
+
+  it("accepts a final [DONE] that has no blank line after it", async () => {
+    const { stream, onEnd } = watch(["data: 1\n\n", "data: [DONE]"]);
+    expect(await readText(stream)).toBe("data: 1\n\ndata: [DONE]");
+    expect(onEnd).toHaveBeenCalledWith("completed");
+  });
+
+  it("closes at [DONE] even when the upstream keeps its connection open", async () => {
+    const { stream, upstream, onEnd } = watch(["data: [DONE]\n\n", HANG], 5000);
+    const started = Date.now();
+    expect(await readText(stream)).toBe("data: [DONE]\n\n");
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(upstream.cancelled).toBe(true);
     expect(onEnd).toHaveBeenCalledWith("completed");
   });
 
@@ -73,9 +95,9 @@ describe("watchSse", () => {
     expect(await readText(stream)).toBe(`data: {"c":"data: [DONE]"}\n\n${ERROR_EVENT}`);
   });
 
-  it("closes a partial event before appending the error event", async () => {
+  it("drops a partial event left when the upstream ends", async () => {
     const { stream } = watch(['data: {"a":1}\n\ndata: {"b"']);
-    expect(await readText(stream)).toBe(`data: {"a":1}\n\ndata: {"b"\n\n${ERROR_EVENT}`);
+    expect(await readText(stream)).toBe(`data: {"a":1}\n\n${ERROR_EVENT}`);
   });
 
   it("appends the error event when the upstream connection breaks", async () => {
@@ -85,7 +107,7 @@ describe("watchSse", () => {
   });
 
   it("on an idle gap, appends the error event, closes and cancels the upstream", async () => {
-    const { stream, upstream, onEnd } = watch(['data: {"a":1}\n\n', HANG], 30);
+    const { stream, upstream, onEnd } = watch(['data: {"a":1}\n\n', HANG], 50);
     const started = Date.now();
     expect(await readText(stream)).toBe(`data: {"a":1}\n\n${ERROR_EVENT}`);
     expect(Date.now() - started).toBeLessThan(1000);
@@ -94,15 +116,9 @@ describe("watchSse", () => {
   });
 
   it("does not time out while chunks keep arriving within the idle limit", async () => {
-    const { stream, onEnd } = watch(["data: 1\n\n", 20, "data: 2\n\n", 20, "data: [DONE]\n\n"], 60);
+    const steps: Step[] = ["data: 1\n\n", 20, "data: 2\n\n", 20, "data: [DONE]\n\n"];
+    const { stream, onEnd } = watch(steps, 400);
     expect(await readText(stream)).toBe("data: 1\n\ndata: 2\n\ndata: [DONE]\n\n");
-    expect(onEnd).toHaveBeenCalledWith("completed");
-  });
-
-  it("closes cleanly when the upstream goes idle after [DONE]", async () => {
-    const { stream, upstream, onEnd } = watch(["data: [DONE]\n\n", HANG], 30);
-    expect(await readText(stream)).toBe("data: [DONE]\n\n");
-    expect(upstream.cancelled).toBe(true);
     expect(onEnd).toHaveBeenCalledWith("completed");
   });
 
@@ -115,23 +131,24 @@ describe("watchSse", () => {
     expect(onEnd).toHaveBeenCalledExactlyOnceWith("client_cancelled");
   });
 
-  describe("endOnErrorEvent", () => {
-    const upstreamError = 'data: {"error":{"code":"UPSTREAM_ERROR"}}\n\n';
-
-    it("by default still appends its own event after an upstream error event", async () => {
-      const { stream, onEnd } = watch(["data: 1\n\n", upstreamError]);
-      expect(await readText(stream)).toBe(`data: 1\n\n${upstreamError}${ERROR_EVENT}`);
-      expect(onEnd).toHaveBeenCalledWith("upstream_error");
+  describe("an upstream error event", () => {
+    it('with "replace", is not relayed: the stream ends with our own error event', async () => {
+      const { stream, onEnd } = watch(["data: 1\n\n", UPSTREAM_ERROR, "data: [DONE]\n\n"]);
+      const text = await readText(stream);
+      expect(text).toBe(`data: 1\n\n${ERROR_EVENT}`);
+      expect(text).not.toContain("PROVIDER-DETAIL");
+      expect(onEnd).toHaveBeenCalledExactlyOnceWith("upstream_error");
     });
 
-    it("when set, treats an upstream error event as the end and appends nothing", async () => {
-      const { stream, onEnd } = watch(["data: 1\n\n", upstreamError], 1000, true);
-      expect(await readText(stream)).toBe(`data: 1\n\n${upstreamError}`);
-      expect(onEnd).toHaveBeenCalledWith("completed");
+    it('with "end", is relayed unchanged and ends the stream at once', async () => {
+      const { stream, upstream, onEnd } = watch(["data: 1\n\n", UPSTREAM_ERROR, HANG], 5000, "end");
+      expect(await readText(stream)).toBe(`data: 1\n\n${UPSTREAM_ERROR}`);
+      expect(upstream.cancelled).toBe(true);
+      expect(onEnd).toHaveBeenCalledExactlyOnceWith("ended_with_error_event");
     });
 
-    it("when set, does not take error text inside event data for the end", async () => {
-      const { stream } = watch(['data: {"c":"data: {\\"error\\":1}"}\n\n'], 1000, true);
+    it("is not confused with error text inside event data", async () => {
+      const { stream } = watch(['data: {"c":"data: {\\"error\\":1}"}\n\n'], 1000, "end");
       expect(await readText(stream)).toContain(ERROR_EVENT);
     });
   });

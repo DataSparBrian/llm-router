@@ -1,11 +1,9 @@
 import {
   ChatRequestSchema,
-  ConfigError,
   HEADER,
   MAX_REQUEST_BODY_BYTES,
   errorResponse,
   isValidRequestId,
-  parseRouterConfig,
   traceIdFromTraceparent,
   type ErrorReason,
   type LogFields,
@@ -20,7 +18,7 @@ import { serve, type Timeouts } from "./serve.ts";
 import { STAGES } from "./stages/index.ts";
 
 export type HandlerDeps = {
-  readConfig: () => string;
+  config: RouterConfig; // validated at build time and embedded (ADR 0014)
   getVariable: (name: string) => string | null;
   fetch: typeof fetch;
   log: Logger;
@@ -62,17 +60,11 @@ function reject(
   return response;
 }
 
-// A missing or invalid config file, gateway origin or timeout is CONFIG_INVALID; any other
-// failure (for example the host failing a variable lookup) propagates as INTERNAL_ERROR.
+// A missing or invalid gateway origin or timeout variable is CONFIG_INVALID; any other failure
+// (for example the host failing a variable lookup) propagates as INTERNAL_ERROR. The routing
+// config itself cannot be invalid here: it is validated when the component is built.
 function loadSettings(deps: HandlerDeps): Settings | undefined {
-  let text: string;
   try {
-    text = deps.readConfig();
-  } catch {
-    return undefined;
-  }
-  try {
-    const config = parseRouterConfig(text);
     const gatewayOrigin = parseOrigin(deps.getVariable("gateway_origin"));
     if (gatewayOrigin === undefined) return undefined;
     const read = (setting: { name: string; fallback: number }) =>
@@ -82,9 +74,9 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
       idleMs: read(TIMEOUT_VARIABLES.idleMs),
       totalMs: read(TIMEOUT_VARIABLES.totalMs),
     };
-    return { config, gatewayOrigin, timeouts };
+    return { config: deps.config, gatewayOrigin, timeouts };
   } catch (error) {
-    if (error instanceof ConfigError || error instanceof InvalidSetting) return undefined;
+    if (error instanceof InvalidSetting) return undefined;
     throw error;
   }
 }

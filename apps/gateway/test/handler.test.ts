@@ -1,27 +1,25 @@
 import { MAX_REQUEST_BODY_BYTES, errorBody } from "@llm-router/contracts";
-import { stringify } from "yaml";
 import { describe, expect, it, vi } from "vitest";
 import { handleRequest, readTimeouts, type HandlerDeps } from "../src/handler.ts";
 import { CONFIG, PROMPT_MARKER, SSE_OK, captureLog, readText, sseResponse } from "./helpers.ts";
 
 const CHAT = "http://gateway.test/v1/tiers/small/chat/completions";
-const CONFIG_YAML = stringify({ gateway: CONFIG });
 
 function setup(overrides: Partial<HandlerDeps> = {}) {
   const capture = captureLog();
   const fetchStub = vi.fn(() => Promise.resolve(sseResponse(SSE_OK).response));
-  const readConfig = vi.fn(() => CONFIG_YAML);
   const variables: Record<string, string> = { tier_small_origin: "http://mock.test:8090" };
+  const getVariable = vi.fn((name: string) => variables[name] ?? null);
   const deps: HandlerDeps = {
-    readConfig,
-    getVariable: (name) => variables[name] ?? null,
+    config: CONFIG,
+    getVariable,
     fetch: fetchStub,
     log: capture.log,
     newId: () => "generated-id-0001",
     now: () => 0,
     ...overrides,
   };
-  return { deps, capture, fetchStub, readConfig };
+  return { deps, capture, fetchStub, getVariable };
 }
 
 const chat = (body: unknown, headers: Record<string, string> = {}) =>
@@ -66,12 +64,12 @@ describe("readTimeouts", () => {
 });
 
 describe("handleRequest", () => {
-  it("answers GET /healthz without reading the config", async () => {
-    const { deps, readConfig } = setup();
+  it("answers GET /healthz without reading any setting", async () => {
+    const { deps, getVariable } = setup();
     const response = await handleRequest(new Request("http://gateway.test/healthz"), deps);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
-    expect(readConfig).not.toHaveBeenCalled();
+    expect(getVariable).not.toHaveBeenCalled();
   });
 
   it("returns 405 with Allow for a wrong method on a known path", async () => {
@@ -108,25 +106,6 @@ describe("handleRequest", () => {
       await expectError(response, 404, "UNKNOWN_TIER", "generated-id-0001");
     }
     expect(fetchStub).not.toHaveBeenCalled();
-  });
-
-  it("returns 500 CONFIG_INVALID when the config cannot be read or is invalid", async () => {
-    const cases: HandlerDeps["readConfig"][] = [
-      () => {
-        throw new Error("file is not mounted");
-      },
-      () => "gateway: [",
-      () => "gateway: { tiers: { small: { model: x } } }",
-    ];
-    for (const readConfig of cases) {
-      const { deps } = setup({ readConfig });
-      await expectError(
-        await handleRequest(chat(VALID), deps),
-        500,
-        "CONFIG_INVALID",
-        "generated-id-0001",
-      );
-    }
   });
 
   it("returns 500 CONFIG_INVALID when a timeout variable is invalid", async () => {

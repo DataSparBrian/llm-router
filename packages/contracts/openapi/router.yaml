@@ -3,7 +3,7 @@ info:
   title: llm-router edge router
   version: 0.1.0
   description: >-
-    Public API. Accepts the documented subset of the OpenAI chat-completions request. Every response carries x-request-id and x-llm-router-reason; successful responses also carry x-llm-router-tier. Errors use one body shape with a fixed message per reason. Each response lists its possible reasons in x-reasons. The ChatRequest schema is generated from the zod schema by scripts/gen-openapi.ts; do not edit it by hand.
+    Public API. Accepts the documented subset of the OpenAI chat-completions request. Every response except /healthz carries x-request-id and x-llm-router-reason; successful responses also carry x-llm-router-tier. Errors use one body shape with a fixed message per reason. Each response lists its possible reasons in x-reasons. The ChatRequest schema is generated from the zod schema by scripts/gen-openapi.ts; do not edit it by hand.
 paths:
   /v1/chat/completions:
     post:

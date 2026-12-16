@@ -10,7 +10,9 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 
 **Tech stack (exact pins):** TypeScript 6.0.3 workspace-wide (typescript-eslint 8.76.0 supports `<6.1.0`; the Spin template's TypeScript 7 is replaced), Spin 4.x (exact version pinned in CI at Task 1), `@spinframework/build-tools` 2.1.3, `@spinframework/wasi-http-proxy` 2.0.0, `@spinframework/spin-variables` 1.0.1, file reading through `wasi:filesystem` directly in `packages/spin-support` (the spike showed `@spinframework/wasi-ext` needs a plugin that injects Node.js shims; see `docs/results/spin-spike.md`), zod 4.6.7 (boundary validation, `jitless` mode in Wasm), yaml 2.9.1, vitest 5.1.2, eslint 10.17.0, typescript-eslint 8.76.0, prettier 3.10.3, Node.js 24 LTS in CI plus a Node 22 compatibility job (22.18+ locally, for type stripping), Jaeger v2.23.0 all-in-one, k6 v2.4.0.
 
-**Workspace package names:** `@llm-router/contracts`, `@llm-router/mock-provider`, `@llm-router/spin-support` (Spin-only helpers such as `readMountedFile`, exercised by the Spin smoke tests), `@llm-router/gateway`, `@llm-router/router`.
+**Workspace package names:** `@llm-router/contracts`, `@llm-router/mock-provider`, `@llm-router/spin-support` (Spin-only helpers, exercised by the Spin smoke tests), `@llm-router/gateway`, `@llm-router/router`.
+
+**Amendment after the first Task 9 baseline (2026-12-15, owner decision on issue #13):** config is validated at build time and embedded in each app (ADR 0014); the mounted-file reader is removed. Task 5–8 text below that mentions mounted files describes the original build.
 
 **Amendment after the Task 4 spike (2026-12-15):** outbound deadlines are races, mounted files are read through `wasi:filesystem` directly, and the provisional router-added p95 time-to-first-byte target is 25 ms. Evidence: `docs/results/spin-spike.md`.
 
@@ -25,12 +27,12 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 - No hostnames, IP addresses, keys or account identifiers in the repository. Real values live in untracked `config/local.yaml` or Spin variables supplied at run time.
 - No prompt or response text in any log line, at any level, from either app.
 - Every external input is validated with a zod schema at the boundary before use. Types are derived with `z.infer`, never written by hand alongside a schema.
-- Every router and gateway response carries `x-request-id` and `x-llm-router-reason`; router success responses also carry `x-llm-router-tier`.
+- Every router and gateway response except `/healthz` carries `x-request-id` and `x-llm-router-reason`; router success responses also carry `x-llm-router-tier`.
 - Every error response uses one body shape: `{"error":{"code":"<REASON>","message":"<fixed text for that code>","request_id":"<id>"}}`. The message is fixed per code and never echoes input or upstream text. A mid-stream SSE error event carries the same object: `data: {"error":{...}}`.
 - Request body limit for both apps: `MAX_REQUEST_BODY_BYTES` (1 MiB, 1,048,576 bytes), exported by contracts; no app writes the number itself. Both read the body with `readBodyText` from `packages/spin-support`, which stops one chunk past the limit, refuses an over-limit Content-Length without reading, and refuses invalid UTF-8 (400 `INVALID_REQUEST`) so a body cannot grow when the router re-encodes it.
 - Outbound deadlines are enforced by racing `fetch()` against a timer; `AbortController` does not interrupt a pending `fetch` in Spin (spike item 5). Idle timeouts race `reader.read()` against a timer.
 - Timeouts are Spin variables with these defaults: gateway `upstream_headers_timeout_ms` 10000 and `upstream_idle_timeout_ms` 30000 (streaming); gateway `upstream_total_timeout_ms` 120000 (`stream:false`, where the gateway reads the whole upstream body, checks it parses as JSON, then returns it); router `gateway_headers_timeout_ms` 12000 and `gateway_idle_timeout_ms` 35000 (streaming; added in Task 7, so the router ends a broken or silent gateway stream with an SSE error event, since spike item 12 showed a break otherwise reaches the client as a clean close) and `gateway_total_timeout_ms` 125000 (`stream:false`). Each router timeout is above the matching gateway one. CI overrides them with short values to run fault tests end to end.
-- Both apps read their config per request (Spin creates a new instance per request for these components); the cost is included in the Task 9 baseline.
+- Both apps parse and validate their config at build time and embed it (ADR 0014, amendment after the first Task 9 baseline); an invalid config fails the build. Spin variables are still read per request.
 - Deferred, not forgotten: pre-first-token retry and tier fallback (ADR 0008) are M7; service-to-service authentication of router → gateway is M2.
 - Code style: plain names, small functions, no clever one-liners (CLAUDE.md).
 
@@ -47,11 +49,11 @@ Both OpenAPI files and all tests use this table. A contract test checks that eve
 | `UNKNOWN_TIER` | 404 | gateway | Tier not in gateway config |
 | `METHOD_NOT_ALLOWED` | 405 | router, gateway | Wrong method on a known path |
 | `BODY_TOO_LARGE` | 413 | router, gateway | Body over `MAX_REQUEST_BODY_BYTES` (gateway added after Task 5 review) |
-| `CONFIG_INVALID` | 500 | router, gateway | Mounted config missing or fails its schema |
+| `CONFIG_INVALID` | 500 | router, gateway | A required Spin variable (origin or timeout) is missing or invalid; the config file itself is validated at build time (ADR 0014) |
 | `INTERNAL_ERROR` | 500 | router, gateway | Anything unexpected |
 | `UPSTREAM_ERROR` | 502 | gateway (router passes it through) | Provider non-2xx, no headers in time, total deadline passed, or (as an SSE error event) stream broken or idle |
 | `GATEWAY_UNAVAILABLE` | 502 | router | Gateway unreachable, no headers in time, no complete answer in time, or (as an SSE error event) the gateway stream broke or went idle |
-| `GATEWAY_ERROR` | 502 | router | Gateway answered with any non-2xx other than 502 `UPSTREAM_ERROR` |
+| `GATEWAY_ERROR` | 502 | router | Gateway answered with any non-2xx other than 502 `UPSTREAM_ERROR`, or a 2xx that is not the expected stream or JSON |
 | `NO_ALLOWED_TIER` | 503 | router | Data class allows no tier |
 
 Provider error bodies are never relayed. Health endpoints: `GET /healthz` on both apps returns 200 `{"status":"ok"}` without reading config.
@@ -86,21 +88,20 @@ packages/contracts/
 packages/mock-provider/
   src/server.ts                 OpenAI-compatible fake with a control endpoint for faults
 apps/gateway/
-  spin.toml, build.mjs, package.json
+  spin.toml, build.js, package.json
   config/                       generated, gitignored
   src/index.ts                  thin HTTP handler
   src/forward.ts                forwarding logic, testable without Spin
-  src/stream.ts                 SSE watcher and idle-timeout race
 apps/router/
-  spin.toml, build.mjs, package.json
+  spin.toml, build.js, package.json
   config/                       generated, gitignored
   src/index.ts                  thin HTTP handler
   src/pipeline.ts
   src/stages/gate.ts, lookups.ts, judge.ts, decide.ts
   src/serve.ts
-scripts/gen-config.mjs          splits config/example.yaml or config/local.yaml into each app's config/
-scripts/gen-openapi.mjs         writes the ChatRequest JSON Schema into both OpenAPI files
-scripts/stack-up.sh, stack-down.sh, wait-ready.sh
+scripts/gen-config.ts          splits config/example.yaml or config/local.yaml into each app's config/
+scripts/gen-openapi.ts         writes the ChatRequest JSON Schema into both OpenAPI files
+scripts/stack-env.sh, stack-up.sh, stack-down.sh, wait-ready.sh, bench.sh
 deploy/local/compose.yaml       Jaeger all-in-one
 tests/spin-smoke/               spin up smoke tests per app
 tests/integration/              end-to-end tests
@@ -187,14 +188,14 @@ Each parser validates only its own top-level section, rejects unknown keys insid
 - [x] **Step 3:** `codes.test.ts`: `errorResponse("UPSTREAM_ERROR", "req-12345678")` has status 502, both headers and the exact body shape; every reason in `REASONS` has a status and a fixed message.
 - [x] **Step 4:** `log.test.ts`: output is one JSON line per call; passing an `event` outside `LogEvent` is a type error (`// @ts-expect-error` test).
 - [x] **Step 5:** Run → FAIL. Implement. Write both OpenAPI 3.1 files: router `POST /v1/chat/completions`, gateway `POST /v1/tiers/{tier}/chat/completions`, both `GET /healthz`, every status from the table for that app, the error body schema, the three headers.
-- [x] **Step 6:** `scripts/gen-openapi.mjs` writes `components.schemas.ChatRequest` in both OpenAPI files from `z.toJSONSchema(ChatRequestSchema)` with the top-level `$schema` key removed. `openapi.test.ts`: every row in `REASONS` appears in the OpenAPI file of each app that emits or passes it through; running the generator leaves both files unchanged (no diff).
+- [x] **Step 6:** `scripts/gen-openapi.ts` writes `components.schemas.ChatRequest` in both OpenAPI files from `z.toJSONSchema(ChatRequestSchema)` with the top-level `$schema` key removed. `openapi.test.ts`: every row in `REASONS` appears in the OpenAPI file of each app that emits or passes it through; running the generator leaves both files unchanged (no diff).
 - [x] **Step 7:** Run → PASS. Commit `feat(contracts): chat, codes, config and logger contracts`.
 
 ### Task 3: Mock provider and config generator
 
-**Files:** create `packages/mock-provider/src/{server.ts,cli.ts}`, `test/server.test.ts`, `scripts/gen-config.mjs`, `test/gen-config.test.ts` (root).
+**Files:** create `packages/mock-provider/src/{server.ts,cli.ts}`, `test/server.test.ts`, `scripts/gen-config.ts`, `test/gen-config.test.ts` (root).
 
-**Produces:** `startMockProvider(opts: { port: number; timeScale?: number }): Promise<{ url: string; close(): Promise<void> }>`; CLI `npm run -w @llm-router/mock-provider start -- --port 8090`; `node scripts/gen-config.mjs [source.yaml]` writes `apps/router/config/router.yaml` and `apps/gateway/config/gateway.yaml` (default source `config/local.yaml` if present, else `config/example.yaml`).
+**Produces:** `startMockProvider(opts: { port: number; timeScale?: number }): Promise<{ url: string; close(): Promise<void> }>`; CLI `npm run -w @llm-router/mock-provider start -- --port 8090`; `node scripts/gen-config.ts [source.yaml]` writes `apps/router/config/router.yaml` and `apps/gateway/config/gateway.yaml` (default source `config/local.yaml` if present, else `config/example.yaml`).
 
 Mock behaviour: `POST /v1/chat/completions` in OpenAI format. Streaming sends five content chunks `"mock-0 "` … `"mock-4 "` 20 ms apart (× `timeScale`), a final chunk with `finish_reason: "stop"`, then `data: [DONE]`; non-streaming returns content `"mock-0 mock-1 mock-2 mock-3 mock-4 "`. Faults are armed out of band and never through request headers: `POST /__control/next-fault` with `{"mode": "before-first-token" | "mid-stream" | "slow-headers" | "stall" | "truncated-json"}` applies to the next request it can apply to (a mismatched request gets 409 and the fault stays armed); `POST /__control/reset` clears it and zeroes the counters; `GET /__control/stats` returns request and fault counts. `before-first-token`: HTTP 500. `mid-stream`: close the socket after chunk 2. `slow-headers`: wait 15 s × `timeScale` before headers. `stall`: chunk 0 then silence for 40 s × `timeScale`. `truncated-json`: `stream:false` response declares the full `Content-Length`, sends half the body, then closes the socket.
 
@@ -302,10 +303,14 @@ Result (2026-12-15): 11 end-to-end tests pass against the real stack with Jaeger
 
 **Files:** create `tests/load/router.k6.js`, `docs/results/m1-baseline.md`, `docs/runbooks/local.md`, `CHANGELOG.md`, `apps/router/README.md`.
 
-- [ ] **Step 1:** k6 (v2.4.0) script with a constant arrival rate of 50 streaming requests per second for 60 s. Run it directly against the mock first and record p95 time to first byte as `BASE_P95_MS`; then run it against the router with `BASE_P95_MS` and `TARGET_MS` passed as environment variables, thresholds `p(95) < BASE_P95_MS + TARGET_MS` on time to first byte and `http_req_failed` < 1%. `TARGET_MS` is the provisional router-added p95, set from the Task 4 latency sample and approved by the owner; it is written in `apps/router/README.md`. Record both p95 values, the difference, date, commit and a machine description (no hostnames) in `docs/results/m1-baseline.md`. If the threshold fails, record it, open an issue, and do not tag until the owner decides.
-- [ ] **Step 2:** Runbook: start, health checks, view a trace by id, stop, and what each of the five fault modes looks like in logs and traces.
-- [ ] **Step 3:** Confirm the M1 exit proof (Task 8 trace test). Tag `v0.1.0`, changelog entry.
-- [ ] **Step 4:** Commit `docs: M1 baseline, runbook, v0.1.0`.
+- [x] **Step 1:** k6 (v2.4.0) script with a constant arrival rate of 50 streaming requests per second for 60 s. Run it directly against the mock first and record p95 time to first byte as `BASE_P95_MS`; then run it against the router with `BASE_P95_MS` and `TARGET_MS` passed as environment variables, thresholds `p(95) < BASE_P95_MS + TARGET_MS` on time to first byte and `http_req_failed` < 1%. `TARGET_MS` is the provisional router-added p95, set from the Task 4 latency sample and approved by the owner; it is written in `apps/router/README.md`. Record both p95 values, the difference, date, commit and a machine description (no hostnames) in `docs/results/m1-baseline.md`. If the threshold fails, record it, open an issue, and do not tag until the owner decides.
+- [x] **Step 2:** Runbook: start, health checks, view a trace by id, stop, and what each of the five fault modes looks like in logs and traces.
+- [x] **Step 3:** Confirm the M1 exit proof (Task 8 trace test). Tag `v0.1.0`, changelog entry.
+- [x] **Step 4:** Commit `docs: M1 baseline, runbook, v0.1.0`.
+
+---
+
+Result of Step 1 (2026-12-15): first run, the router added 31.75 ms at p95 against the 25 ms target, with 0% failures; about 18.6 ms was reading and validating the config file per request; issue #13 opened. Owner chose build-time validation (ADR 0014). Re-run at `dc2fddc`: **16.43 ms** added at p95, 0% failures, k6 exit 0. Both runs in `docs/results/m1-baseline.md`.
 
 ---
 
@@ -314,9 +319,9 @@ Result (2026-12-15): 11 end-to-end tests pass against the real stack with Jaeger
 | Gate | Status | Evidence |
 |---|---|---|
 | Contract | Met | Task 2 OpenAPI files; status-table and schema-equality contract tests |
-| SLO | Partial | Provisional router-added p95 TTFB target in the router README, set from measured data and checked by k6 thresholds in Task 9, run by hand on a dedicated test machine; CI load runs and final targets in M3 |
+| SLO | Met (provisional) | Router-added p95 TTFB 16.43 ms against the 25 ms provisional target, 0% failures at 50 streaming req/s (`docs/results/m1-baseline.md`; first run missed at 31.75 ms, fixed by ADR 0014); run by hand on a dedicated test machine; CI load runs and final targets in M3 |
 | Failure mode | Met | Tasks 5, 7, 8: five provider faults, gateway unreachable and trace collector down, unit and end to end |
-| Observability | Partial | Traces across both apps (Task 8); prompt-free structured logs in both apps, asserted on real stdout with a positive control; metrics not collected until M3 |
-| Tests in CI | Met after owner action | `checks` and `integration` jobs; required-check setting is an owner action |
+| Observability | Partial | One trace across both apps, checked end to end (Task 8); prompt- and answer-free structured logs in both apps, asserted on real stdout with a positive control; router log lines carry the trace id only when the client sends `traceparent` (join through `requestId`); metrics not collected until M3 |
+| Tests in CI | Met after owner action | `checks`, `node-22-compat`, `spin` and `integration` jobs on every pull request; making `spin` and `integration` required checks is an owner action |
 | Least privilege, no secrets | Partial | Router can reach only the gateway; only the gateway holds provider keys; secrets as Spin variables. Router → gateway is unauthenticated until M2; a secret-store variable provider is chosen in M9 |
-| Versioned deploys | Met | Task 9 tag, changelog, runbook |
+| Versioned deploys | Met | Changelog and runbook in place; `v0.1.0` tagged with a GitHub release |

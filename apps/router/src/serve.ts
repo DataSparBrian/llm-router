@@ -114,10 +114,18 @@ async function serveStream(
       completed(input, deps);
       return;
     }
+    // The gateway's event always carries UPSTREAM_ERROR; the router's own carries
+    // GATEWAY_UNAVAILABLE; a client that went away has no reason.
+    const reasons = {
+      ended_with_error_event: "UPSTREAM_ERROR",
+      upstream_error: "GATEWAY_UNAVAILABLE",
+      client_cancelled: undefined,
+    } as const;
+    const reason = reasons[outcome];
     deps.log.error({
       ...logBase(input),
       event: "request_failed",
-      ...(outcome === "upstream_error" ? { reason: "GATEWAY_UNAVAILABLE" as const } : {}),
+      ...(reason === undefined ? {} : { reason }),
       status: 200,
       durationMs: deps.now() - input.startedAt,
     });
@@ -127,7 +135,7 @@ async function serveStream(
   const body = watchSse(response.body, {
     idleMs: deps.timeouts.idleMs,
     errorEvent: sseErrorEvent("GATEWAY_UNAVAILABLE", input.requestId),
-    endOnErrorEvent: true,
+    upstreamErrorEvent: "end",
     onEnd,
   });
   return new Response(body, {
@@ -163,7 +171,7 @@ async function serveComplete(
 ): Promise<Response> {
   const outcome = await withDeadline(readComplete(pending), deps.timeouts.totalMs);
   if (outcome === TIMED_OUT) {
-    discardWhenLate(pending);
+    // The late body is being read by text(), which locks it; it ends with the instance.
     return failure(input, deps, "GATEWAY_UNAVAILABLE");
   }
   if (!outcome.ok) return failure(input, deps, outcome.reason);

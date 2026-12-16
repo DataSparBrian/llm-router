@@ -10,6 +10,8 @@ await build({
   platform: "browser",
   sourcemap: true,
   minify: false,
+  // The generated config is bundled as text and parsed at build time (see src/index.ts).
+  loader: { ".yaml": "text" },
   plugins: [
     await SpinEsbuildPlugin({
       componentize: { output: "./dist/router.wasm", initLocation: "http://router.localhost" },

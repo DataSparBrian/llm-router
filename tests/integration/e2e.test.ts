@@ -16,6 +16,7 @@ import {
 // Runs against the stack from scripts/stack-up.sh (see docs/runbooks/local.md). The tests share
 // one mock provider, so they run in order and each arms at most one fault.
 const COMPLETED_ID = "e2e-completed-0001";
+const MID_STREAM_ID = "e2e-mid-stream-0001";
 const LOGGED_APPS = ["router", "gateway"];
 
 async function timed<T>(work: () => Promise<T>): Promise<{ value: T; ms: number }> {
@@ -46,7 +47,9 @@ describe("end to end through router, gateway and mock provider", () => {
 
   it("ends a stream the provider breaks mid-way with an error event and no [DONE]", async () => {
     await armFault("mid-stream");
-    const text = await (await chat(ROUTER, { stream: true })).text();
+    const text = await (
+      await chat(ROUTER, { stream: true }, { "x-request-id": MID_STREAM_ID })
+    ).text();
     expect(text).toContain('"code":"UPSTREAM_ERROR"');
     expect(text).not.toContain("[DONE]");
   });
@@ -120,6 +123,15 @@ describe("end to end through router, gateway and mock provider", () => {
       );
       expect(completed, `${app} logged the completed test request`).toBe(true);
       expect(readLog(app)).not.toContain(PROMPT_MARKER);
+      expect(readLog(app), `${app} logged no answer text`).not.toContain(CHUNKS[0]);
+    }
+    for (const app of LOGGED_APPS) {
+      const failed = logLines(app).find(
+        (line) => line.requestId === MID_STREAM_ID && line.event === "request_failed",
+      );
+      expect(failed, `${app} logged the broken stream as failed`).toMatchObject({
+        reason: "UPSTREAM_ERROR",
+      });
     }
     for (const app of ["router-no-gateway", "router-no-collector"]) {
       expect(readLog(app)).not.toContain(PROMPT_MARKER);

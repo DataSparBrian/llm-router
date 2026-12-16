@@ -10,7 +10,11 @@ export function parseOrigin(value: string | null): string | undefined {
   }
   const isHttp = url.protocol === "http:" || url.protocol === "https:";
   const originOnly =
-    url.pathname === "/" && url.search === "" && url.hash === "" && url.username === "";
+    url.pathname === "/" &&
+    url.search === "" &&
+    url.hash === "" &&
+    url.username === "" &&
+    url.password === "";
   if (!isHttp || !originOnly || value.includes("?") || value.includes("#")) return undefined;
   return url.origin;
 }

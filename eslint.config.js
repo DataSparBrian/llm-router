@@ -46,5 +46,20 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // Runtime code logs only through the allow-listed logger; index.ts wires it to stdout.
+    files: [
+      "packages/contracts/src/**/*.ts",
+      "packages/spin-support/src/**/*.ts",
+      "apps/*/src/**/*.ts",
+    ],
+    ignores: ["apps/*/src/index.ts"],
+    rules: { "no-console": "error" },
+  },
   { files: ["**/*.js"], ...tseslint.configs.disableTypeChecked },
+  {
+    // k6 scripts run in k6's JavaScript runtime, which provides __ENV.
+    files: ["tests/load/**/*.k6.js"],
+    languageOptions: { globals: { __ENV: "readonly" } },
+  },
 );

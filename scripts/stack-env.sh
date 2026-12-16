@@ -9,9 +9,15 @@
 : "${UNUSED_OTLP_PORT:=4999}"         # nothing may listen here either
 : "${JAEGER_OTLP_PORT:=4318}"
 : "${JAEGER_QUERY_PORT:=16686}"
-# Short timeouts so fault tests finish quickly; each router value is above the gateway's.
-: "${GATEWAY_HEADERS_MS:=1000}" "${GATEWAY_IDLE_MS:=2000}" "${GATEWAY_TOTAL_MS:=5000}"
-: "${ROUTER_HEADERS_MS:=2000}" "${ROUTER_IDLE_MS:=3000}" "${ROUTER_TOTAL_MS:=6000}"
+# Timeouts; each router value is above the gateway's. Default: short, so fault tests finish
+# quickly. STACK_TIMEOUTS=production uses the apps' production defaults (for load tests).
+if [[ "${STACK_TIMEOUTS:-test}" == "production" ]]; then
+  : "${GATEWAY_HEADERS_MS:=10000}" "${GATEWAY_IDLE_MS:=30000}" "${GATEWAY_TOTAL_MS:=120000}"
+  : "${ROUTER_HEADERS_MS:=12000}" "${ROUTER_IDLE_MS:=35000}" "${ROUTER_TOTAL_MS:=125000}"
+else
+  : "${GATEWAY_HEADERS_MS:=1000}" "${GATEWAY_IDLE_MS:=2000}" "${GATEWAY_TOTAL_MS:=5000}"
+  : "${ROUTER_HEADERS_MS:=2000}" "${ROUTER_IDLE_MS:=3000}" "${ROUTER_TOTAL_MS:=6000}"
+fi
 STACK_DIR=".stack"
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \
   JAEGER_QUERY_PORT STACK_DIR
