@@ -10,7 +10,7 @@ import {
 } from "@llm-router/contracts";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
 import { isJsonObject } from "@llm-router/spin-support/json";
-import { parseOrigin } from "@llm-router/spin-support/origin";
+import { isLoopback, parseOrigin } from "@llm-router/spin-support/origin";
 import { isEventStream, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
 
 export type Timeouts = { headersMs: number; idleMs: number; totalMs: number };
@@ -37,11 +37,6 @@ type Upstream = { url: string; init: RequestInit };
 export function upstreamUrl(origin: string, basePath: string): string {
   const base = basePath.replace(/\/+$/, "");
   return `${origin.replace(/\/+$/, "")}${base}/chat/completions`;
-}
-
-function isLoopback(origin: string): boolean {
-  const host = new URL(origin).hostname;
-  return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 }
 
 function logBase(input: ForwardInput): Pick<LogFields, "requestId" | "traceId"> {
