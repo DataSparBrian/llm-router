@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { handleRequest, type HandlerDeps } from "../src/handler.ts";
 import {
   AUTH_VARIABLES,
+  FakeRedis,
   MemoryStore,
   TOKEN,
   routerConfig,
@@ -22,6 +23,8 @@ function setup(
   } = {},
 ) {
   const lines: string[] = [];
+  const redis = new FakeRedis();
+  const breakerStore = new MemoryStore();
   const variables: Record<string, string> = {
     gateway_origin: "http://gateway.test:3001",
     ...AUTH_VARIABLES,
@@ -49,9 +52,11 @@ function setup(
     newId: () => "generated-id-0001",
     now: () => options.nowMs ?? 0,
     openStore: options.store ?? seededStore,
+    openBreakerStore: () => breakerStore,
+    openRedis: redis.open,
   };
   const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { deps, lines, events, fetchStub };
+  return { deps, lines, events, fetchStub, redis };
 }
 
 const request = (authorization?: string | string[], body: BodyInit = BODY) => {

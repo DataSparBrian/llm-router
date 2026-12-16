@@ -1,7 +1,15 @@
 import { readFileSync } from "node:fs";
 import { CHUNKS, startMockProvider, type MockProvider } from "@llm-router/mock-provider";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { assertionVariables, devToken, startIssuer, startSpinApp, type SpinApp } from "./spin.ts";
+import {
+  DEAD_QUOTA_VARIABLES,
+  QUOTA_PASSWORD_MARKER,
+  assertionVariables,
+  devToken,
+  startIssuer,
+  startSpinApp,
+  type SpinApp,
+} from "./spin.ts";
 
 const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 const REQUEST_ID = "router-smoke-0001";
@@ -24,6 +32,7 @@ beforeAll(async () => {
     gateway_origin: gateway.url,
     issuer_origin: issuer.url,
     ...assertionVariables("router"),
+    ...DEAD_QUOTA_VARIABLES,
   });
   token = await devToken(issuer.url);
 }, 120_000);
@@ -95,13 +104,29 @@ describe("router in front of the gateway under Spin", () => {
     expect(await stats()).toBe(before);
   });
 
-  it("writes prompt-free logs in both apps", async () => {
+  it("fails open with no quota store: answers in Standard, logs the outage, then opens the breaker", async () => {
+    const response = await chat({ stream: false });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-llm-router-lane")).toBe("standard");
+    await response.text();
+    const lines = readFileSync(router.logFile, "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toContainEqual(
+      expect.objectContaining({ event: "quota_store_unavailable", quotaFailure: "connect" }),
+    );
+    expect(lines).toContainEqual(expect.objectContaining({ event: "quota_breaker_open" }));
+  });
+
+  it("writes prompt-free, password-free logs in both apps", async () => {
     await router.stop();
     await gateway.stop();
     for (const app of [router, gateway]) {
       const log = readFileSync(app.logFile, "utf8");
       expect(log).toContain(`"requestId":"${REQUEST_ID}"`);
       expect(log).not.toContain(PROMPT_MARKER);
+      expect(log).not.toContain(QUOTA_PASSWORD_MARKER);
     }
   });
 });

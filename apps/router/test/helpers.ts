@@ -2,7 +2,11 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseRouterConfig, type RouterConfig } from "@llm-router/contracts";
 import { stringify, parse } from "yaml";
-import type { PipelineDeps, RequestContext } from "../src/pipeline.ts";
+import { createLogger } from "@llm-router/contracts";
+import type { RedisConn, RedisParameter, RedisResult } from "@llm-router/quota/admit";
+import { RELEASE_SCRIPT } from "@llm-router/quota/script";
+import { createBreaker } from "@llm-router/spin-support/breaker";
+import type { PipelineDeps, QuotaDeps, RequestContext } from "../src/pipeline.ts";
 
 const EXAMPLE = parse(
   readFileSync(new URL("../../../config/example.yaml", import.meta.url), "utf8"),
@@ -13,7 +17,52 @@ export function routerConfig(overrides: Record<string, unknown> = {}): RouterCon
   return parseRouterConfig(stringify({ router }));
 }
 
-export const DEPS: PipelineDeps = { config: routerConfig() };
+// A stand-in for the quota proxy: records every call, answers admissions with admitReply
+// (or throws it), and answers releases with 1.
+const int = (n: number): RedisResult => ({ tag: "int64", val: BigInt(n) });
+const decode = (p: RedisParameter | undefined) =>
+  p?.tag === "binary" ? new TextDecoder().decode(p.val) : String(p?.val);
+
+export class FakeRedis {
+  urls: string[] = [];
+  admits: string[][] = [];
+  releases: string[][] = [];
+  admitReply: number[] | Error = [1, 0, 1];
+  openError: Error | undefined;
+
+  open = (url: string): RedisConn => {
+    this.urls.push(url);
+    if (this.openError !== undefined) throw this.openError;
+    return {
+      execute: (_command, args) => {
+        const decoded = args.map(decode);
+        if (decoded[0] === RELEASE_SCRIPT) {
+          this.releases.push(decoded.slice(2));
+          return [int(1)];
+        }
+        this.admits.push(decoded.slice(1));
+        if (this.admitReply instanceof Error) throw this.admitReply;
+        return this.admitReply.map(int);
+      },
+    };
+  };
+}
+
+export function quotaDeps(redis = new FakeRedis(), store = new MemoryStore()): QuotaDeps {
+  return {
+    open: () => redis.open("redis://test"),
+    breaker: () =>
+      createBreaker(
+        store,
+        { name: "quota", failureThreshold: 3, openMs: 5_000, probeMs: 2_000 },
+        () => 0,
+      ),
+    site: "site-test",
+    siteMaxInFlight: 100,
+    holdMs: 1_000,
+    log: createLogger(() => undefined),
+  };
+}
 
 export const CONTEXT: RequestContext = {
   requestId: "req-12345678",
@@ -33,7 +82,14 @@ export const ASSERTION_RAW = new Uint8Array(randomBytes(32));
 export const ASSERTION_KID = "hmac-test-1";
 export const GATEWAY_AUDIENCE = "gateway-test";
 
+// The proxy password contains characters that must be percent-encoded in the URL.
+export const QUOTA_PASSWORD = `SECRET-proxy/${randomBytes(6).toString("hex")}+word=1`;
+
 export const AUTH_VARIABLES = {
+  quota_store_address: "redis://127.0.0.1:6380",
+  quota_store_password: QUOTA_PASSWORD,
+  site_id: "site-test",
+  site_max_in_flight: "100",
   issuer_origin: "http://127.0.0.1:3004",
   region: "region-a",
   assertion_kid: ASSERTION_KID,
@@ -89,3 +145,6 @@ export function seededStore(): MemoryStore {
   );
   return store;
 }
+
+// Defined last: quotaDeps needs MemoryStore.
+export const DEPS: PipelineDeps = { config: routerConfig(), quota: quotaDeps() };

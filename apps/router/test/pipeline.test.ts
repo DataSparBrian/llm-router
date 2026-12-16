@@ -17,7 +17,12 @@ describe("runPipeline", () => {
     const later = vi.fn(tag("later"));
     const fail: Stage = () => Promise.resolve({ ok: false, reason: "NO_ALLOWED_TIER" });
     const result = await runPipeline([tag("a"), fail, later], CONTEXT, DEPS);
-    expect(result).toEqual({ ok: false, reason: "NO_ALLOWED_TIER" });
+    // A failure carries the context the stages before it produced.
+    expect(result).toEqual({
+      ok: false,
+      reason: "NO_ALLOWED_TIER",
+      ctx: { ...CONTEXT, tenantId: "anonymous>a" },
+    });
     expect(later).not.toHaveBeenCalled();
   });
 

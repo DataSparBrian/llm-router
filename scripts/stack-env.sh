@@ -13,6 +13,9 @@
 : "${UNUSED_OTLP_PORT:=4999}"         # nothing may listen here either
 : "${JAEGER_OTLP_PORT:=4318}"
 : "${JAEGER_QUERY_PORT:=16686}"
+: "${QUOTA_PROXY_PORT:=6380}"         # the local Redis proxy (deploy/local/compose.yaml)
+: "${SITE_ID:=local-a}"
+: "${SITE_MAX_IN_FLIGHT:=100}"
 # Timeouts; each router value is above the gateway's. Default: short, so fault tests finish
 # quickly. STACK_TIMEOUTS=production uses the apps' production defaults (for load tests).
 if [[ "${STACK_TIMEOUTS:-test}" == "production" ]]; then
@@ -30,4 +33,5 @@ else
   : "${KEY_CACHE_FRESH_S:=2}" "${KEY_CACHE_STALE_S:=30}"
 fi
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \
-  ISSUER_PORT ROUTER_NO_ISSUER_PORT REGION GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR
+  ISSUER_PORT ROUTER_NO_ISSUER_PORT REGION GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR \
+  QUOTA_PROXY_PORT SITE_ID SITE_MAX_IN_FLIGHT

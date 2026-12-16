@@ -4,8 +4,9 @@
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
 #   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) trace collector unreachable
 #   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
-# Needs: npm run gen:dev (keys and config), npm run build, spin on PATH. Jaeger runs separately
-# (deploy/local/compose.yaml locally, a service container in CI).
+# Needs: npm run gen:dev (keys and config), npm run build, spin on PATH. Jaeger, Redis and its
+# proxy run separately (deploy/local/compose.yaml; Jaeger is a service container in CI). Without
+# the proxy the routers fail open and log quota_store_unavailable (ADR 0018).
 # Logs: .stack/logs/<name>.log. Stop with scripts/stack-down.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,9 +28,27 @@ start() {
   echo "started $name (pid $!)"
 }
 
+# Each router gets its own breaker store (and the no-issuer router its own key cache), so one
+# router's quota-store failures never open another's breaker.
+runtime_config() {
+  local name="$1" auth_keys="$2"
+  cat >"$STACK_DIR/$name-runtime-config.toml" <<TOML
+[key_value_store.auth-keys]
+type = "spin"
+path = "$auth_keys"
+
+[key_value_store.breaker]
+type = "spin"
+path = "$PWD/$STACK_DIR/$name-breaker.db"
+TOML
+  echo "$STACK_DIR/$name-runtime-config.toml"
+}
+
 start_router() {
   local name="$1" port="$2" gateway="$3" collector="$4"
-  local issuer_origin="${5:-$issuer}" runtime_config="${6:-apps/router/runtime-config.toml}"
+  local issuer_origin="${5:-$issuer}" auth_keys="${6:-$PWD/apps/router/.spin/auth-keys.db}"
+  local config
+  config="$(runtime_config "$name" "$auth_keys")"
   start "$name" env \
     SPIN_VARIABLE_ISSUER_ORIGIN="$issuer_origin" \
     SPIN_VARIABLE_REGION="$REGION" \
@@ -38,6 +57,10 @@ start_router() {
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
     SPIN_VARIABLE_KEY_CACHE_FRESH_S="$KEY_CACHE_FRESH_S" \
     SPIN_VARIABLE_KEY_CACHE_STALE_S="$KEY_CACHE_STALE_S" \
+    SPIN_VARIABLE_QUOTA_STORE_ADDRESS="redis://127.0.0.1:$QUOTA_PROXY_PORT" \
+    SPIN_VARIABLE_QUOTA_STORE_PASSWORD="$quota_password" \
+    SPIN_VARIABLE_SITE_ID="$SITE_ID" \
+    SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
     OTEL_SERVICE_NAME=llm-router-edge \
     OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="$collector" \
     OTEL_BSP_SCHEDULE_DELAY=500 \
@@ -45,7 +68,7 @@ start_router() {
     SPIN_VARIABLE_GATEWAY_HEADERS_TIMEOUT_MS="$ROUTER_HEADERS_MS" \
     SPIN_VARIABLE_GATEWAY_IDLE_TIMEOUT_MS="$ROUTER_IDLE_MS" \
     SPIN_VARIABLE_GATEWAY_TOTAL_TIMEOUT_MS="$ROUTER_TOTAL_MS" \
-    spin up --from apps/router --runtime-config-file "$runtime_config" \
+    spin up --from apps/router --runtime-config-file "$config" \
     --listen "127.0.0.1:$port"
 }
 
@@ -65,18 +88,15 @@ read_assertion() {
 assertion_keys="$(read_assertion all)"
 assertion_kid="$(read_assertion kid)"
 assertion_key="$(read_assertion key)"
+quota_password="$(node -p 'require(process.argv[1]).proxy' "$PWD/$keys/quota.json")"
 
 mock="http://127.0.0.1:$MOCK_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
 issuer="http://127.0.0.1:$ISSUER_PORT"
-# Every run starts with empty key caches, so cache tests see a known state. The no-issuer router
-# has its own store, which stays empty because its issuer never answers (the negative control).
-rm -f apps/router/.spin/auth-keys.db "$STACK_DIR/no-issuer-auth-keys.db"
-cat >"$STACK_DIR/no-issuer-runtime-config.toml" <<'TOML'
-[key_value_store.auth-keys]
-type = "spin"
-path = "no-issuer-auth-keys.db"
-TOML
+# Every run starts with empty key caches and closed breakers, so tests see a known state. The
+# no-issuer router has its own key cache, which stays empty because its issuer never answers (the
+# negative control).
+rm -f apps/router/.spin/auth-keys.db "$STACK_DIR/no-issuer-auth-keys.db" "$STACK_DIR"/*-breaker.db
 
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
 : >"$STACK_DIR/logs/issuer.log"
@@ -99,4 +119,4 @@ start_router router "$ROUTER_PORT" "$gateway" "$otlp"
 start_router router-no-gateway "$ROUTER_NO_GATEWAY_PORT" "http://127.0.0.1:$UNUSED_PORT" "$otlp"
 start_router router-no-collector "$ROUTER_NO_COLLECTOR_PORT" "$gateway" "$dead_otlp"
 start_router router-no-issuer "$ROUTER_NO_ISSUER_PORT" "$gateway" "$otlp" \
-  "http://127.0.0.1:$UNUSED_PORT" "$STACK_DIR/no-issuer-runtime-config.toml"
+  "http://127.0.0.1:$UNUSED_PORT" "$PWD/$STACK_DIR/no-issuer-auth-keys.db"
