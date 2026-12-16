@@ -301,10 +301,14 @@ Result (2026-12-15): 11 end-to-end tests pass against the real stack with Jaeger
 
 **Files:** create `tests/load/router.k6.js`, `docs/results/m1-baseline.md`, `docs/runbooks/local.md`, `CHANGELOG.md`, `apps/router/README.md`.
 
-- [ ] **Step 1:** k6 (v2.4.0) script with a constant arrival rate of 50 streaming requests per second for 60 s. Run it directly against the mock first and record p95 time to first byte as `BASE_P95_MS`; then run it against the router with `BASE_P95_MS` and `TARGET_MS` passed as environment variables, thresholds `p(95) < BASE_P95_MS + TARGET_MS` on time to first byte and `http_req_failed` < 1%. `TARGET_MS` is the provisional router-added p95, set from the Task 4 latency sample and approved by the owner; it is written in `apps/router/README.md`. Record both p95 values, the difference, date, commit and a machine description (no hostnames) in `docs/results/m1-baseline.md`. If the threshold fails, record it, open an issue, and do not tag until the owner decides.
-- [ ] **Step 2:** Runbook: start, health checks, view a trace by id, stop, and what each of the five fault modes looks like in logs and traces.
+- [x] **Step 1:** k6 (v2.4.0) script with a constant arrival rate of 50 streaming requests per second for 60 s. Run it directly against the mock first and record p95 time to first byte as `BASE_P95_MS`; then run it against the router with `BASE_P95_MS` and `TARGET_MS` passed as environment variables, thresholds `p(95) < BASE_P95_MS + TARGET_MS` on time to first byte and `http_req_failed` < 1%. `TARGET_MS` is the provisional router-added p95, set from the Task 4 latency sample and approved by the owner; it is written in `apps/router/README.md`. Record both p95 values, the difference, date, commit and a machine description (no hostnames) in `docs/results/m1-baseline.md`. If the threshold fails, record it, open an issue, and do not tag until the owner decides.
+- [x] **Step 2:** Runbook: start, health checks, view a trace by id, stop, and what each of the five fault modes looks like in logs and traces.
 - [ ] **Step 3:** Confirm the M1 exit proof (Task 8 trace test). Tag `v0.1.0`, changelog entry.
 - [ ] **Step 4:** Commit `docs: M1 baseline, runbook, v0.1.0`.
+
+---
+
+Result of Step 1 (2026-12-15): the router adds 31.75 ms at p95 against the 25 ms target, with 0% failures; recorded in `docs/results/m1-baseline.md`, issue #13 opened. About 18.6 ms is reading and validating the config file per request. Tag waits for the owner's decision.
 
 ---
 
@@ -313,9 +317,9 @@ Result (2026-12-15): 11 end-to-end tests pass against the real stack with Jaeger
 | Gate | Status | Evidence |
 |---|---|---|
 | Contract | Met | Task 2 OpenAPI files; status-table and schema-equality contract tests |
-| SLO | Partial | Provisional router-added p95 TTFB target in the router README, set from measured data and checked by k6 thresholds in Task 9, run by hand on a dedicated test machine; CI load runs and final targets in M3 |
+| SLO | Partial: provisional target missed | Router-added p95 TTFB 31.75 ms against the 25 ms provisional target, 0% failures at 50 streaming req/s (`docs/results/m1-baseline.md`, issue #13); run by hand on a dedicated test machine; CI load runs and final targets in M3 |
 | Failure mode | Met | Tasks 5, 7, 8: five provider faults, gateway unreachable and trace collector down, unit and end to end |
-| Observability | Partial | Traces across both apps (Task 8); prompt-free structured logs in both apps, asserted on real stdout with a positive control; metrics not collected until M3 |
-| Tests in CI | Met after owner action | `checks` and `integration` jobs; required-check setting is an owner action |
+| Observability | Partial | One trace across both apps, checked end to end (Task 8); prompt- and answer-free structured logs in both apps, asserted on real stdout with a positive control; router log lines carry the trace id only when the client sends `traceparent` (join through `requestId`); metrics not collected until M3 |
+| Tests in CI | Met after owner action | `checks`, `node-22-compat`, `spin` and `integration` jobs on every pull request; making `spin` and `integration` required checks is an owner action |
 | Least privilege, no secrets | Partial | Router can reach only the gateway; only the gateway holds provider keys; secrets as Spin variables. Router → gateway is unauthenticated until M2; a secret-store variable provider is chosen in M9 |
-| Versioned deploys | Met | Task 9 tag, changelog, runbook |
+| Versioned deploys | Met once tagged | Changelog and runbook in place; `v0.1.0` tag waits for the owner's decision on issue #13 |

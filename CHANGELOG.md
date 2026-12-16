@@ -24,7 +24,7 @@ M1, walking skeleton: one streamed chat request travels client → edge router �
 - Router → gateway calls are not authenticated (M2).
 - No retries or tier fallback (M7); no metrics (M3).
 - One Spin variable per tier origin.
-- Each app reads and validates its config file on every request (Spin starts a new instance per request); see `docs/results/m1-baseline.md` for what that costs.
+- Each app reads and validates its config file on every request (Spin starts a new instance per request); this costs about 9 ms per app and puts the router 6.75 ms over its provisional 25 ms p95 target (`docs/results/m1-baseline.md`, issue #13).
 - Under Spin 4.3.1 a client that disconnects mid-stream is not reported to the app: the upstream call continues until it ends or the idle timeout fires, and no final log line is written for that request.
 - Router log lines carry a `traceId` only when the client sends `traceparent`; gateway lines always do. Join router logs to a trace through the `requestId`.
 - Data of any kind, including SSE comments, resets the idle timeout; there is no cap on total stream length yet (M7).
