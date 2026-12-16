@@ -14,6 +14,8 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 
 **Amendment after the first Task 9 baseline (2026-12-15, owner decision on issue #13):** config is validated at build time and embedded in each app (ADR 0014); the mounted-file reader is removed. Task 5–8 text below that mentions mounted files describes the original build.
 
+**Owner approval (2026-12-15):** every amendment made during M1 is approved: the Task 4 spike amendment below, the router gateway timeouts added in Task 7 (`gateway_idle_timeout_ms` and its siblings), the Task 8 failure test that points the router at an unreachable trace collector instead of stopping Jaeger, and build-time config (ADR 0014).
+
 **Amendment after the Task 4 spike (2026-12-15):** outbound deadlines are races, mounted files are read through `wasi:filesystem` directly, and the provisional router-added p95 time-to-first-byte target is 25 ms. Evidence: `docs/results/spin-spike.md`.
 
 **Spec:** `docs/roadmap.md` (M0, M1 rows and the seven gates) and ADRs 0002, 0003, 0007, 0008, 0012.
@@ -322,6 +324,6 @@ Result of Step 1 (2026-12-15): first run, the router added 31.75 ms at p95 again
 | SLO | Met (provisional) | Router-added p95 TTFB 16.43 ms against the 25 ms provisional target, 0% failures at 50 streaming req/s (`docs/results/m1-baseline.md`; first run missed at 31.75 ms, fixed by ADR 0014); run by hand on a dedicated test machine; CI load runs and final targets in M3 |
 | Failure mode | Met | Tasks 5, 7, 8: five provider faults, gateway unreachable and trace collector down, unit and end to end |
 | Observability | Partial | One trace across both apps, checked end to end (Task 8); prompt- and answer-free structured logs in both apps, asserted on real stdout with a positive control; router log lines carry the trace id only when the client sends `traceparent` (join through `requestId`); metrics not collected until M3 |
-| Tests in CI | Met after owner action | `checks`, `node-22-compat`, `spin` and `integration` jobs on every pull request; making `spin` and `integration` required checks is an owner action |
+| Tests in CI | Met | `checks`, `node-22-compat`, `spin` and `integration` jobs run on every pull request and are required to merge, with `gitleaks` |
 | Least privilege, no secrets | Partial | Router can reach only the gateway; only the gateway holds provider keys; secrets as Spin variables. Router → gateway is unauthenticated until M2; a secret-store variable provider is chosen in M9 |
 | Versioned deploys | Met | Changelog and runbook in place; `v0.1.0` tagged with a GitHub release |
