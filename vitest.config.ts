@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-// Unit tests only. Spin smoke tests and end-to-end tests have their own configs.
+// Unit tests only. Spin smoke, end-to-end and quota store (Redis) tests have their own configs.
 export default defineConfig({
   test: {
     include: [
@@ -8,6 +8,11 @@ export default defineConfig({
       "apps/*/test/**/*.test.ts",
       "scripts/test/**/*.test.ts",
     ],
-    exclude: ["**/node_modules/**", "tests/spin-smoke/**", "tests/integration/**"],
+    exclude: [
+      "**/node_modules/**",
+      "tests/spin-smoke/**",
+      "tests/integration/**",
+      "tests/redis/**",
+    ],
   },
 });

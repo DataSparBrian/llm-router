@@ -42,6 +42,26 @@ jobs:
       - run: npm run gen:config
       - run: npm run gen:openapi && git diff --exit-code
 
+  # Starts the local quota store (Redis behind its Envoy proxy) and runs the tests against it.
+  quota:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run gen:dev
+      - run: docker compose -f deploy/local/compose.yaml up -d redis proxy
+      - run: npm run test:redis
+      - if: failure()
+        run: docker compose -f deploy/local/compose.yaml logs redis proxy
+      - if: always()
+        run: docker compose -f deploy/local/compose.yaml down
+
   # Builds the Spin apps and runs them under a pinned Spin release (checksum-verified).
   spin:
     needs: checks

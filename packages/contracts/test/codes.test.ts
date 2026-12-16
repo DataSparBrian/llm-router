@@ -22,6 +22,17 @@ describe("reason codes", () => {
     expect(unavailable.headers.get("retry-after")).toBe("2");
   });
 
+  test("quota refusals carry Retry-After and disclose no limits", async () => {
+    const limited = errorResponse("RATE_LIMITED", "req-abcdefgh", { retryAfterS: 7 });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("7");
+    const shed = errorResponse("LOAD_SHED", "req-12345678", { retryAfterS: 5 });
+    expect(shed.status).toBe(503);
+    expect(shed.headers.get("retry-after")).toBe("5");
+    const body = JSON.stringify(await limited.json());
+    expect(body).not.toMatch(/[0-9]{2,}/u);
+  });
+
   test("errorResponse builds the fixed status, headers and body", async () => {
     const response = errorResponse("UPSTREAM_ERROR", "req-12345678");
     expect(response.status).toBe(502);
@@ -89,6 +100,8 @@ describe("reason codes", () => {
       INSUFFICIENT_SCOPE: [403, "router", ""],
       AUTH_UNAVAILABLE: [503, "router", ""],
       NO_ALLOWED_TIER: [503, "router", ""],
+      RATE_LIMITED: [429, "router", ""],
+      LOAD_SHED: [503, "router", ""],
     } satisfies Record<ReasonCode, unknown>);
   });
 });

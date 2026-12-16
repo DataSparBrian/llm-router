@@ -16,7 +16,8 @@ const root = new URL("../", import.meta.url);
 
 // The apps load separate files, so this is where the cross-file rules are enforced: every tier
 // the router can choose must be one the gateway knows how to reach (ADR 0013), and the router
-// must expect the issuer and audience the issuer actually puts in its tokens.
+// must expect the issuer and audience the issuer actually puts in its tokens, and a tenant limit
+// must name a tenant that exists (a typo would otherwise silently leave the default in force).
 export function splitConfig(yamlText: string): { router: string; gateway: string; issuer: string } {
   const routerConfig = parseRouterConfig(yamlText);
   const gatewayConfig = parseGatewayConfig(yamlText);
@@ -26,6 +27,12 @@ export function splitConfig(yamlText: string): { router: string; gateway: string
   }
   if (routerConfig.auth.audience !== issuerConfig.audience) {
     throw new ConfigError("router.auth.audience", "does not match issuer.audience");
+  }
+  const clientTenants = new Set(Object.values(issuerConfig.clients).map((c) => c.tenant));
+  for (const tenant of Object.keys(routerConfig.tenants)) {
+    if (!clientTenants.has(tenant)) {
+      throw new ConfigError(`router.tenants.${tenant}`, "no issuer client belongs to this tenant");
+    }
   }
   for (const tier of Object.keys(routerConfig.tiers)) {
     if (!Object.hasOwn(gatewayConfig.tiers, tier)) {

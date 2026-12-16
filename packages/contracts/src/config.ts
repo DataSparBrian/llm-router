@@ -22,12 +22,33 @@ const scopeName = z.string().regex(/^[a-z0-9:_-]{1,32}$/);
 // Who issues tokens and for whom. Shared by the issuer and the router; gen-config checks they match.
 const AuthIdentitySchema = z.strictObject({ issuer_id: identifier, audience: identifier });
 
+// Quota limits (M3, ADR 0018). Build-time config: a change is a rebuild and redeploy (ADR 0014).
+// Site settings (site id, site in-flight capacity) are deploy variables, not config.
+const perMinute = z.int().positive();
+const QuotasSchema = z.strictObject({
+  default: z.strictObject({
+    requests_per_minute: perMinute,
+    tokens_per_minute: perMinute,
+    // A tenant's in-flight cap as a share of the site's capacity.
+    max_in_flight_share: z.number().gt(0).lte(1),
+  }),
+  // Output tokens charged, and set as max_completion_tokens, when a request sets no limit.
+  default_output_tokens: z.int().positive(),
+});
+const TenantLimitsSchema = z.strictObject({
+  requests_per_minute: perMinute.optional(),
+  tokens_per_minute: perMinute.optional(),
+});
+
 export const RouterConfigSchema = z
   .strictObject({
     tiers: z.record(name, z.strictObject({})),
     data_classes: z.record(name, z.array(name)),
     fallback_data_class: name,
     auth: AuthIdentitySchema,
+    quotas: QuotasSchema,
+    // Per-tenant overrides of quotas.default, looked up with Object.hasOwn.
+    tenants: z.record(identifier, TenantLimitsSchema).default({}),
   })
   .superRefine((config, ctx) => {
     if (Object.keys(config.tiers).length === 0) {

@@ -98,7 +98,7 @@ describe("config validation edge cases", () => {
 
   test("a broken sibling section does not affect the other parser", () => {
     expect(() =>
-      parseRouterConfig(example.replace(/gateway:[\s\S]*tenants/, "gateway: 42\ntenants")),
+      parseRouterConfig(example.replace(/gateway:[\s\S]*issuer:/, "gateway: 42\nissuer:")),
     ).not.toThrow();
     expect(() =>
       parseGatewayConfig(example.replace(/router:[\s\S]*gateway:/, "router: 42\ngateway:")),
@@ -106,7 +106,96 @@ describe("config validation edge cases", () => {
   });
 });
 
+describe("router quotas", () => {
+  test("the example sets the D3 defaults and one tenant override", () => {
+    const { quotas, tenants } = parseRouterConfig(example);
+    expect(quotas).toEqual({
+      default: {
+        requests_per_minute: 600,
+        tokens_per_minute: 1_000_000,
+        max_in_flight_share: 0.25,
+      },
+      default_output_tokens: 1024,
+    });
+    expect(tenants).toEqual({ "example-tenant": { requests_per_minute: 1200 } });
+  });
+
+  test("zero, negative and fractional limits are rejected", () => {
+    for (const value of ["0", "-5", "1.5"]) {
+      const bad = example.replace("requests_per_minute: 600", `requests_per_minute: ${value}`);
+      expect(bad).not.toBe(example);
+      expect(
+        errorPath(() => parseRouterConfig(bad)),
+        value,
+      ).toBe("router.quotas.default.requests_per_minute");
+    }
+    const tenant = example.replace("{ requests_per_minute: 1200 }", "{ tokens_per_minute: 0 }");
+    expect(errorPath(() => parseRouterConfig(tenant))).toBe(
+      "router.tenants.example-tenant.tokens_per_minute",
+    );
+    const output = example.replace("default_output_tokens: 1024", "default_output_tokens: 0");
+    expect(errorPath(() => parseRouterConfig(output))).toBe("router.quotas.default_output_tokens");
+  });
+
+  test("a concurrency share outside (0, 1] is rejected", () => {
+    for (const value of ["0", "1.5", "-0.25"]) {
+      const bad = example.replace("max_in_flight_share: 0.25", `max_in_flight_share: ${value}`);
+      expect(
+        errorPath(() => parseRouterConfig(bad)),
+        value,
+      ).toBe("router.quotas.default.max_in_flight_share");
+    }
+    const whole = example.replace("max_in_flight_share: 0.25", "max_in_flight_share: 1");
+    expect(parseRouterConfig(whole).quotas.default.max_in_flight_share).toBe(1);
+  });
+
+  test("unknown tenant fields and bad tenant ids are rejected", () => {
+    const unknown = example.replace("{ requests_per_minute: 1200 }", "{ burst_seconds: 30 }");
+    expect(errorPath(() => parseRouterConfig(unknown))).toBe("router.tenants.example-tenant");
+    const badId = example.replace(
+      "example-tenant: { requests_per_minute",
+      "bad tenant!: { requests_per_minute",
+    );
+    expect(badId).not.toBe(example);
+    expect(() => parseRouterConfig(badId)).toThrow(ConfigError);
+  });
+
+  test("quotas are required; tenants may be omitted", () => {
+    const noQuotas = example.replace(/ {2}quotas:[\s\S]*?default_output_tokens: 1024.*\n/, "");
+    expect(noQuotas).not.toBe(example);
+    expect(errorPath(() => parseRouterConfig(noQuotas))).toBe("router.quotas");
+    const noTenants = example.replace(/ {2}tenants:.*\n.*\n/, "");
+    expect(noTenants).not.toBe(example);
+    expect(parseRouterConfig(noTenants).tenants).toEqual({});
+  });
+});
+
 describe("issuer config", () => {
+  test("the example defines the four lane scopes, and clients may hold them", () => {
+    expect(parseIssuerConfig(example).scopes).toEqual([
+      "chat",
+      "lane:reserved",
+      "lane:priority",
+      "lane:flex",
+      "lane:batch",
+    ]);
+    const priority = example.replace(
+      "scopes: [chat],\n        region",
+      "scopes: [chat, lane:priority],\n        region",
+    );
+    expect(parseIssuerConfig(priority).clients["example-client"]?.scopes).toEqual([
+      "chat",
+      "lane:priority",
+    ]);
+    const unknownLane = example.replace(
+      "scopes: [chat],\n        region",
+      "scopes: [chat, lane:turbo],\n        region",
+    );
+    expect(errorPath(() => parseIssuerConfig(unknownLane))).toBe(
+      "issuer.clients.example-client.scopes[1]",
+    );
+  });
+
   test("the example parses", () => {
     const issuer = parseIssuerConfig(example);
     expect(issuer.default_lifetime_s).toBe(900);

@@ -153,6 +153,8 @@ components:
                 - INSUFFICIENT_SCOPE
                 - AUTH_UNAVAILABLE
                 - NO_ALLOWED_TIER
+                - RATE_LIMITED
+                - LOAD_SHED
             message: { type: string }
             request_id: { type: string }
     ChatRequest:
@@ -235,3 +237,18 @@ components:
       description: Tier chosen for the request.
       schema:
         type: string
+    Lane:
+      description: Lane the request ran in, after any downgrade to standard. Absent when the request was refused before its lane was resolved.
+      schema:
+        type: string
+        enum:
+          - reserved
+          - priority
+          - standard
+          - flex
+          - batch
+    RetryAfter:
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED and AUTH_UNAVAILABLE.
+      schema:
+        type: integer
+        minimum: 1

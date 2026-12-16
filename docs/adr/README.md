@@ -4,7 +4,7 @@
 |---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-typescript-on-spin-for-the-edge-router.md) | TypeScript on Spin for the edge router | Accepted |
-| [0003](0003-service-boundaries.md) | Separate services only where scaling, failure, secrets, state or ownership differ | Accepted |
+| [0003](0003-service-boundaries.md) | Separate services only where scaling, failure, secrets, state or ownership differ | Accepted; quota state superseded by 0018 |
 | [0004](0004-residency-by-key-placement.md) | Residency by key placement | Accepted |
 | [0005](0005-signed-short-lived-tokens-verified-locally.md) | Signed short-lived tokens, verified locally | Accepted |
 | [0006](0006-reserve-then-settle-budgets.md) | Reserve then settle budgets | Accepted |
@@ -19,5 +19,6 @@
 | [0015](0015-token-profile-and-lifetime.md) | Token profile and lifetime | Accepted |
 | [0016](0016-router-to-gateway-hmac-assertion.md) | The router signs each request to the gateway with an HMAC assertion | Accepted |
 | [0017](0017-signing-keys-cached-in-key-value-store.md) | The issuer's public keys are cached in the Spin key-value store | Accepted |
+| [0018](0018-quota-state-in-regional-redis.md) | Quota state lives in one Redis per region, reached through a local proxy | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

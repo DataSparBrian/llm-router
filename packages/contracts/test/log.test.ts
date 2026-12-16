@@ -68,6 +68,50 @@ test("only named events compile, so free text is a type error", () => {
   expect(lines).toHaveLength(2);
 });
 
+test("quota fields are written only in their allowed shapes", () => {
+  const { log, parsed } = capture();
+  log.info({
+    requestId: "req-12345678",
+    event: "quota_store_unavailable",
+    lane: "flex",
+    laneRequested: "priority",
+    quotaFailure: "slow",
+    inFlight: 12,
+  });
+  log.info({ requestId: "req-12345678", event: "quota_breaker_open" });
+  log.info({ requestId: "req-12345678", event: "quota_breaker_closed" });
+  log.info({ requestId: "req-12345678", event: "quota_cost_clamped" });
+  const bad = {
+    requestId: "req-12345678",
+    event: "route_decided",
+    lane: "turbo",
+    laneRequested: "SECRET-PROMPT-7f3a",
+    quotaFailure: "ERR invalid password SECRET",
+    inFlight: -1,
+  } as unknown as Parameters<typeof log.info>[0];
+  log.info(bad);
+  log.info({ requestId: "req-12345678", event: "route_decided", laneRequested: "invalid" });
+
+  const [first, open, closed, clamped, second, third] = parsed();
+  expect(first).toMatchObject({
+    event: "quota_store_unavailable",
+    lane: "flex",
+    laneRequested: "priority",
+    quotaFailure: "slow",
+    inFlight: 12,
+  });
+  expect([open?.event, closed?.event, clamped?.event]).toEqual([
+    "quota_breaker_open",
+    "quota_breaker_closed",
+    "quota_cost_clamped",
+  ]);
+  expect(JSON.stringify(second)).not.toContain("SECRET");
+  expect(second).toMatchObject({ lane: "invalid", laneRequested: "invalid" });
+  expect(second).not.toHaveProperty("quotaFailure");
+  expect(second).not.toHaveProperty("inFlight");
+  expect(third).toMatchObject({ laneRequested: "invalid" });
+});
+
 describe("traceIdFromTraceparent", () => {
   const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
 

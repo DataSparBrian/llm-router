@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { REASONS } from "../src/codes.ts";
+import { LANES } from "../src/quota.ts";
 import { updateOpenApi } from "../../../scripts/gen-openapi.ts";
 
 const files = {
@@ -10,8 +11,12 @@ const files = {
 } as const;
 
 type ResponseObject = { "x-reasons"?: string[]; headers?: Record<string, unknown> };
+type Parameter = { name: string; in: string; schema?: { enum?: string[] } };
 type OpenApiDocument = {
-  paths: Record<string, Record<string, { responses: Record<string, ResponseObject> }>>;
+  paths: Record<
+    string,
+    Record<string, { responses: Record<string, ResponseObject>; parameters?: Parameter[] }>
+  >;
   "x-unrouted-responses"?: Record<string, ResponseObject>;
   components: {
     schemas: { Error: { properties: { error: { properties: { code: { enum?: string[] } } } } } };
@@ -75,5 +80,28 @@ describe("OpenAPI contracts", () => {
   test("router success responses also declare x-llm-router-tier", () => {
     const ok = load("router").paths["/v1/chat/completions"]?.post?.responses["200"];
     expect(Object.keys(ok?.headers ?? {})).toContain("x-llm-router-tier");
+  });
+
+  test("router 429 and 503 responses declare Retry-After", () => {
+    const chat = load("router").paths["/v1/chat/completions"]?.post?.responses ?? {};
+    for (const status of ["429", "503"]) {
+      expect(Object.keys(chat[status]?.headers ?? {}), status).toContain("retry-after");
+    }
+    expect(chat["429"]?.["x-reasons"]).toEqual(["RATE_LIMITED"]);
+  });
+
+  test("chat responses from the gate onward declare the lane used", () => {
+    const chat = load("router").paths["/v1/chat/completions"]?.post?.responses ?? {};
+    for (const status of ["200", "429", "500", "502", "503"]) {
+      expect(Object.keys(chat[status]?.headers ?? {}), status).toContain("x-llm-router-lane");
+    }
+    expect(Object.keys(chat["401"]?.headers ?? {})).not.toContain("x-llm-router-lane");
+  });
+
+  test("the lane request header lists exactly the five lanes", () => {
+    const parameters = load("router").paths["/v1/chat/completions"]?.post?.parameters ?? [];
+    const lane = parameters.find((p) => p.name === "x-llm-router-lane");
+    expect(lane?.in).toBe("header");
+    expect(lane?.schema?.enum).toEqual([...LANES]);
   });
 });

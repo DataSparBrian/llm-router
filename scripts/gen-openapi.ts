@@ -1,8 +1,9 @@
 // Generates the parts of both OpenAPI files that must match the code:
 //   - components.schemas.ChatRequest, from the zod schema
 //   - components.schemas.Error code enum, from the reason table
-//   - the x-request-id and x-llm-router-reason headers on every response
-//     (plus x-llm-router-tier on the router's chat 200)
+//   - the x-request-id and x-llm-router-reason headers on every response (plus
+//     x-llm-router-tier on the router's chat 200, x-llm-router-lane on its chat responses from
+//     admission onward, and Retry-After on every 429 and 503)
 // Run: npm run gen:openapi   (a test fails if running it would change either file)
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,7 @@ import { isMap, parseDocument, type Document } from "yaml";
 import { z } from "zod";
 import { ChatRequestSchema } from "../packages/contracts/src/chat.ts";
 import { REASONS } from "../packages/contracts/src/codes.ts";
+import { LANES } from "../packages/contracts/src/quota.ts";
 
 export const OPENAPI_FILES = [
   new URL("../packages/contracts/openapi/router.yaml", import.meta.url),
@@ -31,7 +33,10 @@ function errorCodes(): string[] {
     .map(([code]) => code);
 }
 
-function setResponseHeaders(document: Document, responsesPath: string[], tierOn200: boolean) {
+// Statuses a chat request can end with once its lane is resolved (after authentication).
+const LANE_STATUSES = new Set(["200", "429", "500", "502", "503"]);
+
+function setResponseHeaders(document: Document, responsesPath: string[], isChat: boolean) {
   const responses = document.getIn(responsesPath);
   if (!isMap(responses)) return;
   for (const pair of responses.items) {
@@ -40,7 +45,9 @@ function setResponseHeaders(document: Document, responsesPath: string[], tierOn2
       "x-request-id": ref("RequestId"),
       "x-llm-router-reason": ref("Reason"),
     };
-    if (tierOn200 && status === "200") headers["x-llm-router-tier"] = ref("Tier");
+    if (isChat && status === "200") headers["x-llm-router-tier"] = ref("Tier");
+    if (isChat && LANE_STATUSES.has(status)) headers["x-llm-router-lane"] = ref("Lane");
+    if (status === "429" || status === "503") headers["retry-after"] = ref("RetryAfter");
     document.setIn([...responsesPath, status, "headers"], headers);
   }
 }
@@ -59,6 +66,16 @@ export function updateOpenApi(text: string): string {
     },
     Reason: { description: "Reason code for the outcome.", schema: { type: "string" } },
     Tier: { description: "Tier chosen for the request.", schema: { type: "string" } },
+    Lane: {
+      description:
+        "Lane the request ran in, after any downgrade to standard. Absent when the request was refused before its lane was resolved.",
+      schema: { type: "string", enum: [...LANES] },
+    },
+    RetryAfter: {
+      description:
+        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED and AUTH_UNAVAILABLE.",
+      schema: { type: "integer", minimum: 1 },
+    },
   });
   const paths = document.get("paths");
   if (isMap(paths)) {

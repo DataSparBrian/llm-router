@@ -5,6 +5,7 @@ import {
   type AuthFailure,
 } from "./auth.ts";
 import { isReasonCode, isValidRequestId, type ReasonCode } from "./codes.ts";
+import { QUOTA_FAILURES, isLane, type Lane, type QuotaFailure } from "./quota.ts";
 
 // Named events only. There is deliberately no free-text field. At run time the logger writes
 // an allow-list of fields and replaces any value that does not have the expected shape, so
@@ -19,6 +20,11 @@ export const LOG_EVENTS = [
   "key_cache_stale",
   "key_cache_refresh_failed",
   "key_cache_store_error",
+  // Quotas (M3, ADR 0018).
+  "quota_store_unavailable",
+  "quota_breaker_open",
+  "quota_breaker_closed",
+  "quota_cost_clamped",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -37,6 +43,11 @@ export type LogFields = {
   jti?: string;
   authFailure?: AuthFailure;
   assertionFailure?: AssertionFailure;
+  // Quotas and lanes (M3). laneRequested is the header value only if it names a lane.
+  lane?: Lane;
+  laneRequested?: Lane | "invalid";
+  quotaFailure?: QuotaFailure;
+  inFlight?: number;
 };
 
 export type Logger = {
@@ -88,6 +99,16 @@ function safeLine(level: "info" | "error", fields: LogFields): Record<string, un
   }
   if ((ASSERTION_FAILURES as readonly unknown[]).includes(fields.assertionFailure)) {
     line.assertionFailure = fields.assertionFailure;
+  }
+  if (fields.lane !== undefined) line.lane = isLane(fields.lane) ? fields.lane : "invalid";
+  if (fields.laneRequested !== undefined) {
+    line.laneRequested = isLane(fields.laneRequested) ? fields.laneRequested : "invalid";
+  }
+  if ((QUOTA_FAILURES as readonly unknown[]).includes(fields.quotaFailure)) {
+    line.quotaFailure = fields.quotaFailure;
+  }
+  if (Number.isSafeInteger(fields.inFlight) && (fields.inFlight ?? -1) >= 0) {
+    line.inFlight = fields.inFlight;
   }
   return line;
 }

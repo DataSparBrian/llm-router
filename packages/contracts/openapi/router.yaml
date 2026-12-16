@@ -3,12 +3,19 @@ info:
   title: llm-router edge router
   version: 0.1.0
   description: >-
-    Public API. Accepts the documented subset of the OpenAI chat-completions request. Every response except /healthz carries x-request-id and x-llm-router-reason; successful responses also carry x-llm-router-tier. Errors use one body shape with a fixed message per reason. Each response lists its possible reasons in x-reasons. The ChatRequest schema is generated from the zod schema by scripts/gen-openapi.ts; do not edit it by hand.
+    Public API. Accepts the documented subset of the OpenAI chat-completions request. Every response except /healthz carries x-request-id and x-llm-router-reason; successful responses also carry x-llm-router-tier, and every response from admission onward carries x-llm-router-lane with the lane the request ran in. Requests are admitted against per-tenant rate and concurrency limits and the site's load (ADR 0011, ADR 0018). Errors use one body shape with a fixed message per reason. Each response lists its possible reasons in x-reasons. The ChatRequest schema is generated from the zod schema by scripts/gen-openapi.ts; do not edit it by hand.
 paths:
   /v1/chat/completions:
     post:
       operationId: createChatCompletion
       security: [ { bearerToken: [ chat ] } ]
+      parameters:
+        - name: x-llm-router-lane
+          in: header
+          required: false
+          description: >-
+            Lane to run in (ADR 0011). Exact lowercase name. Every lane except standard needs the token scope `lane:<name>`. A missing, repeated, unknown or unentitled value runs in standard; it is never refused. The x-llm-router-lane response header shows the lane used.
+          schema: { type: string, enum: [ reserved, priority, standard, flex, batch ] }
       requestBody:
         required: true
         content:
@@ -27,6 +34,8 @@ paths:
               $ref: "#/components/headers/Reason"
             x-llm-router-tier:
               $ref: "#/components/headers/Tier"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
           content:
             text/event-stream:
               schema: { type: string }
@@ -70,6 +79,20 @@ paths:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+        "429":
+          description: >-
+            The tenant's request or token rate limit, or its in-flight cap, was reached (RATE_LIMITED). `Retry-After` gives whole seconds, at least 1. Checked after the token; no limit values are disclosed.
+          x-reasons: [ RATE_LIMITED ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
+            retry-after:
+              $ref: "#/components/headers/RetryAfter"
         "500":
           description: Configuration missing or invalid, or an unexpected error.
           x-reasons: [ CONFIG_INVALID, INTERNAL_ERROR ]
@@ -79,6 +102,8 @@ paths:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
         "502":
           description: The gateway or the provider failed.
           x-reasons: [ GATEWAY_UNAVAILABLE, GATEWAY_ERROR, UPSTREAM_ERROR ]
@@ -88,16 +113,22 @@ paths:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
         "503":
           description: >-
-            The request's data class allows no tier (NO_ALLOWED_TIER), or no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`).
-          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER ]
+            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
+            retry-after:
+              $ref: "#/components/headers/RetryAfter"
   /healthz:
     get:
       operationId: health
@@ -146,6 +177,21 @@ components:
       description: Tier chosen for the request.
       schema:
         type: string
+    Lane:
+      description: Lane the request ran in, after any downgrade to standard. Absent when the request was refused before its lane was resolved.
+      schema:
+        type: string
+        enum:
+          - reserved
+          - priority
+          - standard
+          - flex
+          - batch
+    RetryAfter:
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED and AUTH_UNAVAILABLE.
+      schema:
+        type: integer
+        minimum: 1
   schemas:
     Error:
       type: object
@@ -174,6 +220,8 @@ components:
                 - INSUFFICIENT_SCOPE
                 - AUTH_UNAVAILABLE
                 - NO_ALLOWED_TIER
+                - RATE_LIMITED
+                - LOAD_SHED
             message: { type: string }
             request_id: { type: string }
     ChatRequest:
