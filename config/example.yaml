@@ -14,6 +14,7 @@ router:
       tokens_per_minute: 1000000
       max_in_flight_share: 0.25 # of the site's in-flight capacity (deploy variable)
     default_output_tokens: 1024 # charged, and set on the request, when it sets no output limit
+    refuse_on_store_failure: [flex, batch] # lanes refused while the quota store is unavailable
   tenants: # overrides; each must be the tenant of an issuer client
     example-tenant: { requests_per_minute: 1200 }
 gateway:

@@ -517,6 +517,25 @@ describe("quotas and lanes (gate)", () => {
     expect(events()).toContainEqual(expect.objectContaining({ event: "quota_breaker_open" }));
   });
 
+  it("refuses 503 QUOTA_UNAVAILABLE with Retry-After 2 when the lane must not run unmetered", async () => {
+    const redis = new FakeRedis();
+    redis.openError = new Error("connection refused");
+    const base = routerConfig();
+    const config = {
+      ...base,
+      quotas: { ...base.quotas, refuse_on_store_failure: ["standard" as const] },
+    };
+    const { deps, calls, events } = setup({ redis, config });
+    const response = await handleRequest(chat(VALID), deps);
+    expect(response.headers.get("retry-after")).toBe("2");
+    expect(response.headers.get("x-llm-router-lane")).toBe("standard");
+    await expectError(response, 503, "QUOTA_UNAVAILABLE");
+    expect(calls).toHaveLength(0);
+    expect(events()).toContainEqual(
+      expect.objectContaining({ event: "quota_store_unavailable", quotaFailure: "connect" }),
+    );
+  });
+
   it("an unentitled or invalid lane header runs Standard, with both fields logged", async () => {
     for (const [header, requested] of [
       ["priority", "priority"],

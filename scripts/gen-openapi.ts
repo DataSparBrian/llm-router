@@ -73,7 +73,7 @@ export function updateOpenApi(text: string): string {
     },
     RetryAfter: {
       description:
-        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED and AUTH_UNAVAILABLE.",
+        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE and AUTH_UNAVAILABLE.",
       schema: { type: "integer", minimum: 1 },
     },
   });

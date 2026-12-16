@@ -143,6 +143,12 @@ export const REASONS = {
     emittedBy: ["router"],
     passedThroughBy: [],
   },
+  QUOTA_UNAVAILABLE: {
+    status: 503,
+    message: "Admission for this lane is temporarily unavailable. Retry after the given delay.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
 } as const satisfies Record<string, ReasonRow>;
 
 export type ReasonCode = keyof typeof REASONS;

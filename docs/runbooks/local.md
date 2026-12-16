@@ -182,7 +182,7 @@ A client that disconnects mid-stream is not reported to the apps under Spin 4.3.
 
 ## Quotas and lanes
 
-Each chat request makes one call to the quota store (Redis, through the Envoy proxy on the same machine; ADR 0018) before it goes to the gateway, and one more to release its slot when it ends. A refusal for rate is 429 `RATE_LIMITED` with `Retry-After`; a refusal for site load is 503 `LOAD_SHED`. The response's `Lane` header gives the lane the request ran in. `tests/integration/quota.test.ts` runs every drill below except failover on each CI run.
+Each chat request makes one call to the quota store (Redis, through the Envoy proxy on the same machine; ADR 0018) before it goes to the gateway, and one more to release its slot when it ends. A refusal for rate is 429 `RATE_LIMITED` with `Retry-After`; a refusal for site load is 503 `LOAD_SHED`; a Flex or Batch request while the store is unavailable is 503 `QUOTA_UNAVAILABLE` with `Retry-After: 2`. The response's `Lane` header gives the lane the request ran in. `tests/integration/quota.test.ts` runs every drill below except failover on each CI run.
 
 ### Change a tenant's limits
 
@@ -200,13 +200,13 @@ The tenant's buckets in Redis need no change: a lower limit applies from the nex
 Refusals and outages are `llm_router_log_events_total` (see "Metrics"); the cost of the store call is `llm_router_quota_call_duration_milliseconds`. For example, refusals for rate by lane, and the count of store calls over 5 ms:
 
 ```sh
-curl -s localhost:8889/metrics | grep -E 'llm_router_log_events_total\{.*reason="(RATE_LIMITED|LOAD_SHED)"'
+curl -s localhost:8889/metrics | grep -E 'llm_router_log_events_total\{.*reason="(RATE_LIMITED|LOAD_SHED|QUOTA_UNAVAILABLE)"'
 curl -s localhost:8889/metrics | grep -E 'llm_router_quota_call_duration_milliseconds_bucket\{.*le="5"'
 ```
 
 ### Redis down
 
-Whether Redis is stopped, frozen or cut off the network, the router admits the request (quotas fail open; money is guarded by the budget ledger, which fails closed) and logs `quota_store_unavailable` with `quotaFailure` `slow` or `connect`. The proxy bounds each call at 0.25 s. After three such failures the router's breaker opens: it logs `quota_breaker_open` and stops calling the store for 5 s, then lets one request through as a probe every 2 s; the first that succeeds logs `quota_breaker_closed` and limits apply again. Measured on the test machine: about 0.27 s per request while the breaker is closed, 0.015 s once it is open. Rehearse it with:
+Whether Redis is stopped, frozen or cut off the network, the router admits Reserved, Priority and Standard requests without limits and refuses Flex and Batch with 503 `QUOTA_UNAVAILABLE` (the lanes in `router.quotas.refuse_on_store_failure`; list every lane to fail closed; ADR 0018, amendment 1). Money is guarded by the budget ledger, which fails closed. Either way it logs `quota_store_unavailable` with `quotaFailure` `slow` or `connect`. The proxy bounds each call at 0.25 s. After three such failures the router's breaker opens: it logs `quota_breaker_open` and stops calling the store for 5 s, then lets one request through as a probe every 2 s; the first that succeeds logs `quota_breaker_closed` and limits apply again. Measured on the test machine: about 0.27 s per request while the breaker is closed, 0.015 s once it is open. Rehearse it with:
 
 ```sh
 scripts/redis.sh stop       # or pause, or black-hole
@@ -214,7 +214,7 @@ scripts/redis.sh stop       # or pause, or black-hole
 scripts/redis.sh repair     # waits until a script runs through the proxy again
 ```
 
-`scripts/redis.sh wrong-password` shows a defect rather than an outage: requests are admitted, `quotaFailure` is `auth` on every request, and the breaker never opens, so the failure stays loud until someone fixes the password. Alert on `event="quota_store_unavailable"` by `quotaFailure`, not on the breaker alone.
+`scripts/redis.sh wrong-password` shows a defect rather than an outage: requests are admitted (Flex and Batch refused, as above), `quotaFailure` is `auth` on every request, and the breaker never opens, so the failure stays loud until someone fixes the password. Alert on `event="quota_store_unavailable"` by `quotaFailure`, not on the breaker alone.
 
 ### Redis failover
 
@@ -236,6 +236,6 @@ scripts/bench.sh            # mock baseline, router, burst, issuer; exit 0 = thr
 
 `bench.sh` prints the p95 times to first byte straight to the mock and through the router, and the difference (target 25 ms); then a burst from `dev-client-burst`, which must be refused with 429 and `Retry-After` in under 25 ms at p95; then the issuer (target 50 ms). The router runs use `dev-client-load`, whose tenant limits are never reached, so they measure what admission costs, not refusals. `RATE` and `DURATION` change the router runs (default 50 a second for 60 s); `SKIP_ISSUER=1` skips the issuer. To find how far one node goes, raise `SITE_MAX_IN_FLIGHT` before `stack-up.sh` (so the load bands do not shed) and repeat at rising rates. Full summaries are in `.stack/bench-{mock,router,burst,issuer}.json`. Record results in `docs/results/`.
 
-In this stack the routers reach the proxy through a port Docker publishes, which passes through Docker's own port proxy; above a few hundred requests a second that becomes the bottleneck (`docs/results/m3-baseline.md`). In production the proxy listens on the router machine's loopback.
+In this stack the routers reach the proxy through a port Docker publishes, which passes through Docker's own port proxy; every Redis call opens a new connection through it, and under sustained load quota calls fail in bursts, most likely because ports run short (seen from about 35 s into a 400-a-second run; `docs/results/m3-baseline.md`). In production the proxy listens on the router machine's loopback.
 
 CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a second for 10 s against the CI stack, with added p95 under 50 ms. Until 2026-12-23 a miss is a warning; from then on it fails the job.
