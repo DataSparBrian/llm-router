@@ -1,6 +1,6 @@
 // Spin entry point: wires the real host functions into the handler. Everything testable lives
 // in handler.ts.
-import { createLogger, parseIssuerConfig } from "@llm-router/contracts";
+import { createLogger, parseIssuerConfig, warmValidators } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
 import * as Variables from "@spinframework/spin-variables";
 import { z } from "zod";
@@ -12,6 +12,7 @@ z.config({ jitless: true });
 
 // Parsed and validated at build time (ADR 0014); an invalid config fails the build.
 const config = parseIssuerConfig(configText);
+warmValidators();
 const log = createLogger((line) => {
   console.log(line);
 });

@@ -27,3 +27,7 @@ Spin variables (origins, timeouts, keys) are still read per request: they are de
 - A bad config can no longer reach a running app, so `CONFIG_INVALID` now means only a missing or invalid Spin variable.
 - The config content is visible to anyone who can read the Wasm file. Config holds tier names, model names and data-class rules, never keys or hostnames (keys and origins are Spin variables), so this exposes nothing new.
 - Per-tenant or hot-reloaded config, if needed later, must come from a key-value store or a variable, not the build. That is an M3+ decision.
+
+## Addendum (M2): request-path schemas are warmed at build time too
+
+The same snapshot rule applies to the schemas that check each request. zod builds a schema's internal checks the first time the schema is used; since every request starts from the build snapshot, each request paid that cost again. On the test machine this was about 5 ms for the token header and claims schemas in the router and 2 to 4 ms for the chat request schema in each app, which pushed the router to 26.3 ms added p95 against the 25 ms target once M2's token check was in place. Each app now calls `warmValidators()` (`packages/contracts/src/warm.ts`) in top-level code next to its config parse: it parses one valid sample per request-path schema, and a sample that no longer parses fails the build. Measured result: 14.6 ms added p95 (`docs/results/m2-baseline.md`). A new schema used on the request path needs a sample there.
