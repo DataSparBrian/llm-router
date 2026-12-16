@@ -10,7 +10,9 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 
 **Tech stack (exact pins):** TypeScript 6.0.3 workspace-wide (typescript-eslint 8.76.0 supports `<6.1.0`; the Spin template's TypeScript 7 is replaced), Spin 4.x (exact version pinned in CI at Task 1), `@spinframework/build-tools` 2.1.3, `@spinframework/wasi-http-proxy` 2.0.0, `@spinframework/spin-variables` 1.0.1, file reading through `wasi:filesystem` directly in `packages/spin-support` (the spike showed `@spinframework/wasi-ext` needs a plugin that injects Node.js shims; see `docs/results/spin-spike.md`), zod 4.6.7 (boundary validation, `jitless` mode in Wasm), yaml 2.9.1, vitest 5.1.2, eslint 10.17.0, typescript-eslint 8.76.0, prettier 3.10.3, Node.js 24 LTS in CI plus a Node 22 compatibility job (22.18+ locally, for type stripping), Jaeger v2.23.0 all-in-one, k6 v2.4.0.
 
-**Workspace package names:** `@llm-router/contracts`, `@llm-router/mock-provider`, `@llm-router/spin-support` (Spin-only helpers such as `readMountedFile`, exercised by the Spin smoke tests), `@llm-router/gateway`, `@llm-router/router`.
+**Workspace package names:** `@llm-router/contracts`, `@llm-router/mock-provider`, `@llm-router/spin-support` (Spin-only helpers, exercised by the Spin smoke tests), `@llm-router/gateway`, `@llm-router/router`.
+
+**Amendment after the first Task 9 baseline (2026-12-15, owner decision on issue #13):** config is validated at build time and embedded in each app (ADR 0014); the mounted-file reader is removed. Task 5–8 text below that mentions mounted files describes the original build.
 
 **Amendment after the Task 4 spike (2026-12-15):** outbound deadlines are races, mounted files are read through `wasi:filesystem` directly, and the provisional router-added p95 time-to-first-byte target is 25 ms. Evidence: `docs/results/spin-spike.md`.
 
@@ -30,7 +32,7 @@ For implementers: work task by task, in order; each step is a checkbox. Do not s
 - Request body limit for both apps: `MAX_REQUEST_BODY_BYTES` (1 MiB, 1,048,576 bytes), exported by contracts; no app writes the number itself. Both read the body with `readBodyText` from `packages/spin-support`, which stops one chunk past the limit, refuses an over-limit Content-Length without reading, and refuses invalid UTF-8 (400 `INVALID_REQUEST`) so a body cannot grow when the router re-encodes it.
 - Outbound deadlines are enforced by racing `fetch()` against a timer; `AbortController` does not interrupt a pending `fetch` in Spin (spike item 5). Idle timeouts race `reader.read()` against a timer.
 - Timeouts are Spin variables with these defaults: gateway `upstream_headers_timeout_ms` 10000 and `upstream_idle_timeout_ms` 30000 (streaming); gateway `upstream_total_timeout_ms` 120000 (`stream:false`, where the gateway reads the whole upstream body, checks it parses as JSON, then returns it); router `gateway_headers_timeout_ms` 12000 and `gateway_idle_timeout_ms` 35000 (streaming; added in Task 7, so the router ends a broken or silent gateway stream with an SSE error event, since spike item 12 showed a break otherwise reaches the client as a clean close) and `gateway_total_timeout_ms` 125000 (`stream:false`). Each router timeout is above the matching gateway one. CI overrides them with short values to run fault tests end to end.
-- Both apps read their config per request (Spin creates a new instance per request for these components); the cost is included in the Task 9 baseline.
+- Both apps parse and validate their config at build time and embed it (ADR 0014, amendment after the first Task 9 baseline); an invalid config fails the build. Spin variables are still read per request.
 - Deferred, not forgotten: pre-first-token retry and tier fallback (ADR 0008) are M7; service-to-service authentication of router → gateway is M2.
 - Code style: plain names, small functions, no clever one-liners (CLAUDE.md).
 
@@ -47,7 +49,7 @@ Both OpenAPI files and all tests use this table. A contract test checks that eve
 | `UNKNOWN_TIER` | 404 | gateway | Tier not in gateway config |
 | `METHOD_NOT_ALLOWED` | 405 | router, gateway | Wrong method on a known path |
 | `BODY_TOO_LARGE` | 413 | router, gateway | Body over `MAX_REQUEST_BODY_BYTES` (gateway added after Task 5 review) |
-| `CONFIG_INVALID` | 500 | router, gateway | Mounted config missing or fails its schema |
+| `CONFIG_INVALID` | 500 | router, gateway | A required Spin variable (origin or timeout) is missing or invalid; the config file itself is validated at build time (ADR 0014) |
 | `INTERNAL_ERROR` | 500 | router, gateway | Anything unexpected |
 | `UPSTREAM_ERROR` | 502 | gateway (router passes it through) | Provider non-2xx, no headers in time, total deadline passed, or (as an SSE error event) stream broken or idle |
 | `GATEWAY_UNAVAILABLE` | 502 | router | Gateway unreachable, no headers in time, no complete answer in time, or (as an SSE error event) the gateway stream broke or went idle |

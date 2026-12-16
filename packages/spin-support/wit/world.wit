@@ -1,8 +1,0 @@
-package llm-router:spin-support@0.1.0;
-
-// Imports that readMountedFile needs. Listed in package.json "config.witDependencies" so the
-// Spin build tools add them to every component that depends on this package.
-world spin-support {
-    import wasi:filesystem/preopens@0.2.3;
-    import wasi:filesystem/types@0.2.3;
-}

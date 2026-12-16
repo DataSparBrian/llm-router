@@ -8,24 +8,13 @@
     "./body": "./src/body.ts",
     "./deadline": "./src/deadline.ts",
     "./fetch-event": "./src/fetch-event.ts",
-    "./fs": "./src/fs.ts",
     "./json": "./src/json.ts",
     "./origin": "./src/origin.ts",
-    "./preopen": "./src/preopen.ts",
     "./settings": "./src/settings.ts",
     "./sse": "./src/sse.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"
-  },
-  "config": {
-    "witDependencies": [
-      {
-        "witPath": "./wit",
-        "package": "llm-router:spin-support@0.1.0",
-        "world": "spin-support"
-      }
-    ]
   }
 }

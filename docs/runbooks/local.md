@@ -36,7 +36,7 @@ curl -s localhost:3001/healthz    # {"status":"ok"} from the gateway
 curl -s localhost:8090/__control/stats   # {"chat_requests":..,"faults_fired":..,"armed":..}
 ```
 
-`/healthz` does not read configuration, so a healthy answer does not prove the config is valid; a chat request does.
+The config file is validated when each app is built (ADR 0014), so a running app always has a valid config; edit `config/local.yaml`, then rerun `npm run gen:config` and `npm run build`. `/healthz` does not read Spin variables, so a healthy answer does not prove the origins and timeouts are valid; a chat request does.
 
 ## Send a request
 

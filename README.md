@@ -62,7 +62,7 @@ The full local stack (mock, gateway, routers, Jaeger), the end-to-end tests and 
 | `docs/plans/` | Per-milestone implementation plans |
 | `packages/contracts/` | Request schema, status and reason codes, config schemas, logger, OpenAPI files |
 | `packages/mock-provider/` | Deterministic fake model server with switchable faults, for tests |
-| `packages/spin-support/` | Helpers for the Spin apps: mounted-file reader, fetch-event wiring, deadline races, SSE watcher, body limit |
+| `packages/spin-support/` | Helpers for the Spin apps: fetch-event wiring, deadline races, SSE watcher, body limit |
 | `apps/router/` | Edge router (Spin app): validation, routing pipeline, gateway call ([README](apps/router/README.md)) |
 | `apps/gateway/` | Provider gateway (Spin app): the only component that holds provider credentials |
 | `tests/spin-smoke/` | Tests that run each built app under Spin |

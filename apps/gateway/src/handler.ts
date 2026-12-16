@@ -1,11 +1,9 @@
 import {
   ChatRequestSchema,
   MAX_REQUEST_BODY_BYTES,
-  ConfigError,
   HEADER,
   errorResponse,
   isValidRequestId,
-  parseGatewayConfig,
   traceIdFromTraceparent,
   type ErrorReason,
   type GatewayConfig,
@@ -17,7 +15,7 @@ import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/setti
 import { forward, type Timeouts } from "./forward.ts";
 
 export type HandlerDeps = {
-  readConfig: () => string;
+  config: GatewayConfig; // validated at build time and embedded (ADR 0014)
   getVariable: (name: string) => string | null;
   fetch: typeof fetch;
   log: Logger;
@@ -72,21 +70,16 @@ function reject(
   return response;
 }
 
-// A missing or invalid config file or timeout variable is CONFIG_INVALID; any other failure
-// (for example the host failing to answer a variable lookup) propagates as INTERNAL_ERROR.
+// An invalid timeout variable is CONFIG_INVALID; any other failure (for example the host failing
+// to answer a variable lookup) propagates as INTERNAL_ERROR. The tier config itself cannot be
+// invalid here: it is validated when the component is built (ADR 0014).
 function loadSettings(
   deps: HandlerDeps,
 ): { config: GatewayConfig; timeouts: Timeouts } | undefined {
-  let text: string;
   try {
-    text = deps.readConfig();
-  } catch {
-    return undefined;
-  }
-  try {
-    return { config: parseGatewayConfig(text), timeouts: readTimeouts(deps.getVariable) };
+    return { config: deps.config, timeouts: readTimeouts(deps.getVariable) };
   } catch (error) {
-    if (error instanceof ConfigError || error instanceof InvalidSetting) return undefined;
+    if (error instanceof InvalidSetting) return undefined;
     throw error;
   }
 }

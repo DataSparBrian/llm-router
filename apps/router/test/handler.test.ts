@@ -5,15 +5,14 @@ import {
   sseErrorEvent,
 } from "@llm-router/contracts";
 import { BREAK, HANG, readText, scripted, type Step } from "@llm-router/spin-support/testing";
-import { stringify } from "yaml";
 import { describe, expect, it, vi } from "vitest";
+import type { RouterConfig } from "@llm-router/contracts";
 import { handleRequest, type HandlerDeps } from "../src/handler.ts";
 import { routerConfig } from "./helpers.ts";
 
 const PROMPT = "SECRET-PROMPT-7f3a";
 const CHAT = "http://router.test/v1/chat/completions";
 const SSE_OK = ['data: {"choices":[{"delta":{"content":"mock-0 "}}]}\n\n', "data: [DONE]\n\n"];
-const ROUTER_YAML = stringify({ router: routerConfig() });
 const VALID = { messages: [{ role: "user", content: PROMPT }], stream: true };
 
 const gatewaySse = (steps: Step[] = SSE_OK) =>
@@ -34,7 +33,7 @@ function setup(
   options: {
     respond?: () => Promise<Response>;
     variables?: Record<string, string>;
-    readConfig?: () => string;
+    config?: RouterConfig;
   } = {},
 ) {
   const lines: string[] = [];
@@ -50,8 +49,10 @@ function setup(
     return options.respond ? options.respond() : Promise.resolve(gatewaySse());
   });
   const deps: HandlerDeps = {
-    readConfig: options.readConfig ?? (() => ROUTER_YAML),
-    getVariable: (name) => (Object.hasOwn(variables, name) ? (variables[name] ?? null) : null),
+    config: options.config ?? routerConfig(),
+    getVariable: vi.fn((name: string) =>
+      Object.hasOwn(variables, name) ? (variables[name] ?? null) : null,
+    ),
     fetch: fetchStub,
     log: createLogger((line) => lines.push(line)),
     newId: () => "generated-id-0001",
@@ -79,13 +80,12 @@ async function expectError(response: Response, status: number, code: string) {
 }
 
 describe("routing and health", () => {
-  it("answers GET /healthz without reading the config", async () => {
-    const readConfig = vi.fn(() => ROUTER_YAML);
-    const { deps } = setup({ readConfig });
+  it("answers GET /healthz without reading any setting", async () => {
+    const { deps } = setup();
     const response = await handleRequest(new Request("http://router.test/healthz"), deps);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
-    expect(readConfig).not.toHaveBeenCalled();
+    expect(deps.getVariable).not.toHaveBeenCalled();
   });
 
   it("returns 404 NOT_FOUND for an unknown path and 405 with Allow for a wrong method", async () => {
@@ -130,20 +130,6 @@ describe("request validation", () => {
 });
 
 describe("configuration", () => {
-  it("returns 500 CONFIG_INVALID for a missing or invalid config file", async () => {
-    const cases: HandlerDeps["readConfig"][] = [
-      () => {
-        throw new Error("file is not mounted");
-      },
-      () => "router: [",
-      () => stringify({ router: { tiers: {} } }),
-    ];
-    for (const readConfig of cases) {
-      const { deps } = setup({ readConfig });
-      await expectError(await handleRequest(chat(VALID), deps), 500, "CONFIG_INVALID");
-    }
-  });
-
   it("returns 500 CONFIG_INVALID for a missing or non-origin gateway_origin or a bad timeout", async () => {
     const variableSets = [
       {},
@@ -158,10 +144,8 @@ describe("configuration", () => {
   });
 
   it("returns 503 NO_ALLOWED_TIER when the data class allows no tier", async () => {
-    const yaml = stringify({
-      router: routerConfig({ data_classes: { public: ["small"], restricted: [] } }),
-    });
-    const { deps, fetchStub } = setup({ readConfig: () => yaml });
+    const config = routerConfig({ data_classes: { public: ["small"], restricted: [] } });
+    const { deps, fetchStub } = setup({ config });
     await expectError(await handleRequest(chat(VALID), deps), 503, "NO_ALLOWED_TIER");
     expect(fetchStub).not.toHaveBeenCalled();
   });
