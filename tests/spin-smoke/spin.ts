@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
@@ -125,3 +126,14 @@ export function assertionVariables(app: "gateway" | "router"): Record<string, st
     ? { ...shared, assertion_keys: keys.map(([id, raw]) => `${id}:${raw}`).join(",") }
     : { ...shared, assertion_kid: kid, assertion_key: key };
 }
+
+// Quota settings for a router with no quota store: nothing listens on port 1, so every call fails
+// to connect and the router must fail open (ADR 0018). The password is a marker for log checks.
+// Generated per run, so no secret-shaped literal is in the repository.
+export const QUOTA_PASSWORD_MARKER = `SECRET-quota-${randomUUID()}`;
+export const DEAD_QUOTA_VARIABLES = {
+  quota_store_address: "redis://127.0.0.1:1",
+  quota_store_password: QUOTA_PASSWORD_MARKER,
+  site_id: "smoke",
+  site_max_in_flight: "100",
+};

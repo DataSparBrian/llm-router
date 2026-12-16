@@ -16,6 +16,9 @@ import {
   sha256Base64url,
 } from "@llm-router/auth/assertion";
 import {
+  FakeRedis,
+  MemoryStore,
+  QUOTA_PASSWORD,
   ASSERTION_RAW,
   AUTH_VARIABLES,
   GATEWAY_AUDIENCE,
@@ -49,9 +52,13 @@ function setup(
     variables?: Record<string, string>;
     config?: RouterConfig;
     store?: () => KeyStore;
+    redis?: FakeRedis;
+    breakerStore?: MemoryStore;
   } = {},
 ) {
   const lines: string[] = [];
+  const redis = options.redis ?? new FakeRedis();
+  const breakerStore = options.breakerStore ?? new MemoryStore();
   const calls: FetchCall[] = [];
   const variables: Record<string, string> = {
     ...AUTH_VARIABLES,
@@ -76,9 +83,11 @@ function setup(
     newId: () => "generated-id-0001",
     now: () => 0,
     openStore: options.store ?? seededStore,
+    openBreakerStore: () => breakerStore,
+    openRedis: redis.open,
   };
   const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { deps, calls, lines, events, fetchStub };
+  return { deps, calls, lines, events, fetchStub, redis, breakerStore };
 }
 
 const chat = (body: unknown, headers: Record<string, string> = {}) =>
@@ -202,7 +211,11 @@ describe("calling the gateway", () => {
     expect(headers.get("content-type")).toBe("application/json");
     const sent = calls[0]?.init.body;
     expect(sent).toBeInstanceOf(Uint8Array);
-    expect(JSON.parse(new TextDecoder().decode(sent as Uint8Array))).toEqual(VALID);
+    // The router sets the output cap it charged for (plan D4), since the request had none.
+    expect(JSON.parse(new TextDecoder().decode(sent as Uint8Array))).toEqual({
+      ...VALID,
+      max_completion_tokens: 1024,
+    });
   });
 
   it("replaces an invalid inbound request id", async () => {
@@ -431,6 +444,184 @@ describe("signing gateway requests (ADR 0016)", () => {
       expect(response.status).toBe(500);
       expect(response.headers.get("x-llm-router-reason")).toBe("CONFIG_INVALID");
       expect(fetchStub).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("quotas and lanes (gate)", () => {
+  const slotOf = (redis: FakeRedis, index = 0) => redis.admits[index]?.at(-1);
+  const released = (redis: FakeRedis) => redis.releases.map((r) => r.at(-1));
+
+  it("refuses 429 with Retry-After, the fixed body and the lane, without calling the gateway", async () => {
+    const redis = new FakeRedis();
+    redis.admitReply = [2, 7, 3];
+    const { deps, calls, events } = setup({ redis });
+    const response = await handleRequest(chat(VALID), deps);
+    expect(response.headers.get("retry-after")).toBe("7");
+    expect(response.headers.get("x-llm-router-lane")).toBe("standard");
+    await expectError(response, 429, "RATE_LIMITED");
+    expect(calls).toHaveLength(0);
+    expect(redis.releases).toHaveLength(0);
+    expect(events().at(-1)).toMatchObject({
+      event: "request_failed",
+      reason: "RATE_LIMITED",
+      lane: "standard",
+      inFlight: 3,
+      tenant: "tenant-a",
+    });
+  });
+
+  it("refuses 503 LOAD_SHED with Retry-After 5", async () => {
+    const redis = new FakeRedis();
+    redis.admitReply = [3, 5, 95];
+    const { deps, calls } = setup({ redis });
+    const response = await handleRequest(chat(VALID), deps);
+    expect(response.headers.get("retry-after")).toBe("5");
+    await expectError(response, 503, "LOAD_SHED");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("admits when the store is unavailable, logs the class, and labels the response", async () => {
+    const redis = new FakeRedis();
+    redis.openError = new Error(`connect redis://:${QUOTA_PASSWORD}@127.0.0.1:6380 refused`);
+    const { deps, calls, events, lines } = setup({ redis });
+    const response = await handleRequest(chat(VALID), deps);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-llm-router-lane")).toBe("standard");
+    await readText(response.body);
+    expect(calls).toHaveLength(1);
+    expect(events()).toContainEqual(
+      expect.objectContaining({ event: "quota_store_unavailable", quotaFailure: "connect" }),
+    );
+    expect(lines.join("\n")).not.toContain("SECRET-proxy");
+    expect(lines.join("\n")).not.toContain(encodeURIComponent(QUOTA_PASSWORD));
+  });
+
+  it("connects with the proxy password percent-encoded, and never logs it", async () => {
+    const { deps, redis, lines } = setup();
+    await readText((await handleRequest(chat(VALID), deps)).body);
+    expect(redis.urls[0]).toBe(`redis://:${encodeURIComponent(QUOTA_PASSWORD)}@127.0.0.1:6380`);
+    expect(lines.join("\n")).not.toContain("SECRET-proxy");
+  });
+
+  it("breaker open: no store call, admitted, quota_breaker_open logged", async () => {
+    const breakerStore = new MemoryStore();
+    breakerStore.set("quota", JSON.stringify({ failures: 3, openedAtMs: 0 }));
+    const { deps, redis, calls, events } = setup({ breakerStore });
+    const response = await handleRequest(chat(VALID), deps);
+    await readText(response.body);
+    expect(response.status).toBe(200);
+    expect(redis.urls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(events()).toContainEqual(expect.objectContaining({ event: "quota_breaker_open" }));
+  });
+
+  it("an unentitled or invalid lane header runs Standard, with both fields logged", async () => {
+    for (const [header, requested] of [
+      ["priority", "priority"],
+      ["Turbo", "invalid"],
+    ] as const) {
+      const { deps, events } = setup();
+      const response = await handleRequest(chat(VALID, { "x-llm-router-lane": header }), deps);
+      await readText(response.body);
+      expect(response.headers.get("x-llm-router-lane")).toBe("standard");
+      expect(events().find((e) => e.event === "route_decided")).toMatchObject({
+        lane: "standard",
+        laneRequested: requested,
+      });
+    }
+  });
+
+  it("releases the slot after a stream's last event", async () => {
+    const { deps, redis } = setup();
+    const response = await handleRequest(chat(VALID), deps);
+    expect(redis.releases).toHaveLength(0); // still streaming
+    expect(await readText(response.body)).toBe(SSE_OK.join(""));
+    expect(released(redis)).toEqual([slotOf(redis)]);
+  });
+
+  it("releases the slot when the stream breaks or goes idle", async () => {
+    for (const failure of [BREAK, HANG] as const) {
+      const { deps, redis } = setup({
+        respond: () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", failure])),
+      });
+      await readText((await handleRequest(chat(VALID), deps)).body);
+      expect(released(redis)).toEqual([slotOf(redis)]);
+    }
+  });
+
+  it("releases the slot for a complete answer and for a gateway error", async () => {
+    for (const respond of [
+      () => Promise.resolve(Response.json({ choices: [] })),
+      () => Promise.resolve(gatewayError(502, "UPSTREAM_ERROR")),
+    ]) {
+      const { deps, redis } = setup({ respond });
+      await handleRequest(chat({ ...VALID, stream: false }), deps);
+      expect(released(redis)).toEqual([slotOf(redis)]);
+    }
+  });
+
+  it("releases the slot when a later stage refuses (NO_ALLOWED_TIER)", async () => {
+    const config = routerConfig({
+      data_classes: { public: ["small"], restricted: [] },
+      fallback_data_class: "restricted",
+    });
+    const { deps, redis, calls } = setup({ config });
+    const response = await handleRequest(chat(VALID), deps);
+    expect(response.headers.get("x-llm-router-lane")).toBe("standard");
+    await expectError(response, 503, "NO_ALLOWED_TIER");
+    expect(calls).toHaveLength(0);
+    expect(released(redis)).toEqual([slotOf(redis)]);
+  });
+
+  it("releases the slot when serving throws", async () => {
+    const { deps, redis } = setup();
+    deps.fetch = () => {
+      throw new Error("host failure");
+    };
+    await expectError(await handleRequest(chat(VALID), deps), 500, "INTERNAL_ERROR");
+    expect(released(redis)).toEqual([slotOf(redis)]);
+  });
+
+  it("holds a stream's slot for stream_hold_ms and a complete request's for the total timeout", async () => {
+    // A client that disconnects is not reported by Spin 4.3.1: the slot then expires at this time.
+    const streaming = setup({
+      variables: {
+        gateway_origin: "http://gateway.test:3001",
+        gateway_total_timeout_ms: "4000",
+        stream_hold_ms: "90000",
+      },
+    });
+    await readText((await handleRequest(chat(VALID), streaming.deps)).body);
+    expect(streaming.redis.admits[0]?.[11]).toBe("90000");
+    const complete = setup({
+      variables: { gateway_origin: "http://gateway.test:3001", gateway_total_timeout_ms: "4000" },
+      respond: () => Promise.resolve(Response.json({ choices: [] })),
+    });
+    await handleRequest(chat({ ...VALID, stream: false }), complete.deps);
+    expect(complete.redis.admits[0]?.[11]).toBe("4000");
+  });
+
+  it("never reaches the gate for an unauthenticated request", async () => {
+    const { deps, redis } = setup();
+    const request = new Request(CHAT, { method: "POST", body: JSON.stringify(VALID) });
+    await expectError(await handleRequest(request, deps), 401, "AUTH_REQUIRED");
+    expect(redis.urls).toHaveLength(0);
+  });
+
+  it("refuses CONFIG_INVALID for a quota store that is not local, or missing site settings", async () => {
+    for (const variables of [
+      { quota_store_address: "redis://10.0.0.5:6379" },
+      { quota_store_address: "rediss://127.0.0.1:6380" },
+      { quota_store_password: "" },
+      { site_id: "Site One" },
+      { site_max_in_flight: "0" },
+    ]) {
+      const { deps, redis } = setup({
+        variables: { gateway_origin: "http://gateway.test:3001", ...variables },
+      });
+      await expectError(await handleRequest(chat(VALID), deps), 500, "CONFIG_INVALID");
+      expect(redis.urls).toHaveLength(0);
     }
   });
 });

@@ -35,6 +35,9 @@ export type ServeDeps = {
   timeouts: Timeouts;
   log: Logger;
   now: () => number;
+  // Called once when the request is over: when a complete answer or an error has been produced,
+  // or, for a stream, after its last event. Used to release the quota slot (ADR 0018).
+  onFinished?: () => void;
 };
 
 const encoder = new TextEncoder();
@@ -48,6 +51,7 @@ function logBase(input: ServeInput): Pick<LogFields, "requestId" | "traceId" | "
 }
 
 function failure(input: ServeInput, deps: ServeDeps, reason: ErrorReason): Response {
+  deps.onFinished?.();
   const response = errorResponse(reason, input.requestId);
   deps.log.error({
     ...logBase(input),
@@ -118,6 +122,8 @@ async function serveStream(
   }
 
   const onEnd = (outcome: StreamOutcome) => {
+    // The stream has already sent its last event and closed when this runs.
+    deps.onFinished?.();
     if (outcome === "completed") {
       completed(input, deps);
       return;
@@ -183,6 +189,7 @@ async function serveComplete(
     return failure(input, deps, "GATEWAY_UNAVAILABLE");
   }
   if (!outcome.ok) return failure(input, deps, outcome.reason);
+  deps.onFinished?.();
   completed(input, deps);
   return new Response(outcome.text, {
     status: 200,

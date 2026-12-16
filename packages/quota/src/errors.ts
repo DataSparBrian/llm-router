@@ -1,6 +1,7 @@
 // Classifying quota store failures (ADR 0018). The router logs only the class, never the text.
 // Strings below are what Envoy's Redis proxy and Redis 7+ return (checked against both in the
-// local stack); Spin hands them to JavaScript in error.payload, not in the message.
+// local stack); Spin hands them to JavaScript in error.payload, not in the message, and puts a
+// colon after the first word ("upstream: failure", "no: upstream host").
 import type { QuotaFailure } from "@llm-router/contracts";
 
 // Outages count toward the circuit breaker; defects (auth, script, other) and failover
@@ -30,9 +31,9 @@ const RULES: [RegExp, QuotaFailure][] = [
   // A replica after a failover, before the endpoint moves.
   [/READONLY/u, "readonly"],
   // The proxy timed out or could not reach Redis within its connect timeout.
-  [/upstream failure|timed? ?out/iu, "slow"],
+  [/upstream:? failure|timed? ?out/iu, "slow"],
   // The proxy has no Redis host (DNS lookup failed), or the connection to the proxy broke.
-  [/no upstream host|connection (refused|reset|closed)|broken pipe|not connected/iu, "connect"],
+  [/no:? upstream host|connection (refused|reset|closed)|broken pipe|not connected/iu, "connect"],
   // The script itself: a Lua error, a bad command or argument inside it.
   [/script|wrong number of arguments|NOSCRIPT|unknown command/iu, "script"],
 ];

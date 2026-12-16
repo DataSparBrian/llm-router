@@ -1,6 +1,6 @@
 # Edge router
 
-Spin app (TypeScript) that receives `POST /v1/chat/completions`, validates the request, runs it through the routing pipeline and relays the answer from the provider gateway. It holds no provider credentials and can reach only the gateway (`allowed_outbound_hosts`).
+Spin app (TypeScript) that receives `POST /v1/chat/completions`, validates the request, runs it through the routing pipeline and relays the answer from the provider gateway. It holds no provider credentials and can reach only the gateway, the issuer's key endpoint and the local quota proxy (`allowed_outbound_hosts`).
 
 ## Pipeline
 
@@ -9,7 +9,7 @@ flowchart LR
   A[gate<br/>admission] --> B[lookups<br/>tenant, budget] --> C[judge<br/>data class] --> D[decide<br/>tier] --> E[serve<br/>call gateway]
 ```
 
-In M1 the first four phases are stubs: `gate` and `lookups` pass every request, `judge` assigns the configured fallback data class (the most restrictive, ADRs 0007 and 0013), and `decide` picks the first tier that class allows (`STUB_DEFAULT_TIER`) or refuses with 503 `NO_ALLOWED_TIER`. Later milestones replace one stub each (ADR 0012).
+`gate` admits or refuses each request by its lane and quotas (M3, below). The other phases are still stubs: `lookups` passes every request, `judge` assigns the configured fallback data class (the most restrictive, ADRs 0007 and 0013), and `decide` picks the first tier that class allows (`STUB_DEFAULT_TIER`) or refuses with 503 `NO_ALLOWED_TIER`. Later milestones replace one stub each (ADR 0012).
 
 ## Settings
 
@@ -26,12 +26,21 @@ In M1 the first four phases are stubs: `gate` and `lookups` pass every request, 
 | `assertion_key` | required, secret | HMAC key (base64url, at least 32 bytes) that signs each gateway request (ADR 0016) |
 | `assertion_kid` | required | Its key id, sent with each signature |
 | `gateway_audience` | required | The gateway's name, signed into each request so a signature is valid for one gateway only |
+| `quota_store_address` | required | `redis://127.0.0.1:<port>` of the Redis proxy on this machine (ADR 0018); any other host is refused |
+| `quota_store_password` | required, secret | The router's password to that proxy (not Redis's) |
+| `site_id` | required | This site's name (`[a-z0-9-]{1,32}`); routers of one site share its in-flight count |
+| `site_max_in_flight` | required | Requests the site's backends can run at once, stated by the operator; load bands are fractions of it |
+| `stream_hold_ms` | 600000 | How long a stream's in-flight slot lasts if it is never released (a client that disconnects) |
 
 Each router timeout must stay above the gateway's matching one, so the gateway reports provider failures before the router gives up on the gateway. Routing configuration (tiers, data classes, fallback class) is generated into `config/router.yaml` by `npm run gen:config`, then validated and embedded when the app is built (ADR 0014); an invalid config fails the build.
 
 ## Authentication
 
 Every chat request needs `Authorization: Bearer <token>` from the issuer (`apps/issuer/README.md`). The router checks it after the path and method and before reading the body: missing or malformed is 401 `AUTH_REQUIRED`, a token that fails verification (signature, expiry, issuer, audience, region) is 401 `TOKEN_INVALID`, a token without the `chat` scope is 403 `INSUFFICIENT_SCOPE`, and no usable issuer keys is 503 `AUTH_UNAVAILABLE` with `Retry-After`. The tenant comes from the token, and the log line for each request carries `tenant`, `sub`, `kid` and `jti`, never the token. The issuer's public keys are cached in the `auth-keys` key-value store (`runtime-config.toml` locally); see the runbook for rotation, outages and cache warm-up. Each request to the gateway carries an HMAC signature over its method, path, request id, region and body; the gateway refuses unsigned requests.
+
+## Quotas and lanes
+
+After the token and the body are checked, the `gate` resolves the lane (`x-llm-router-lane`, honoured only with the token scope `lane:<name>`, otherwise Standard) and makes one call to the regional quota store through the local proxy: per-tenant requests and tokens per minute (`router.quotas`, `router.tenants` in the config), the tenant's in-flight cap, and the site's load band (ADR 0011 addendum). A refusal is 429 `RATE_LIMITED` or 503 `LOAD_SHED`, each with `Retry-After`; every response from here on carries `x-llm-router-lane`. If the store cannot be reached the request is admitted and `quota_store_unavailable` is logged; three outages in a row open a circuit breaker (the `breaker` key-value store) that skips the store for 5 s. An admitted request's slot is released when its answer ends.
 
 ## Latency target (provisional)
 

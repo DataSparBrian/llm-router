@@ -19,8 +19,10 @@ import { readBodyText } from "@llm-router/spin-support/body";
 import { parseOrigin } from "@llm-router/spin-support/origin";
 import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/settings";
 import type { KeyStore } from "@llm-router/spin-support/key-store";
+import { createBreaker } from "@llm-router/spin-support/breaker";
+import { release, type RedisConn } from "@llm-router/quota/admit";
 import { createKeyCache, parseIssuerOrigin } from "./keys.ts";
-import { runPipeline } from "./pipeline.ts";
+import { runPipeline, type RequestContext } from "./pipeline.ts";
 import { serve, type AssertionSigning, type Timeouts } from "./serve.ts";
 import { STAGES } from "./stages/index.ts";
 
@@ -32,6 +34,8 @@ export type HandlerDeps = {
   newId: () => string;
   now: () => number;
   openStore: () => KeyStore; // the auth-keys key-value store (ADR 0017)
+  openBreakerStore: () => KeyStore; // the breaker key-value store (ADR 0018)
+  openRedis: (address: string) => RedisConn; // a connection to the local quota proxy
 };
 
 const CHAT_PATH = "/v1/chat/completions";
@@ -43,13 +47,39 @@ const TIMEOUT_VARIABLES = {
 
 type AuthSettings = { issuerOrigin: string; region: string; freshMs: number; staleMs: number };
 type AssertionSettings = { kid: string; raw: Uint8Array<ArrayBuffer>; audience: string };
+type QuotaSettings = { url: string; site: string; siteMaxInFlight: number; streamHoldMs: number };
 type Settings = {
   config: RouterConfig;
   gatewayOrigin: string;
   timeouts: Timeouts;
   auth: AuthSettings;
   assertion: AssertionSettings;
+  quota: QuotaSettings;
 };
+
+// The quota store is reached only through the proxy on this machine (plan D9).
+const QUOTA_ADDRESS = /^redis:\/\/(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$/;
+const SITE_ID = /^[a-z0-9-]{1,32}$/;
+const COUNT = /^[1-9][0-9]{0,6}$/;
+// The circuit breaker on the quota store (plan D8).
+export const BREAKER = { name: "quota", failureThreshold: 3, openMs: 5_000, probeMs: 2_000 };
+
+// The connection URL with the proxy password percent-encoded. Never logged.
+function quotaSettings(getVariable: (name: string) => string | null): QuotaSettings | undefined {
+  const address = QUOTA_ADDRESS.exec(getVariable("quota_store_address") ?? "");
+  const password = getVariable("quota_store_password") ?? "";
+  const site = getVariable("site_id") ?? "";
+  const capacity = getVariable("site_max_in_flight") ?? "";
+  if (address === null || password === "" || !SITE_ID.test(site) || !COUNT.test(capacity)) {
+    return undefined;
+  }
+  return {
+    url: `redis://:${encodeURIComponent(password)}@${address[1] ?? ""}:${address[2] ?? ""}`,
+    site,
+    siteMaxInFlight: Number(capacity),
+    streamHoldMs: readMilliseconds(getVariable, "stream_hold_ms", 600_000),
+  };
+}
 
 const NAME = /^[A-Za-z0-9._-]{1,64}$/; // region and gateway_audience
 const BEARER = /^Bearer ([A-Za-z0-9._-]+)$/i;
@@ -112,7 +142,16 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
       freshMs: readMilliseconds(deps.getVariable, "key_cache_fresh_s", 300) * 1000,
       staleMs: readMilliseconds(deps.getVariable, "key_cache_stale_s", 86_400) * 1000,
     };
-    return { config: deps.config, gatewayOrigin, timeouts, auth, assertion: { ...key, audience } };
+    const quota = quotaSettings(deps.getVariable);
+    if (quota === undefined) return undefined;
+    return {
+      config: deps.config,
+      gatewayOrigin,
+      timeouts,
+      auth,
+      assertion: { ...key, audience },
+      quota,
+    };
   } catch (error) {
     if (error instanceof InvalidSetting) return undefined;
     throw error;
@@ -248,33 +287,89 @@ async function handleChat(
   const body = await readChatRequest(request);
   if (typeof body === "string") return reject(scope, deps, body, {}, who);
 
+  const quota = settings.quota;
+  const open = () => deps.openRedis(quota.url);
   const result = await runPipeline(
     STAGES,
-    { ...logBase(scope), tenantId: auth.claims.tenant, body },
-    { config: settings.config },
-  );
-  if (!result.ok) return reject(scope, deps, result.reason, {}, who);
-  const decision = result.ctx.decision;
-  if (decision === undefined) return reject(scope, deps, "INTERNAL_ERROR", {}, who);
-
-  deps.log.info({
-    ...logBase(scope),
-    ...who,
-    event: "route_decided",
-    tier: decision.tier,
-    reason: decision.reason,
-  });
-  return serve(
-    { ...scope, tier: decision.tier, reason: decision.reason, body },
     {
-      gatewayOrigin: settings.gatewayOrigin,
-      assertion: signing,
-      fetch: deps.fetch,
-      timeouts: settings.timeouts,
-      log: deps.log,
-      now: deps.now,
+      ...logBase(scope),
+      tenantId: auth.claims.tenant,
+      body,
+      scopes: auth.claims.scope,
+      laneHeader: request.headers.get(HEADER.lane),
+    },
+    {
+      config: settings.config,
+      quota: {
+        open,
+        breaker: () => createBreaker(deps.openBreakerStore(), BREAKER, deps.now),
+        site: quota.site,
+        siteMaxInFlight: quota.siteMaxInFlight,
+        holdMs: body.stream === true ? quota.streamHoldMs : settings.timeouts.totalMs,
+        log: deps.log,
+      },
     },
   );
+  const ctx = result.ctx;
+  // Everything after admission releases the slot exactly once: a later refusal, an error, or
+  // the end of the answer (for a stream, after its last event).
+  let released = false;
+  const releaseSlot = () => {
+    if (released || ctx.slot === undefined) return;
+    released = true;
+    release(open, { tenant: ctx.tenantId, site: quota.site }, ctx.slot);
+  };
+  const withLane = (response: Response): Response => {
+    if (ctx.lane !== undefined) response.headers.set(HEADER.lane, ctx.lane);
+    return response;
+  };
+  const fields = { ...who, ...laneFields(ctx) };
+
+  try {
+    if (!result.ok) {
+      releaseSlot();
+      const retry = result.retryAfterS === undefined ? {} : { retryAfterS: result.retryAfterS };
+      return withLane(reject(scope, deps, result.reason, retry, fields));
+    }
+    const decision = ctx.decision;
+    if (decision === undefined) {
+      releaseSlot();
+      return withLane(reject(scope, deps, "INTERNAL_ERROR", {}, fields));
+    }
+
+    deps.log.info({
+      ...logBase(scope),
+      ...fields,
+      event: "route_decided",
+      tier: decision.tier,
+      reason: decision.reason,
+    });
+    return withLane(
+      await serve(
+        { ...scope, tier: decision.tier, reason: decision.reason, body: ctx.body },
+        {
+          gatewayOrigin: settings.gatewayOrigin,
+          assertion: signing,
+          fetch: deps.fetch,
+          timeouts: settings.timeouts,
+          log: deps.log,
+          now: deps.now,
+          onFinished: releaseSlot,
+        },
+      ),
+    );
+  } catch (error) {
+    releaseSlot();
+    throw error;
+  }
+}
+
+function laneFields(ctx: RequestContext): Partial<LogFields> {
+  return {
+    ...(ctx.lane === undefined ? {} : { lane: ctx.lane }),
+    ...(ctx.laneRequested === undefined ? {} : { laneRequested: ctx.laneRequested }),
+    ...(ctx.inFlight === undefined ? {} : { inFlight: ctx.inFlight }),
+  };
 }
 
 async function route(request: Request, scope: RequestScope, deps: HandlerDeps): Promise<Response> {

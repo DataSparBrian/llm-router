@@ -7,10 +7,11 @@ import { CONTEXT, DEPS, routerConfig } from "./helpers.ts";
 describe("STAGES with config/example.yaml", () => {
   it("classifies as restricted and picks small with STUB_DEFAULT_TIER", async () => {
     const result = await runPipeline(STAGES, CONTEXT, DEPS);
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       ok: true,
       ctx: {
         ...CONTEXT,
+        lane: "standard",
         dataClass: "restricted",
         allowedTiers: ["small"],
         decision: { tier: "small", reason: "STUB_DEFAULT_TIER" },
@@ -23,9 +24,11 @@ describe("STAGES with config/example.yaml", () => {
       data_classes: { public: ["small", "large"], restricted: [] },
       fallback_data_class: "restricted",
     });
-    expect(await runPipeline(STAGES, CONTEXT, { config })).toEqual({
+    // The context comes back with the gate's slot, so the caller can release it.
+    expect(await runPipeline(STAGES, CONTEXT, { ...DEPS, config })).toMatchObject({
       ok: false,
       reason: "NO_ALLOWED_TIER",
+      ctx: { slot: expect.any(String) as unknown },
     });
   });
 });

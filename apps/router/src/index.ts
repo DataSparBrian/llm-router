@@ -3,11 +3,24 @@
 import { createLogger, parseRouterConfig, warmValidators } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
 import * as Kv from "@spinframework/spin-kv";
+import * as Redis from "@spinframework/spin-redis";
 import * as Variables from "@spinframework/spin-variables";
 import { z } from "zod";
 import configText from "../config/router.yaml";
 import { handleRequest } from "./handler.ts";
 import { STORE_LABEL } from "./keys.ts";
+
+const BREAKER_STORE = "breaker"; // node-local circuit breaker state (ADR 0018)
+
+function keyStore(label: string) {
+  const store = Kv.open(label);
+  return {
+    get: (key: string) => store.get(key),
+    set: (key: string, value: string) => {
+      store.set(key, value);
+    },
+  };
+}
 
 // Wasm has no JIT, so zod must not try to generate code.
 z.config({ jitless: true });
@@ -29,14 +42,8 @@ onFetch((request) =>
     log,
     newId: () => crypto.randomUUID(),
     now: () => Date.now(),
-    openStore: () => {
-      const store = Kv.open(STORE_LABEL);
-      return {
-        get: (key) => store.get(key),
-        set: (key, value) => {
-          store.set(key, value);
-        },
-      };
-    },
+    openStore: () => keyStore(STORE_LABEL),
+    openBreakerStore: () => keyStore(BREAKER_STORE),
+    openRedis: (address) => Redis.open(address),
   }),
 );

@@ -7,9 +7,12 @@ const spin = (val: string, tag = "other") =>
 
 describe("classifyQuotaError", () => {
   test.each([
-    // Strings seen from Envoy v1.40.2 and Redis 8.12.2 in the local stack.
+    // Strings seen from Envoy v1.40.2 and Redis 8.12.2 in the local stack, as redis-cli shows
+    // them and as Spin 4.3.1 passes them to the guest.
     ["upstream failure", "slow"],
+    ["upstream: failure", "slow"],
     ["no upstream host", "connect"],
+    ["no: upstream host", "connect"],
     ["AUTH failed: ERR invalid password", "auth"],
     ["NOAUTH Authentication required.", "auth"],
     ["WRONGPASS invalid username-password pair or user is disabled.", "auth"],

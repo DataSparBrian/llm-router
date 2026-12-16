@@ -19,6 +19,14 @@ key_cache_stale_s = { default = "86400" }
 assertion_key = { required = true, secret = true }
 assertion_kid = { required = true }
 gateway_audience = { required = true }
+# Quotas (ADR 0018). The quota store is reached only through the proxy on this machine; the
+# password is the proxy's, not Redis's. The site's in-flight capacity is the operator's figure
+# for its backends; streams hold their slot for at most stream_hold_ms if never released.
+quota_store_address = { required = true } # redis://127.0.0.1:<port>
+quota_store_password = { required = true, secret = true }
+site_id = { required = true }            # [a-z0-9-]{1,32}
+site_max_in_flight = { required = true }
+stream_hold_ms = { default = "600000" }
 
 [[trigger.http]]
 route = "/..."
@@ -26,10 +34,12 @@ component = "router"
 
 [component.router]
 source = "dist/router.wasm"
-# The router can reach the gateway and the issuer's key endpoint, nothing else.
-allowed_outbound_hosts = ["{{ gateway_origin }}", "{{ issuer_origin }}"]
-# The issuer's public keys (ADR 0017). The label is defined in runtime-config.toml.
-key_value_stores = ["auth-keys"]
+# The router can reach the gateway, the issuer's key endpoint and the local quota proxy, nothing
+# else.
+allowed_outbound_hosts = ["{{ gateway_origin }}", "{{ issuer_origin }}", "{{ quota_store_address }}"]
+# The issuer's public keys (ADR 0017) and the quota breaker (ADR 0018). Labels are defined in
+# runtime-config.toml.
+key_value_stores = ["auth-keys", "breaker"]
 
 [component.router.variables]
 gateway_origin = "{{ gateway_origin }}"
@@ -43,6 +53,11 @@ key_cache_stale_s = "{{ key_cache_stale_s }}"
 assertion_key = "{{ assertion_key }}"
 assertion_kid = "{{ assertion_kid }}"
 gateway_audience = "{{ gateway_audience }}"
+quota_store_address = "{{ quota_store_address }}"
+quota_store_password = "{{ quota_store_password }}"
+site_id = "{{ site_id }}"
+site_max_in_flight = "{{ site_max_in_flight }}"
+stream_hold_ms = "{{ stream_hold_ms }}"
 
 [component.router.build]
 command = "npm run build"
