@@ -305,8 +305,8 @@ Result (2026-12-15): 11 end-to-end tests pass against the real stack with Jaeger
 
 - [x] **Step 1:** k6 (v2.4.0) script with a constant arrival rate of 50 streaming requests per second for 60 s. Run it directly against the mock first and record p95 time to first byte as `BASE_P95_MS`; then run it against the router with `BASE_P95_MS` and `TARGET_MS` passed as environment variables, thresholds `p(95) < BASE_P95_MS + TARGET_MS` on time to first byte and `http_req_failed` < 1%. `TARGET_MS` is the provisional router-added p95, set from the Task 4 latency sample and approved by the owner; it is written in `apps/router/README.md`. Record both p95 values, the difference, date, commit and a machine description (no hostnames) in `docs/results/m1-baseline.md`. If the threshold fails, record it, open an issue, and do not tag until the owner decides.
 - [x] **Step 2:** Runbook: start, health checks, view a trace by id, stop, and what each of the five fault modes looks like in logs and traces.
-- [ ] **Step 3:** Confirm the M1 exit proof (Task 8 trace test). Tag `v0.1.0`, changelog entry.
-- [ ] **Step 4:** Commit `docs: M1 baseline, runbook, v0.1.0`.
+- [x] **Step 3:** Confirm the M1 exit proof (Task 8 trace test). Tag `v0.1.0`, changelog entry.
+- [x] **Step 4:** Commit `docs: M1 baseline, runbook, v0.1.0`.
 
 ---
 
