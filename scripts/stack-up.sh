@@ -4,8 +4,11 @@
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
 #   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) telemetry collector unreachable
 #   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
+# and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
+# ledger-upkeep, which gives every dev tenant a budget and runs the expiry sweep every 30 s.
 # Needs: npm run gen:dev (keys and config), npm run build, spin on PATH, and the containers in
-# deploy/local/compose.yaml (Collector, Jaeger, Redis and its proxy). Without the proxy the routers
+# deploy/local/compose.yaml (Collector, Jaeger, Redis and its proxy, PostgreSQL and its proxy).
+# Without the Redis proxy the routers
 # fail open and log quota_store_unavailable (ADR 0018).
 # Logs: .stack/logs/<name>.log. Stop with scripts/stack-down.sh.
 set -euo pipefail
@@ -101,6 +104,21 @@ assertion_kid="$(read_assertion kid)"
 assertion_key="$(read_assertion key)"
 quota_password="$(node -p 'require(process.argv[1]).proxy' "$PWD/$keys/quota.json")"
 
+# Budget ledger keys (ADR 0016 assertions, one key pair per audience) and database passwords.
+ledger_keys() {
+  node -e 'const k = require(process.argv[1]).keys[process.argv[2]];
+    process.stdout.write(Object.entries(k).map(([kid, key]) => `${kid}:${key}`).join(","));' \
+    "$PWD/$keys/ledger.json" "$1"
+}
+ledger_signing() { # first kid or key of an audience
+  node -e 'const k = Object.entries(require(process.argv[1]).keys[process.argv[2]])[0];
+    process.stdout.write(process.argv[3] === "kid" ? k[0] : k[1]);' "$PWD/$keys/ledger.json" "$1" "$2"
+}
+ledger_db_password() {
+  node -e 'process.stdout.write(require(process.argv[1]).db[process.argv[2]]);' \
+    "$PWD/$keys/ledger.json" "$1"
+}
+
 mock="http://127.0.0.1:$MOCK_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
 issuer="http://127.0.0.1:$ISSUER_PORT"
@@ -127,6 +145,31 @@ start gateway env \
   SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
   SPIN_VARIABLE_REGION="$REGION" \
   spin up --from apps/gateway --listen "127.0.0.1:$GATEWAY_PORT"
+start_ledger() {
+  local name="$1" port="$2" role="$3" region="$4" database="$5" caller_audience="$6"
+  otel_env "$otlp"
+  start "$name" env \
+    OTEL_SERVICE_NAME=llm-router-ledger \
+    "${otel[@]}" \
+    SPIN_VARIABLE_LEDGER_ROLE="$role" \
+    SPIN_VARIABLE_REGION="$region" \
+    SPIN_VARIABLE_CALLER_KEYS="$(ledger_keys "$caller_audience")" \
+    SPIN_VARIABLE_ADMIN_KEYS="$(ledger_keys ledger-admin)" \
+    SPIN_VARIABLE_DB_HOST="127.0.0.1:$LEDGER_DB_PROXY_PORT" \
+    SPIN_VARIABLE_DB_NAME="$database" \
+    SPIN_VARIABLE_DB_USER="${database}_app" \
+    SPIN_VARIABLE_DB_PASSWORD="$(ledger_db_password "${database}_app")" \
+    SPIN_VARIABLE_GLOBAL_ORIGIN="http://127.0.0.1:$LEDGER_GLOBAL_PORT" \
+    SPIN_VARIABLE_GLOBAL_KID="$(ledger_signing ledger-global kid)" \
+    SPIN_VARIABLE_GLOBAL_KEY="$(ledger_signing ledger-global key)" \
+    spin up --from apps/ledger --listen "127.0.0.1:$port"
+}
+start_ledger ledger-global "$LEDGER_GLOBAL_PORT" global global ledger_global ledger-global
+start_ledger ledger-a "$LEDGER_A_PORT" regional region-a ledger_region_a ledger
+start_ledger ledger-b "$LEDGER_B_PORT" regional region-b ledger_region_b ledger
+rm -f "$STACK_DIR/ledger-seeded"
+start ledger-upkeep scripts/ledger-upkeep.sh
+
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
 start_router router-no-gateway "$ROUTER_NO_GATEWAY_PORT" "http://127.0.0.1:$UNUSED_PORT" "$otlp"
 start_router router-no-collector "$ROUTER_NO_COLLECTOR_PORT" "$gateway" "$dead_otlp"

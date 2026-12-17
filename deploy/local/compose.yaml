@@ -10,9 +10,11 @@
 #           call to 250 ms and pools connections. Admin and readiness (/ready) on 9901.
 #   postgres  budget ledger databases (ADR 0019): ledger_global, ledger_region_a and
 #           ledger_region_b, created by postgres-reset.sh from apps/ledger/sql with passwords from
-#           .stack/postgres. Not published.
+#           .stack/postgres. Not published: reached only through ledger-db-proxy.
+#   ledger-db-proxy  Envoy TCP proxy (M4 plan D9): the ledgers' only path to PostgreSQL, on 5433;
+#           closes a call idle for 0.5 s. Admin and readiness (/ready) on 9902.
 # Published ports can be moved with JAEGER_QUERY_PORT, OTLP_PORT, METRICS_PORT, COLLECTOR_HEALTH_PORT,
-# QUOTA_PROXY_PORT and QUOTA_PROXY_ADMIN_PORT.
+# QUOTA_PROXY_PORT, QUOTA_PROXY_ADMIN_PORT, LEDGER_DB_PROXY_PORT and LEDGER_DB_PROXY_ADMIN_PORT.
 services:
   jaeger:
     image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
@@ -54,3 +56,12 @@ services:
       - ../../apps/ledger/sql:/ledger/sql:ro
       - ../../.stack/postgres:/ledger/secrets:ro
       - ./postgres-reset.sh:/docker-entrypoint-initdb.d/10-ledger.sh:ro
+  ledger-db-proxy:
+    image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
+    command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
+    depends_on: [postgres]
+    ports:
+      - "127.0.0.1:${LEDGER_DB_PROXY_PORT:-5433}:5433"
+      - "127.0.0.1:${LEDGER_DB_PROXY_ADMIN_PORT:-9902}:9902"
+    volumes:
+      - ./envoy-postgres.yaml:/etc/envoy/envoy.yaml:ro

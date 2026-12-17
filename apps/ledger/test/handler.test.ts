@@ -1,0 +1,448 @@
+import { randomUUID } from "node:crypto";
+import type { GrantRow, ReserveRow } from "../src/db.ts";
+import { DbError } from "../src/db.ts";
+import { describe, expect, test } from "vitest";
+import { handleRequest } from "../src/handler.ts";
+import { sharePpm } from "../src/settings.ts";
+import {
+  DB_PASSWORD,
+  GLOBAL_VARIABLES,
+  KEYS,
+  NOW,
+  REGIONAL_VARIABLES,
+  captureLog,
+  deps,
+  fakeGlobal,
+  fakeRegional,
+  signed,
+} from "./helpers.ts";
+
+const KEY = randomUUID();
+const RESERVE = { reservationKey: KEY, tenant: "tenant-a", amountMicro: 50, holdMs: 60_000 };
+const SHORT: ReserveRow = { outcome: "short", month: "2026-12", shortfall: 30, available: 20 };
+
+// A regional ledger whose global ledger is the real handler over a fake database, reached
+// through a fake fetch: the grant request is signed and verified as in production.
+function regionalWithGlobal(reserves: ReserveRow[], grant?: GrantRow) {
+  const regional = fakeRegional(reserves);
+  const global = fakeGlobal(grant);
+  const globalDeps = deps(GLOBAL_VARIABLES, { global: global.db });
+  const requests: string[] = [];
+  const fetch = (async (input: string, init?: RequestInit) => {
+    requests.push(input);
+    return handleRequest(new Request(input, init), globalDeps);
+  }) as typeof globalThis.fetch;
+  const { log, lines, events } = captureLog();
+  return {
+    regional,
+    global,
+    requests,
+    lines,
+    events,
+    deps: deps(REGIONAL_VARIABLES, { regional: regional.db, fetch, log }),
+  };
+}
+
+async function json(response: Response): Promise<unknown> {
+  return response.json() as Promise<unknown>;
+}
+
+describe("reserve", () => {
+  test("a reserve that fits is 201 and never calls the global ledger", async () => {
+    const stack = regionalWithGlobal([{ outcome: "reserved", month: "2026-12" }]);
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      stack.deps,
+    );
+    expect(response.status).toBe(201);
+    expect(await json(response)).toEqual({ outcome: "reserved", month: "2026-12" });
+    expect(stack.requests).toEqual([]);
+    expect(stack.regional.calls).toEqual(["reserve tenant-a 50 60000"]);
+  });
+
+  test("a short reserve asks for the shortfall, sets the returned total and retries once", async () => {
+    const stack = regionalWithGlobal([SHORT, { outcome: "reserved", month: "2026-12" }]);
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      stack.deps,
+    );
+    expect(response.status).toBe(201);
+    expect(stack.requests).toEqual(["http://global.test/v1/leases/grant"]);
+    expect(stack.global.calls).toEqual(["grant region-a tenant-a 2026-12 30 50000"]);
+    expect(stack.regional.calls).toEqual([
+      "reserve tenant-a 50 60000",
+      "lease tenant-a 2026-12 500 stop false",
+      "reserve tenant-a 50 60000",
+    ]);
+  });
+
+  test("overage is reported as such", async () => {
+    const stack = regionalWithGlobal([SHORT, { outcome: "overage", month: "2026-12" }], {
+      outcome: "granted",
+      regionTotal: 900,
+      policy: "overage",
+      overage: true,
+    });
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      stack.deps,
+    );
+    expect(await json(response)).toEqual({ outcome: "overage", month: "2026-12" });
+    expect(stack.regional.calls[1]).toBe("lease tenant-a 2026-12 900 overage true");
+  });
+
+  test("still short after a grant: exhausted with the tenant's policy, 200", async () => {
+    for (const [policy, expected] of [
+      ["downgrade", "downgrade"],
+      ["stop", "stop"],
+      ["overage", "stop"],
+    ] as const) {
+      const stack = regionalWithGlobal([SHORT, { ...SHORT, available: 7 }], {
+        outcome: "granted",
+        regionTotal: 500,
+        policy,
+        overage: false,
+      });
+      const response = await handleRequest(
+        await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+        stack.deps,
+      );
+      expect(response.status, policy).toBe(200);
+      expect(await json(response)).toEqual({
+        outcome: "exhausted",
+        policy: expected,
+        availableMicro: 7,
+      });
+      expect(stack.events().map((e) => e.event)).toContain("budget_exhausted");
+    }
+  });
+
+  test("a tenant without a budget is missing, 200, logged budget_missing", async () => {
+    const stack = regionalWithGlobal([SHORT], { outcome: "missing" });
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      stack.deps,
+    );
+    expect(response.status).toBe(200);
+    expect(await json(response)).toEqual({ outcome: "missing" });
+    expect(stack.events().map((e) => e.event)).toContain("budget_missing");
+  });
+
+  test("a key used with another amount is 409", async () => {
+    const stack = regionalWithGlobal([{ outcome: "conflict" }]);
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      stack.deps,
+    );
+    expect(response.status).toBe(409);
+    expect(response.headers.get("x-llm-router-reason")).toBe("RESERVATION_CONFLICT");
+  });
+
+  test("a global ledger that does not answer within global_timeout_ms is 503", async () => {
+    const regional = fakeRegional([SHORT]);
+    const hang = (() => new Promise<Response>(() => undefined)) as typeof fetch;
+    const { log, events } = captureLog();
+    const started = Date.now();
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      deps(
+        { ...REGIONAL_VARIABLES, global_timeout_ms: "50" },
+        { regional: regional.db, fetch: hang, log },
+      ),
+    );
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-llm-router-reason")).toBe("LEDGER_UNAVAILABLE");
+    expect(response.headers.get("retry-after")).toBe("2");
+    expect(events().find((e) => e.event === "ledger_unavailable")).toMatchObject({
+      ledgerFailure: "timeout",
+    });
+  });
+
+  test("a global ledger that cannot be reached, errs or refuses is 503 with its class", async () => {
+    const cases: [typeof fetch, string][] = [
+      [() => Promise.reject(new Error("refused")), "connect"],
+      [() => Promise.resolve(new Response("", { status: 503 })), "unavailable"],
+      [() => Promise.resolve(new Response("", { status: 401 })), "auth"],
+      [() => Promise.resolve(new Response("{}", { status: 200 })), "contract"],
+    ];
+    for (const [fetch, failure] of cases) {
+      const { log, events } = captureLog();
+      const response = await handleRequest(
+        await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+        deps(REGIONAL_VARIABLES, { regional: fakeRegional([SHORT]).db, fetch, log }),
+      );
+      expect(response.status, failure).toBe(503);
+      expect(events().find((e) => e.event === "ledger_unavailable")?.ledgerFailure).toBe(failure);
+    }
+  });
+
+  test("a database that is unavailable is 503 LEDGER_UNAVAILABLE; a defect is 500", async () => {
+    const failing = (kind: "unavailable" | "defect") => {
+      const regional = fakeRegional();
+      regional.db.reserve = () => Promise.reject(new DbError(kind, "test"));
+      return regional.db;
+    };
+    const unavailable = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      deps(REGIONAL_VARIABLES, { regional: failing("unavailable") }),
+    );
+    expect(unavailable.status).toBe(503);
+    const defect = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      deps(REGIONAL_VARIABLES, { regional: failing("defect") }),
+    );
+    expect(defect.status).toBe(500);
+  });
+
+  test("bodies that fail the schema are 400; amounts are never trusted", async () => {
+    for (const body of [
+      { ...RESERVE, amountMicro: -1 },
+      { ...RESERVE, reservationKey: `req-${randomUUID()}` },
+      { ...RESERVE, extra: 1 },
+    ]) {
+      const response = await handleRequest(
+        await signed("POST", "/v1/reservations", body, "ledger"),
+        deps(REGIONAL_VARIABLES, { regional: fakeRegional().db }),
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+});
+
+describe("settle, expire and spend", () => {
+  test("settle answers what is charged; cancel is settle 0; another tenant's key is 409", async () => {
+    const regional = fakeRegional();
+    const d = deps(REGIONAL_VARIABLES, { regional: regional.db });
+    const path = `/v1/reservations/${KEY}/settle`;
+    const settled = await handleRequest(
+      await signed("POST", path, { tenant: "tenant-a", actualMicro: 12 }, "ledger"),
+      d,
+    );
+    expect(await json(settled)).toEqual({ settledMicro: 12 });
+    const cancelled = await handleRequest(
+      await signed("POST", path, { tenant: "tenant-a", actualMicro: 0 }, "ledger"),
+      d,
+    );
+    expect(await json(cancelled)).toEqual({ settledMicro: 0 });
+    const conflict = await handleRequest(
+      await signed("POST", path, { tenant: "other-tenant", actualMicro: 5 }, "ledger"),
+      d,
+    );
+    expect(conflict.status).toBe(409);
+  });
+
+  test("a settle path whose key is not a UUID matches no route (404)", async () => {
+    const response = await handleRequest(
+      await signed(
+        "POST",
+        "/v1/reservations/req-12345678/settle",
+        { tenant: "t", actualMicro: 1 },
+        "ledger",
+      ),
+      deps(REGIONAL_VARIABLES, { regional: fakeRegional().db }),
+    );
+    expect(response.status).toBe(404);
+  });
+
+  test("the sweep takes an empty body (500 rows) or a smaller batch", async () => {
+    const regional = fakeRegional();
+    const d = deps(REGIONAL_VARIABLES, { regional: regional.db });
+    expect(
+      await json(
+        await handleRequest(await signed("POST", "/v1/admin/expire", undefined, "admin"), d),
+      ),
+    ).toEqual({ expired: 3 });
+    await handleRequest(await signed("POST", "/v1/admin/expire", { maxRows: 20 }, "admin"), d);
+    expect(regional.calls).toEqual(["expire 500", "expire 20"]);
+  });
+
+  test("spend: regional reports lease, holds and spend; global the allowance and grants", async () => {
+    const regional = await handleRequest(
+      await signed("GET", "/v1/admin/spend/tenant-a?month=2026-11", undefined, "admin"),
+      deps(REGIONAL_VARIABLES, { regional: fakeRegional().db }),
+    );
+    expect(await json(regional)).toEqual({
+      month: "2026-11",
+      grantedMicro: 100,
+      heldMicro: 10,
+      spentMicro: 20,
+    });
+    const global = await handleRequest(
+      await signed("GET", "/v1/admin/spend/tenant-a", undefined, "admin", { region: "global" }),
+      deps(GLOBAL_VARIABLES, { global: fakeGlobal().db }),
+    );
+    expect(await json(global)).toEqual({
+      month: "2026-12",
+      allowanceMicro: 1000,
+      grantedMicro: 400,
+    });
+    const badMonth = await handleRequest(
+      await signed("GET", "/v1/admin/spend/tenant-a?month=2026-13", undefined, "admin"),
+      deps(REGIONAL_VARIABLES, { regional: fakeRegional().db }),
+    );
+    expect(badMonth.status).toBe(400);
+  });
+});
+
+describe("global ledger", () => {
+  test("a grant for a closed month is 409 MONTH_CLOSED", async () => {
+    const response = await handleRequest(
+      await signed(
+        "POST",
+        "/v1/leases/grant",
+        { region: "region-a", tenant: "t", month: "2026-10", shortfallMicro: 5 },
+        "global",
+        { region: "global" },
+      ),
+      deps(GLOBAL_VARIABLES, { global: fakeGlobal({ outcome: "closed" }).db }),
+    );
+    expect(response.status).toBe(409);
+    expect(response.headers.get("x-llm-router-reason")).toBe("MONTH_CLOSED");
+  });
+
+  test("a budget is set with PUT (204); an overage budget needs a cap", async () => {
+    const global = fakeGlobal();
+    const d = deps(GLOBAL_VARIABLES, { global: global.db });
+    const ok = await handleRequest(
+      await signed(
+        "PUT",
+        "/v1/admin/budgets/tenant-a",
+        { allowanceMicro: 1000, policy: "overage", overageCapMicro: 100 },
+        "admin",
+        { region: "global" },
+      ),
+      d,
+    );
+    expect(ok.status).toBe(204);
+    const bad = await handleRequest(
+      await signed(
+        "PUT",
+        "/v1/admin/budgets/tenant-a",
+        { allowanceMicro: 1000, policy: "overage" },
+        "admin",
+        { region: "global" },
+      ),
+      d,
+    );
+    expect(bad.status).toBe(400);
+    expect(global.calls).toEqual(["budget tenant-a 1000 overage 100"]);
+  });
+
+  test("routes of the other role are 404", async () => {
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "global", { region: "global" }),
+      deps(GLOBAL_VARIABLES, { global: fakeGlobal().db }),
+    );
+    expect(response.status).toBe(404);
+  });
+});
+
+describe("assertions (plan D10)", () => {
+  test("missing, malformed, stale, wrong-region and unknown keys are 401 before the body is read", async () => {
+    const regional = fakeRegional([{ outcome: "reserved", month: "2026-12" }]);
+    const d = deps(REGIONAL_VARIABLES, { regional: regional.db });
+    const unsigned = new Request("http://ledger.test/v1/reservations", {
+      method: "POST",
+      body: JSON.stringify(RESERVE),
+    });
+    const stale = await signed("POST", "/v1/reservations", RESERVE, "ledger", {
+      nowMs: NOW - 120_000,
+    });
+    const wrongRegion = await signed("POST", "/v1/reservations", RESERVE, "ledger", {
+      region: "region-b",
+    });
+    const unknown = await signed("POST", "/v1/reservations", RESERVE, "other");
+    for (const request of [unsigned, stale, wrongRegion, unknown]) {
+      const response = await handleRequest(request, d);
+      expect(response.status).toBe(401);
+      expect(response.headers.get("x-llm-router-reason")).toBe("ASSERTION_INVALID");
+    }
+    expect(regional.calls).toEqual([]);
+  });
+
+  test("admin routes refuse the ledger and ledger-global keys; the grant route refuses ledger keys", async () => {
+    const regional = deps(REGIONAL_VARIABLES, { regional: fakeRegional().db });
+    const asRouter = await handleRequest(
+      await signed("POST", "/v1/admin/expire", undefined, "ledger"),
+      regional,
+    );
+    expect(asRouter.status).toBe(401);
+    const asRouterWithAdminAudience = await handleRequest(
+      await signed("POST", "/v1/admin/expire", undefined, "ledger", { audience: "ledger-admin" }),
+      regional,
+    );
+    expect(asRouterWithAdminAudience.status).toBe(401);
+    const global = deps(GLOBAL_VARIABLES, { global: fakeGlobal().db });
+    const budgetAsRegion = await handleRequest(
+      await signed("PUT", "/v1/admin/budgets/t", { allowanceMicro: 1, policy: "stop" }, "global", {
+        region: "global",
+      }),
+      global,
+    );
+    expect(budgetAsRegion.status).toBe(401);
+    const grantAsRouter = await handleRequest(
+      await signed(
+        "POST",
+        "/v1/leases/grant",
+        { region: "region-a", tenant: "t", month: "2026-12", shortfallMicro: 5 },
+        "ledger",
+        { region: "global", audience: "ledger-global" },
+      ),
+      global,
+    );
+    expect(grantAsRouter.status).toBe(401);
+  });
+});
+
+describe("settings and logs", () => {
+  test("missing or invalid variables are CONFIG_INVALID, never a crash", async () => {
+    for (const change of [
+      { ledger_role: "edge" },
+      { db_password: "" },
+      { db_host: "not a host" },
+      { global_key: "short" },
+      { global_timeout_ms: "0" },
+    ]) {
+      const response = await handleRequest(
+        await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+        deps({ ...REGIONAL_VARIABLES, ...change }, { regional: fakeRegional().db }),
+      );
+      expect(response.status, JSON.stringify(change)).toBe(500);
+      expect(response.headers.get("x-llm-router-reason")).toBe("CONFIG_INVALID");
+    }
+    const share = await handleRequest(
+      await signed("GET", "/v1/admin/spend/t", undefined, "admin", { region: "global" }),
+      deps({ ...GLOBAL_VARIABLES, lease_chunk_share: "5%" }, { global: fakeGlobal().db }),
+    );
+    expect(share.status).toBe(500);
+  });
+
+  test("a share is read exactly as parts per million", () => {
+    expect(sharePpm("0.05")).toBe(50_000);
+    expect(sharePpm("1")).toBe(1_000_000);
+    expect(sharePpm("0.000001")).toBe(1);
+    expect(sharePpm("1.5")).toBeUndefined();
+    expect(sharePpm("0.0000001")).toBeUndefined();
+  });
+
+  test("no log line carries a password, a key or a reservation key", async () => {
+    const stack = regionalWithGlobal([SHORT, { outcome: "reserved", month: "2026-12" }]);
+    await handleRequest(await signed("POST", "/v1/reservations", RESERVE, "ledger"), stack.deps);
+    await handleRequest(await signed("POST", "/v1/reservations", RESERVE, "other"), stack.deps);
+    const text = stack.lines.join("\n");
+    expect(stack.lines.length).toBeGreaterThan(2);
+    for (const secret of [
+      DB_PASSWORD,
+      KEY,
+      ...Object.values(KEYS).map((k) => Buffer.from(k).toString("base64url")),
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  test("healthz needs nothing", async () => {
+    const response = await handleRequest(new Request("http://ledger.test/healthz"), deps({}));
+    expect(response.status).toBe(200);
+  });
+});

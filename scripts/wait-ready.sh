@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Waits up to 60 s for every stack component and the containers (Jaeger, the Collector, the quota
-# proxy) to answer. Exits 1 on timeout.
+# proxy, the ledger database proxy) to answer, and for the dev budgets. Exits 1 on timeout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
@@ -16,6 +16,10 @@ urls=(
   "http://127.0.0.1:$JAEGER_QUERY_PORT/"
   "http://127.0.0.1:$COLLECTOR_HEALTH_PORT/"
   "http://127.0.0.1:$QUOTA_PROXY_ADMIN_PORT/ready"
+  "http://127.0.0.1:$LEDGER_DB_PROXY_ADMIN_PORT/ready"
+  "http://127.0.0.1:$LEDGER_GLOBAL_PORT/healthz"
+  "http://127.0.0.1:$LEDGER_A_PORT/healthz"
+  "http://127.0.0.1:$LEDGER_B_PORT/healthz"
 )
 deadline=$((SECONDS + 60))
 for url in "${urls[@]}"; do
@@ -28,3 +32,12 @@ for url in "${urls[@]}"; do
   done
   echo "ready: $url"
 done
+# The dev tenants' budgets are set by ledger-upkeep once the global ledger answers.
+until [[ -f "$STACK_DIR/ledger-seeded" ]]; do
+  if ((SECONDS >= deadline)); then
+    echo "not ready: dev budgets (see $STACK_DIR/logs/ledger-upkeep.log)" >&2
+    exit 1
+  fi
+  sleep 0.5
+done
+echo "ready: dev budgets"
