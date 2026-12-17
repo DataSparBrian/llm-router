@@ -1,8 +1,11 @@
 # OpenTelemetry Collector for the local stack and CI (plan D6). Spin sends its traces, metrics and
 # every log line here over OTLP/HTTP; the Collector forwards traces to Jaeger and serves metrics
 # for Prometheus on :8889/metrics. No metrics code lives in the apps.
-#   llm_router_log_events_total{event,reason,lane}  one per log line; "none" when a field is absent
+#   llm_router_log_events_total{event,reason,lane,quotaFailure,budgetOutcome,ledgerFailure}
+#                                                   one per log line; "none" when a field is absent
 #   llm_router_quota_call_duration_milliseconds     the quota store call, from the quotaMs field
+#   llm_router_ledger_call_duration_milliseconds    the router's reserve call(s), from ledgerMs
+#   llm_router_settle_call_duration_milliseconds    the router's settle call, from settleMs
 #   traces_span_metrics_*                           request durations from Spin's spans
 #   spin_*                                          Spin's own metrics (request counts, memory)
 extensions:
@@ -34,7 +37,7 @@ connectors:
   count:
     logs:
       llm_router.log_events:
-        description: Router, gateway and issuer log lines, by event, reason, lane and quota failure class.
+        description: Log lines of every app, by event, reason, lane, quota failure, budget outcome and ledger failure.
         attributes:
           - key: event
             default_value: none
@@ -43,6 +46,10 @@ connectors:
           - key: lane
             default_value: none
           - key: quotaFailure
+            default_value: none
+          - key: budgetOutcome
+            default_value: none
+          - key: ledgerFailure
             default_value: none
   signal_to_metrics:
     logs:
@@ -54,6 +61,24 @@ connectors:
         histogram:
           buckets: [0.5, 1, 2, 3, 4, 5, 10, 25, 50, 100, 250, 500]
           value: Double(log.attributes["quotaMs"])
+      # Once per request: the line that ends the router's decision (served or refused) carries
+      # the time its reserve call(s) took.
+      - name: llm_router.ledger_call.duration
+        description: Time the router spent reserving in its region's ledger (ADR 0019).
+        unit: ms
+        conditions:
+          - log.attributes["ledgerMs"] != nil and (log.attributes["event"] == "route_decided" or log.attributes["event"] == "request_failed")
+        histogram:
+          buckets: [1, 2, 5, 10, 13, 20, 30, 50, 100, 300, 600]
+          value: Double(log.attributes["ledgerMs"])
+      - name: llm_router.settle_call.duration
+        description: Time the router spent settling a reservation before the response ended.
+        unit: ms
+        conditions:
+          - log.attributes["settleMs"] != nil
+        histogram:
+          buckets: [1, 2, 5, 10, 13, 20, 30, 50, 100, 300, 600]
+          value: Double(log.attributes["settleMs"])
   span_metrics:
     histogram:
       unit: ms
