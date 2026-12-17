@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
-// Unit tests only. Spin smoke, end-to-end and quota store (Redis) tests have their own configs.
+// Unit tests only. Spin smoke, end-to-end, quota store (Redis) and ledger database (PostgreSQL)
+// tests have their own configs.
 export default defineConfig({
   test: {
     include: [
@@ -14,6 +15,8 @@ export default defineConfig({
       "tests/integration/**",
       "tests/redis/**",
       "packages/*/test/redis/**",
+      "tests/postgres/**",
+      "apps/ledger/test/sql/**",
     ],
   },
 });

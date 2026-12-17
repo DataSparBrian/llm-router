@@ -4,10 +4,15 @@
 //   .stack/keys/assertion.json  two router-to-gateway HMAC keys: { kid: base64url }
 //   .stack/keys/clients.json    the dev clients (CLIENTS below) and their secrets
 //   .stack/keys/quota.json      quota store passwords: { proxy, redisRouter, redisAdmin }
+//   .stack/keys/ledger.json     budget ledger (ADR 0019): two HMAC keys per assertion audience
+//                               { keys: { ledger, ledger-global, ledger-admin: { kid: base64url } },
+//                                 db: { <role>: password } } for the ledger databases' login roles
 //   .stack/redis/users.acl      Redis users for the local quota store (hashes only)
 //   .stack/proxy/proxy-password, redis-password
 //                               the proxy's two passwords (deploy/local/compose.yaml mounts
 //                               these two directories; readable by the containers' users)
+//   .stack/postgres/<role>      PostgreSQL passwords: superuser and LEDGER_DB_ROLES, one file
+//                               each, read by deploy/local/postgres-reset.sh in the container
 //   .stack/config.yaml          config/example.yaml with those clients' secret hashes, the dev
 //                               tenant limits, and the current key's public JWK under
 //                               previous_public_keys, so it stays published after a rotation drill
@@ -78,6 +83,31 @@ export function redisAcl(passwords: { router: string; admin: string }): string {
   ].join("\n");
 }
 
+// The ledger databases' login roles (deploy/local/postgres-reset.sh), one per ledger.
+export const LEDGER_DB_ROLES = [
+  "ledger_global_app",
+  "ledger_region_a_app",
+  "ledger_region_b_app",
+] as const;
+
+const secret = () => randomBytes(32).toString("base64url");
+
+// Two keys per audience, so a rotation can be drilled; kids carry the audience for readability.
+export function ledgerKeys(stamp: string) {
+  const pair = (prefix: string) => ({
+    [`${prefix}-${stamp}-1`]: secret(),
+    [`${prefix}-${stamp}-2`]: secret(),
+  });
+  return {
+    keys: {
+      ledger: pair("ledger"),
+      "ledger-global": pair("ledger-global"),
+      "ledger-admin": pair("ledger-admin"),
+    },
+    db: Object.fromEntries(LEDGER_DB_ROLES.map((role) => [role, secret()])),
+  };
+}
+
 export function stackConfig(
   exampleText: string,
   secrets: Record<string, string>,
@@ -139,6 +169,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ".stack/redis/users.acl",
     redisAcl({ router: quota.redisRouter, admin: quota.redisAdmin }),
   );
+  const ledger = ledgerKeys(stamp);
+  write(".stack/keys/ledger.json", ledger);
+  shared(".stack/postgres/superuser", secret());
+  for (const [role, password] of Object.entries(ledger.db)) {
+    shared(`.stack/postgres/${role}`, password);
+  }
   writeFileSync(
     path(".stack/config.yaml"),
     stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, [signing.publicJwk]),

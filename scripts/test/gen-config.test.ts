@@ -11,13 +11,18 @@ test("each generated file contains only its own section and parses", () => {
   expect(Object.keys(parse(router) as object)).toEqual(["router"]);
   expect(Object.keys(parse(gateway) as object)).toEqual(["gateway"]);
   expect(parseRouterConfig(router).fallback_data_class).toBe("restricted");
-  expect(Object.keys(parseGatewayConfig(gateway).tiers)).toEqual(["small", "large", "frontier"]);
+  expect(Object.keys(parseGatewayConfig(gateway).tiers)).toEqual([
+    "small",
+    "large",
+    "frontier",
+    "economy",
+  ]);
 });
 
 test("an invalid source is refused instead of written", () => {
-  expect(() => splitConfig(example.replace("restricted: [small]", "restricted: [tiny]"))).toThrow(
-    "router.data_classes.restricted[0]",
-  );
+  expect(() =>
+    splitConfig(example.replace("restricted: [small, economy]", "restricted: [tiny]")),
+  ).toThrow("router.data_classes.restricted[0]");
 });
 
 test("every router tier must exist in the gateway section", () => {

@@ -3,7 +3,14 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { parseIssuerConfig, parseRouterConfig } from "../../packages/contracts/src/config.ts";
 import { JwkSchema } from "../../packages/contracts/src/auth.ts";
-import { CLIENTS, redisAcl, signingKey, stackConfig } from "../gen-keys.ts";
+import {
+  CLIENTS,
+  LEDGER_DB_ROLES,
+  ledgerKeys,
+  redisAcl,
+  signingKey,
+  stackConfig,
+} from "../gen-keys.ts";
 import { splitConfig } from "../gen-config.ts";
 
 const example = readFileSync(new URL("../../config/example.yaml", import.meta.url), "utf8");
@@ -75,4 +82,17 @@ test("the Redis ACL stores password hashes only and limits the router user to it
   expect(router).toContain("-@all");
   expect(router).not.toMatch(/[+]@all|~[*]/u);
   expect(lines.find((line) => line.startsWith("user admin "))).toContain("~* &* +@all");
+});
+
+test("ledger keys: two distinct keys of 32 bytes per audience, and one password per database role", () => {
+  const ledger = ledgerKeys("abc");
+  expect(Object.keys(ledger.keys)).toEqual(["ledger", "ledger-global", "ledger-admin"]);
+  const all = Object.values(ledger.keys).flatMap((pair) => Object.values(pair));
+  expect(new Set(all).size).toBe(6);
+  for (const key of all) expect(Buffer.from(key, "base64url")).toHaveLength(32);
+  expect(Object.keys(ledger.keys["ledger-admin"])).toEqual([
+    "ledger-admin-abc-1",
+    "ledger-admin-abc-2",
+  ]);
+  expect(Object.keys(ledger.db)).toEqual([...LEDGER_DB_ROLES]);
 });

@@ -25,6 +25,7 @@ beforeAll(async () => {
     tier_small_origin: mock.url,
     tier_large_origin: mock.url,
     tier_frontier_origin: mock.url,
+    tier_economy_origin: mock.url,
     ...assertionVariables("gateway"),
   });
   issuer = await startIssuer();

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, test } from "vitest";
 import { createLogger, traceIdFromTraceparent } from "../src/log.ts";
 
@@ -114,6 +115,64 @@ test("quota fields are written only in their allowed shapes", () => {
   expect(second).not.toHaveProperty("inFlight");
   expect(second).not.toHaveProperty("quotaMs");
   expect(third).toMatchObject({ laneRequested: "invalid" });
+});
+
+test("budget fields are written only in their allowed shapes", () => {
+  const { log, parsed } = capture();
+  log.info({
+    requestId: "req-12345678",
+    event: "reservation_settled",
+    tenant: "tenant-a",
+    reservedMicro: 1200,
+    costMicro: 800,
+    budgetOutcome: "reserved",
+    ledgerMs: 9.876,
+    settleMs: 4.321,
+  });
+  log.error({ requestId: "req-12345678", event: "ledger_unavailable", ledgerFailure: "timeout" });
+  const bad = {
+    requestId: "req-12345678",
+    event: "budget_exhausted",
+    reservedMicro: 1.5,
+    costMicro: -1,
+    budgetOutcome: "SECRET-PROMPT-7f3a",
+    ledgerFailure: "password authentication failed SECRET",
+    ledgerMs: Number.POSITIVE_INFINITY,
+    reservationKey: randomUUID(),
+    balanceMicro: 5,
+  } as unknown as Parameters<typeof log.info>[0];
+  log.info(bad);
+  const [settled, unavailable, refused] = parsed();
+  expect(settled).toMatchObject({
+    reservedMicro: 1200,
+    costMicro: 800,
+    budgetOutcome: "reserved",
+    ledgerMs: 9.88,
+    settleMs: 4.32,
+  });
+  expect(unavailable).toMatchObject({ level: "error", ledgerFailure: "timeout" });
+  expect(Object.keys(refused ?? {}).sort()).toEqual(["event", "level", "requestId", "time"]);
+  expect(JSON.stringify(refused)).not.toContain("SECRET");
+});
+
+test("every budget event is allowed", () => {
+  const { log, parsed } = capture();
+  const events = [
+    "reservation_created",
+    "reservation_settled",
+    "reservation_cancelled",
+    "reservation_expired",
+    "settle_above_reservation",
+    "usage_missing",
+    "lease_granted",
+    "budget_exhausted",
+    "budget_missing",
+    "ledger_unavailable",
+    "ledger_breaker_open",
+    "ledger_breaker_closed",
+  ] as const;
+  for (const event of events) log.info({ requestId: "req-12345678", event });
+  expect(parsed().map((line) => line.event)).toEqual(events);
 });
 
 describe("traceIdFromTraceparent", () => {

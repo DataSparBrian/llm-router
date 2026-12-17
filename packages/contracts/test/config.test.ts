@@ -2,12 +2,16 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
   ConfigError,
+  largestInputTokens,
   parseGatewayConfig,
   parseIssuerConfig,
   parseRouterConfig,
 } from "../src/config.ts";
+import { worstCaseMicro } from "../src/ledger.ts";
 
 const example = readFileSync(new URL("../../../config/example.yaml", import.meta.url), "utf8");
+// The router's tiers block: the line "  tiers:" and the tier lines under it.
+const TIERS_BLOCK = /^ {2}tiers:\n(?: {4}.*\n)+/m;
 
 function errorPath(run: () => unknown): string {
   try {
@@ -30,7 +34,10 @@ describe("config parsing", () => {
   });
 
   test("a data class naming an undefined tier reports its path", () => {
-    const bad = example.replace("internal: [small, large]", "internal: [small, medium]");
+    const bad = example.replace(
+      "internal: [small, large, economy]",
+      "internal: [small, medium, economy]",
+    );
     expect(errorPath(() => parseRouterConfig(bad))).toBe("router.data_classes.internal[1]");
   });
 
@@ -55,7 +62,10 @@ describe("config parsing", () => {
 
 describe("config validation edge cases", () => {
   test("built-in object names are not treated as tiers or data classes", () => {
-    const tierName = example.replace("public: [small, large, frontier]", "public: [constructor]");
+    const tierName = example.replace(
+      "public: [small, large, frontier, economy]",
+      "public: [constructor]",
+    );
     expect(errorPath(() => parseRouterConfig(tierName))).toBe("router.data_classes.public[0]");
     const className = example.replace(
       "fallback_data_class: restricted",
@@ -73,12 +83,15 @@ describe("config validation edge cases", () => {
   });
 
   test("a tier listed twice in one data class is rejected", () => {
-    const duplicate = example.replace("internal: [small, large]", "internal: [small, small]");
+    const duplicate = example.replace(
+      "internal: [small, large, economy]",
+      "internal: [small, small, economy]",
+    );
     expect(errorPath(() => parseRouterConfig(duplicate))).toBe("router.data_classes.internal[1]");
   });
 
   test("an empty tier list is rejected", () => {
-    const empty = example.replace("tiers: { small: {}, large: {}, frontier: {} }", "tiers: {}");
+    const empty = example.replace(TIERS_BLOCK, "  tiers: {}\n");
     expect(() => parseRouterConfig(empty)).toThrow(ConfigError);
   });
 
@@ -255,5 +268,46 @@ describe("issuer config", () => {
       'previous_public_keys: [{ kty: OKP, crv: Ed25519, x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", kid: old, use: sig, alg: EdDSA, d: "AAAA" }]',
     );
     expect(errorPath(() => parseIssuerConfig(bad))).toBe("issuer.previous_public_keys[0]");
+  });
+});
+
+describe("tier prices (M4 plan D5)", () => {
+  test("the example parses with prices, a free tier and the default overhead", () => {
+    const tiers = parseRouterConfig(example).tiers;
+    expect(tiers.economy).toEqual({ price_in: 0, price_out: 0, reserve_overhead_tokens: 256 });
+    expect(tiers.small?.price_in).toBeGreaterThan(0);
+  });
+
+  test("a tier with no prices is free", () => {
+    const bare = example.replace(
+      TIERS_BLOCK,
+      "  tiers: { small: {}, large: {}, frontier: {}, economy: {} }\n",
+    );
+    expect(parseRouterConfig(bare).tiers.large).toEqual({
+      price_in: 0,
+      price_out: 0,
+      reserve_overhead_tokens: 256,
+    });
+  });
+
+  test("negative, fractional and above-10^9 prices are refused, with their path", () => {
+    for (const value of ["-1", "1.5", "1000000001"]) {
+      const bad = example.replace(/(small: \{ price_in: )[0-9]+/, `$1${value}`);
+      expect(
+        errorPath(() => parseRouterConfig(bad)),
+        value,
+      ).toBe("router.tiers.small.price_in");
+    }
+  });
+
+  test("the worst case at the largest request is checked to be a safe integer", () => {
+    expect(largestInputTokens(256)).toBe(1_048_576 + 256 * 8 + 256);
+    expect(
+      worstCaseMicro(
+        { price_in: 1_000_000_000, price_out: 1_000_000_000 },
+        largestInputTokens(1_000_000),
+        1_000_000,
+      ),
+    ).toBeDefined();
   });
 });

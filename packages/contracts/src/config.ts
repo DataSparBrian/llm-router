@@ -1,6 +1,14 @@
 import { parse } from "yaml";
 import { z } from "zod";
 import { JwkSchema, MAX_JWKS_KEYS, MAX_TOKEN_LIFETIME_S } from "./auth.ts";
+import { MAX_MESSAGES, MAX_REQUEST_BODY_BYTES, MAX_TOKENS_CAP } from "./chat.ts";
+import {
+  DEFAULT_RESERVE_OVERHEAD_TOKENS,
+  MAX_PRICE_MICRO,
+  MAX_RESERVE_OVERHEAD_TOKENS,
+  TOKENS_PER_MESSAGE,
+  worstCaseMicro,
+} from "./ledger.ts";
 import { LANES } from "./quota.ts";
 
 export class ConfigError extends Error {
@@ -39,6 +47,25 @@ const QuotasSchema = z.strictObject({
   // lanes are admitted without limits (ADR 0018, amendment 1). Every lane listed = fail closed.
   refuse_on_store_failure: z.array(z.enum(LANES)).default(["flex", "batch"]),
 });
+// Prices (M4 plan D5): micro-units per million tokens; both 0 is a free tier, which never calls the
+// budget ledger. reserve_overhead_tokens covers what a provider's chat template adds to the input.
+const price = z.int().min(0).max(MAX_PRICE_MICRO).default(0);
+const TierSchema = z.strictObject({
+  price_in: price,
+  price_out: price,
+  reserve_overhead_tokens: z
+    .int()
+    .min(0)
+    .max(MAX_RESERVE_OVERHEAD_TOKENS)
+    .default(DEFAULT_RESERVE_OVERHEAD_TOKENS),
+});
+
+// The largest input estimate any accepted request can produce: every body byte as a token, the
+// most messages, and the tier's overhead.
+export function largestInputTokens(overheadTokens: number): number {
+  return MAX_REQUEST_BODY_BYTES + MAX_MESSAGES * TOKENS_PER_MESSAGE + overheadTokens;
+}
+
 const TenantLimitsSchema = z.strictObject({
   requests_per_minute: perMinute.optional(),
   tokens_per_minute: perMinute.optional(),
@@ -46,7 +73,7 @@ const TenantLimitsSchema = z.strictObject({
 
 export const RouterConfigSchema = z
   .strictObject({
-    tiers: z.record(name, z.strictObject({})),
+    tiers: z.record(name, TierSchema),
     data_classes: z.record(name, z.array(name)),
     fallback_data_class: name,
     auth: AuthIdentitySchema,
@@ -57,6 +84,17 @@ export const RouterConfigSchema = z
   .superRefine((config, ctx) => {
     if (Object.keys(config.tiers).length === 0) {
       ctx.addIssue({ code: "custom", message: "at least one tier is required", path: ["tiers"] });
+    }
+    // With today's bounds this always holds; it guards a later change to the bounds.
+    for (const [tier, row] of Object.entries(config.tiers)) {
+      const largest = largestInputTokens(row.reserve_overhead_tokens);
+      if (worstCaseMicro(row, largest, MAX_TOKENS_CAP) === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: "worst-case cost at the largest request is not a safe integer",
+          path: ["tiers", tier],
+        });
+      }
     }
     for (const [dataClass, tiers] of Object.entries(config.data_classes)) {
       tiers.forEach((tier, index) => {

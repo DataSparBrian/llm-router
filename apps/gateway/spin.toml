@@ -10,6 +10,7 @@ description = "Provider gateway: the only component that holds provider credenti
 tier_small_origin = { required = true }
 tier_large_origin = { required = true }
 tier_frontier_origin = { required = true }
+tier_economy_origin = { required = true }
 tier_frontier_key = { default = "", secret = true }
 upstream_headers_timeout_ms = { default = "10000" }
 upstream_idle_timeout_ms = { default = "30000" }
@@ -30,12 +31,14 @@ allowed_outbound_hosts = [
   "{{ tier_small_origin }}",
   "{{ tier_large_origin }}",
   "{{ tier_frontier_origin }}",
+  "{{ tier_economy_origin }}",
 ]
 
 [component.gateway.variables]
 tier_small_origin = "{{ tier_small_origin }}"
 tier_large_origin = "{{ tier_large_origin }}"
 tier_frontier_origin = "{{ tier_frontier_origin }}"
+tier_economy_origin = "{{ tier_economy_origin }}"
 tier_frontier_key = "{{ tier_frontier_key }}"
 upstream_headers_timeout_ms = "{{ upstream_headers_timeout_ms }}"
 upstream_idle_timeout_ms = "{{ upstream_idle_timeout_ms }}"

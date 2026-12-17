@@ -25,8 +25,8 @@ paths:
       responses:
         "200":
           description: >-
-            Streamed (text/event-stream) or complete (application/json) answer. A stream that fails after it starts ends with one SSE error event, `data: {"error":{...}}`, instead of `data: [DONE]`: UPSTREAM_ERROR when the provider failed, GATEWAY_UNAVAILABLE when the gateway stream broke or went idle.
-          x-reasons: [ STUB_DEFAULT_TIER ]
+            Streamed (text/event-stream) or complete (application/json) answer. A stream that fails after it starts ends with one SSE error event, `data: {"error":{...}}`, instead of `data: [DONE]`: UPSTREAM_ERROR when the provider failed, GATEWAY_UNAVAILABLE when the gateway stream broke or went idle. BUDGET_DOWNGRADED when the tenant's budget was exhausted and its policy moved the request to a cheaper tier, named in x-llm-router-tier.
+          x-reasons: [ STUB_DEFAULT_TIER, BUDGET_DOWNGRADED ]
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
@@ -79,6 +79,18 @@ paths:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+        "402":
+          description: >-
+            The tenant's budget for this month is exhausted and its policy is to stop, or a downgraded request found nothing it could afford (BUDGET_EXHAUSTED). Only priced tiers reserve budget; no balance is disclosed.
+          x-reasons: [ BUDGET_EXHAUSTED ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
         "429":
           description: >-
             The tenant's request or token rate limit, or its in-flight cap, was reached (RATE_LIMITED). `Retry-After` gives whole seconds, at least 1. Checked after the token; no limit values are disclosed.
@@ -117,8 +129,8 @@ paths:
               $ref: "#/components/headers/Lane"
         "503":
           description: >-
-            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
-          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED, QUOTA_UNAVAILABLE ]
+            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -188,7 +200,7 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE and AUTH_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE and AUTH_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
@@ -206,7 +218,6 @@ components:
               enum:
                 - INVALID_REQUEST
                 - NOT_FOUND
-                - UNKNOWN_TIER
                 - METHOD_NOT_ALLOWED
                 - BODY_TOO_LARGE
                 - CONFIG_INVALID
@@ -216,13 +227,14 @@ components:
                 - GATEWAY_ERROR
                 - AUTH_REQUIRED
                 - TOKEN_INVALID
-                - ASSERTION_INVALID
                 - INSUFFICIENT_SCOPE
                 - AUTH_UNAVAILABLE
                 - NO_ALLOWED_TIER
                 - RATE_LIMITED
                 - LOAD_SHED
                 - QUOTA_UNAVAILABLE
+                - BUDGET_EXHAUSTED
+                - BUDGET_UNAVAILABLE
             message: { type: string }
             request_id: { type: string }
     ChatRequest:

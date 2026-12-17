@@ -3,12 +3,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { REASONS } from "../src/codes.ts";
 import { LANES } from "../src/quota.ts";
-import { updateOpenApi } from "../../../scripts/gen-openapi.ts";
-
-const files = {
-  router: new URL("../openapi/router.yaml", import.meta.url),
-  gateway: new URL("../openapi/gateway.yaml", import.meta.url),
-} as const;
+import { OPENAPI_FILES as files, errorCodes, updateOpenApi } from "../../../scripts/gen-openapi.ts";
 
 type ResponseObject = { "x-reasons"?: string[]; headers?: Record<string, unknown> };
 type Parameter = { name: string; in: string; schema?: { enum?: string[] } };
@@ -39,7 +34,7 @@ function responses(doc: OpenApiDocument): [string, ResponseObject][] {
   return all;
 }
 
-function expectedReasons(app: "router" | "gateway"): string[] {
+function expectedReasons(app: keyof typeof files): string[] {
   return Object.entries(REASONS)
     .filter(([, row]) => ([...row.emittedBy, ...row.passedThroughBy] as string[]).includes(app))
     .map(([code, row]) => `${String(row.status)} ${code}`)
@@ -47,11 +42,15 @@ function expectedReasons(app: "router" | "gateway"): string[] {
 }
 
 describe("OpenAPI contracts", () => {
-  for (const app of ["router", "gateway"] as const) {
+  for (const app of ["router", "gateway", "ledger"] as const) {
     test(`${app}.yaml documents exactly the reasons the ${app} emits or passes through`, () => {
-      const documented = responses(load(app))
-        .flatMap(([status, response]) => (response["x-reasons"] ?? []).map((r) => `${status} ${r}`))
-        .sort();
+      const documented = [
+        ...new Set(
+          responses(load(app)).flatMap(([status, response]) =>
+            (response["x-reasons"] ?? []).map((r) => `${status} ${r}`),
+          ),
+        ),
+      ].sort();
       expect(documented).toEqual(expectedReasons(app));
     });
 
@@ -63,17 +62,19 @@ describe("OpenAPI contracts", () => {
       }
     });
 
-    test(`${app}.yaml error codes are generated from the reason table`, () => {
+    test(`${app}.yaml error codes are exactly the error reasons the ${app} can answer with`, () => {
       const codes = load(app).components.schemas.Error.properties.error.properties.code.enum;
-      const errorReasons = Object.entries(REASONS)
-        .filter(([, row]) => row.status >= 400)
-        .map(([code]) => code);
-      expect(codes).toEqual(errorReasons);
+      const errorReasons = expectedReasons(app)
+        .map((entry) => entry.split(" "))
+        .filter(([status]) => Number(status) >= 400)
+        .map(([, code]) => code);
+      expect([...(codes ?? [])].sort()).toEqual(errorReasons.sort());
+      expect(codes).toEqual(errorCodes(app));
     });
 
     test(`${app}.yaml is up to date with the generator (regenerating changes nothing)`, () => {
       const text = readFileSync(files[app], "utf8");
-      expect(updateOpenApi(text)).toBe(text);
+      expect(updateOpenApi(text, app)).toBe(text);
     });
   }
 
@@ -92,7 +93,7 @@ describe("OpenAPI contracts", () => {
 
   test("chat responses from the gate onward declare the lane used", () => {
     const chat = load("router").paths["/v1/chat/completions"]?.post?.responses ?? {};
-    for (const status of ["200", "429", "500", "502", "503"]) {
+    for (const status of ["200", "402", "429", "500", "502", "503"]) {
       expect(Object.keys(chat[status]?.headers ?? {}), status).toContain("x-llm-router-lane");
     }
     expect(Object.keys(chat["401"]?.headers ?? {})).not.toContain("x-llm-router-lane");

@@ -1,40 +1,74 @@
-// Generates the parts of both OpenAPI files that must match the code:
-//   - components.schemas.ChatRequest, from the zod schema
-//   - components.schemas.Error code enum, from the reason table
+// Generates the parts of the router, gateway and ledger OpenAPI files that must match the code:
+//   - components.schemas.ChatRequest (router, gateway) and the ledger's wire schemas, from zod
+//   - components.schemas.Error code enum: the reasons that app emits or passes through
 //   - the x-request-id and x-llm-router-reason headers on every response (plus
 //     x-llm-router-tier on the router's chat 200, x-llm-router-lane on its chat responses from
 //     admission onward, and Retry-After on every 429 and 503)
-// Run: npm run gen:openapi   (a test fails if running it would change either file)
+// Run: npm run gen:openapi   (a test fails if running it would change any of them)
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isMap, parseDocument, type Document } from "yaml";
 import { z } from "zod";
 import { ChatRequestSchema } from "../packages/contracts/src/chat.ts";
 import { REASONS } from "../packages/contracts/src/codes.ts";
+import {
+  BudgetRequestSchema,
+  ExpireRequestSchema,
+  ExpireResponseSchema,
+  GrantRequestSchema,
+  GrantResponseSchema,
+  ReserveRequestSchema,
+  ReserveResponseSchema,
+  SettleRequestSchema,
+  SettleResponseSchema,
+  SpendResponseSchema,
+} from "../packages/contracts/src/ledger.ts";
 import { LANES } from "../packages/contracts/src/quota.ts";
 
-export const OPENAPI_FILES = [
-  new URL("../packages/contracts/openapi/router.yaml", import.meta.url),
-  new URL("../packages/contracts/openapi/gateway.yaml", import.meta.url),
-];
+export type OpenApiApp = "router" | "gateway" | "ledger";
+
+export const OPENAPI_FILES = {
+  router: new URL("../packages/contracts/openapi/router.yaml", import.meta.url),
+  gateway: new URL("../packages/contracts/openapi/gateway.yaml", import.meta.url),
+  ledger: new URL("../packages/contracts/openapi/ledger.yaml", import.meta.url),
+} as const satisfies Record<OpenApiApp, URL>;
 
 const ref = (name: string) => ({ $ref: `#/components/headers/${name}` });
 
-export function chatRequestJsonSchema(): Record<string, unknown> {
+function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   // OpenAPI 3.1 embeds JSON Schema without the top-level $schema key.
-  const schema = z.toJSONSchema(ChatRequestSchema) as Record<string, unknown>;
-  delete schema.$schema;
-  return schema;
+  const json = z.toJSONSchema(schema) as Record<string, unknown>;
+  delete json.$schema;
+  return json;
 }
 
-function errorCodes(): string[] {
+export function chatRequestJsonSchema(): Record<string, unknown> {
+  return jsonSchema(ChatRequestSchema);
+}
+
+const LEDGER_SCHEMAS = {
+  ReserveRequest: ReserveRequestSchema,
+  ReserveResponse: ReserveResponseSchema,
+  SettleRequest: SettleRequestSchema,
+  SettleResponse: SettleResponseSchema,
+  GrantRequest: GrantRequestSchema,
+  GrantResponse: GrantResponseSchema,
+  BudgetRequest: BudgetRequestSchema,
+  SpendResponse: SpendResponseSchema,
+  ExpireRequest: ExpireRequestSchema,
+  ExpireResponse: ExpireResponseSchema,
+} as const;
+
+// Error reasons the app emits or passes through, in table order.
+export function errorCodes(app: OpenApiApp): string[] {
   return Object.entries(REASONS)
     .filter(([, row]) => row.status >= 400)
+    .filter(([, row]) => ([...row.emittedBy, ...row.passedThroughBy] as string[]).includes(app))
     .map(([code]) => code);
 }
 
 // Statuses a chat request can end with once its lane is resolved (after authentication).
-const LANE_STATUSES = new Set(["200", "429", "500", "502", "503"]);
+const LANE_STATUSES = new Set(["200", "402", "429", "500", "502", "503"]);
 
 function setResponseHeaders(document: Document, responsesPath: string[], isChat: boolean) {
   const responses = document.getIn(responsesPath);
@@ -52,12 +86,18 @@ function setResponseHeaders(document: Document, responsesPath: string[], isChat:
   }
 }
 
-export function updateOpenApi(text: string): string {
+export function updateOpenApi(text: string, app: OpenApiApp): string {
   const document = parseDocument(text);
-  document.setIn(["components", "schemas", "ChatRequest"], chatRequestJsonSchema());
+  if (app === "ledger") {
+    for (const [name, schema] of Object.entries(LEDGER_SCHEMAS)) {
+      document.setIn(["components", "schemas", name], jsonSchema(schema));
+    }
+  } else {
+    document.setIn(["components", "schemas", "ChatRequest"], chatRequestJsonSchema());
+  }
   document.setIn(["components", "schemas", "Error", "properties", "error", "properties", "code"], {
     type: "string",
-    enum: errorCodes(),
+    enum: errorCodes(app),
   });
   document.setIn(["components", "headers"], {
     RequestId: {
@@ -73,7 +113,7 @@ export function updateOpenApi(text: string): string {
     },
     RetryAfter: {
       description:
-        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE and AUTH_UNAVAILABLE.",
+        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE and AUTH_UNAVAILABLE.",
       schema: { type: "integer", minimum: 1 },
     },
   });
@@ -98,7 +138,7 @@ export function updateOpenApi(text: string): string {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  for (const file of OPENAPI_FILES) {
-    writeFileSync(file, updateOpenApi(readFileSync(file, "utf8")));
+  for (const [app, file] of Object.entries(OPENAPI_FILES) as [OpenApiApp, URL][]) {
+    writeFileSync(file, updateOpenApi(readFileSync(file, "utf8"), app));
   }
 }
