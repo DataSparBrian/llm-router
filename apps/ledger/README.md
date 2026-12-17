@@ -43,6 +43,6 @@ The contract is `packages/contracts/openapi/ledger.yaml`. Every route but `/heal
 
 ## SLO
 
-Regional reserve, measured at the router: **13 ms at p95** at 50 requests a second on the local stack (M4 plan D12; `docs/results/m4-spike.md` for where the time goes). A reserve that needs a grant adds the global ledger's call, bounded by `global_timeout_ms`.
+Regional reserve: **15 ms at p95** at 50 requests a second on the local stack, measured with `tests/load/ledger.k6.js` (M4 plan D12; 13.37 ms in `docs/results/m4-baseline.md`; `docs/results/m4-spike.md` for where the time goes). A reserve that needs a grant adds the global ledger's call, bounded by `global_timeout_ms`.
 
 Failures are bounded: login roles run with `statement_timeout` 200 ms and `lock_timeout` 100 ms, the proxy closes a call idle for 0.5 s, and a new connection gives up after 1 s. A database that cannot answer is 503 `LEDGER_UNAVAILABLE` with `Retry-After: 2`; a global ledger that cannot answer in time is 503 for reserves that need a grant, while reserves within the lease go on.

@@ -15,8 +15,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
-: "${TARGET_MS:=30}"
-: "${LEDGER_TARGET_MS:=13}"
+: "${TARGET_MS:=35}"
+: "${LEDGER_TARGET_MS:=15}"
 : "${ISSUER_TARGET_MS:=50}"
 : "${RATE:=50}"
 : "${DURATION:=60s}"

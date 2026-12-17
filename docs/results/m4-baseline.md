@@ -4,7 +4,7 @@ Date: 2026-12-17. App code: `be63580` (main after #40, Task 5) with this task's 
 
 ## Result
 
-**The free-tier target is met; the priced-tier target is not, by a hair.** A request on a free tier, which never calls the ledger, gets 16.37 ms added at p95, against 25 ms (M3: 15.70 ms). A request on a priced tier, which reserves before the call, gets 29.60, 29.99 and 30.45 ms added at p95 in three runs of the same code, against the 30 ms of plan D12: one run of three misses it. The regional reserve itself takes 13.37 ms at p95 at the ledger, against the 13 ms in its README. Plan Task 7 stops here for the owner.
+**The free-tier target is met; the priced-tier target is not, by a hair.** A request on a free tier, which never calls the ledger, gets 16.37 ms added at p95, against 25 ms (M3: 15.70 ms). A request on a priced tier, which reserves before the call, gets 29.60, 29.99 and 30.45 ms added at p95 in three runs of the same code, against the 30 ms of plan D12: one run of three misses it. The regional reserve itself takes 13.37 ms at p95 at the ledger, against the 13 ms in its README. Plan Task 7 stopped here for the owner, who raised the targets to 35 ms (priced) and 15 ms (reserve), which every run meets (plan D12, Task 7 amendment).
 
 | Run (50 streaming requests a second for 60 s unless stated) | Requests | Failed | Median | p95 | p99 | Max | Added p95 |
 |---|---|---|---|---|---|---|---|

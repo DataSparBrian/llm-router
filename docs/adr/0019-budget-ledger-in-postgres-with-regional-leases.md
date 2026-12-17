@@ -40,7 +40,8 @@ sequenceDiagram
 ## Consequences
 
 - A second regional dependency joins the paid path. It fails closed: when the ledger cannot answer, requests to priced tiers are refused 503 `BUDGET_UNAVAILABLE`; free tiers never call it.
-- It costs 12–13 ms at p95 per paid request (spike), so the router's added-latency target for priced tiers is 30 ms, and 25 ms for free tiers (M4 plan D12).
+- It costs 12–13 ms at p95 per paid request (spike), so the router's added-latency target for priced tiers is 35 ms, and 25 ms for free tiers (M4 plan D12; first set at 30 ms, raised after the M4 baseline measured 29.60–30.45 ms).
+- Every reserve and settle for one tenant in one region updates the same balance row, so a single busy tenant is limited by that row's lock: one node held 200 requests a second for one tenant and failed at 400, while 20 tenants at 400 ran normally (`docs/results/m4-baseline.md`). Splitting a tenant's regional lease over several rows would lift it; not done in M4.
 - Money is held from reserve until settle or sweep. A router crash holds a reservation until the sweep charges it in full; a late settle corrects it.
 - At a month's end a small slice can sit unused in one region while another refuses, bounded by that region's unspent lease.
 - Each router node's region needs a PostgreSQL database and a ledger service deployed, monitored and backed up with it; the global ledger is one more.
