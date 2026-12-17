@@ -2,6 +2,33 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0, any release may change the API.
 
+## [0.4.0] - 2026-12-17
+
+M4, budget ledger: every request to a priced tier reserves its worst-case cost against the tenant's monthly budget before the call and settles the actual cost before the response ends. Concurrent requests in two regions never spend more than the budget; when the ledger cannot answer, priced requests are refused and free tiers keep working.
+
+### Added
+
+- `apps/ledger`, one Spin app in two roles (ADR 0019). A regional ledger holds each tenant's lease for its region in PostgreSQL and answers reserve, settle and spend; a short region asks the global ledger, which holds the monthly allowance, for more: its shortfall, or if larger the smaller of 5% of the allowance and half of what remains. Money is integer micro-units. Reserve, settle, grant and expiry are single SQL functions; a bounded sweep charges reservations nobody settled, and a late settle corrects it. Each ledger reaches its database through an Envoy proxy on loopback.
+- Router `budget` stage (after `decide`): prices the request on the chosen tier, reserves under a fresh key, and applies the tenant's policy when the budget is spent: `stop` (402 `BUDGET_EXHAUSTED`) or `downgrade` (the costliest allowed tier that still fits, reason `BUDGET_DOWNGRADED`). A free tier makes no ledger call. A ledger that does not answer in `ledger_timeout_ms` (300) is 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2`; three such failures open a breaker for 5 s.
+- Settle at the provider's reported usage: streams ask the provider for usage and drop that chunk unless the client asked for it; without usage the reserved amount is charged (`usage_missing`); a request the gateway never forwarded costs 0. The end-of-request quota call gives back unused tokens; admission and release share one Redis connection per request.
+- A region-b router and gateway in the local stack; failure drills for the ledger (database stopped and paused, a ledger stopped, a wrong key, a dropped settle) and the two-region proof that spend never exceeds the allowance.
+- Metrics `llm_router_ledger_call_duration_milliseconds` and `llm_router_settle_call_duration_milliseconds`, and log counts by budget outcome and ledger failure class.
+- `tests/load/ledger.k6.js`, reserve and settle straight against a regional ledger; `scripts/bench.sh` runs it (`SKIP_LEDGER=1` skips it, as CI does).
+- Results: `docs/results/m4-spike.md` and `docs/results/m4-baseline.md`.
+
+### Changed
+
+- Router-added p95 target for priced tiers is 35 ms (free tiers stay at 25 ms); regional reserve target 15 ms (plan D12). Measured: 29.60–30.45 ms priced, 16.37 ms free, reserve 13.37 ms.
+
+### Known limitations
+
+- One tenant's traffic in one region updates one balance row: one node held 200 requests a second for a single tenant and failed at 400 (M3 held 800 without budgets), while 20 tenants at 400 ran normally.
+- A downgrade tenant whose allowance is spent pays a call to the global ledger on every request (61.65 ms added at p95).
+
+### Fixed
+
+- A short reserve asked the global ledger only for its own amount, ignoring a deficit left by a settle above its reservation, so it could be refused with budget left.
+
 ## [0.3.1] - 2026-12-16
 
 A review of the M3 load test found that fail open turns overload into more load: when overload makes quota calls fail, every request is admitted without limits, and the load bands cannot help because they are checked inside the call that fails.

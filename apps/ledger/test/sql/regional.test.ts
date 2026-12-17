@@ -44,6 +44,15 @@ describe("reserve", () => {
     expect(reserve("new", key(1), 25)).toEqual(["short", "2026-12", "25", "0"]);
   });
 
+  test("after a settle above its reservation, the shortfall covers the deficit too", () => {
+    lease("deficit", 100);
+    reserve("deficit", key(1), 100);
+    settle("deficit", key(1), 130); // recorded in full: 30 over the lease
+    expect(reserve("deficit", key(2), 50)).toEqual(["short", "2026-12", "80", "0"]);
+    lease("deficit", 180); // a grant of the shortfall
+    expect(reserve("deficit", key(2), 50)?.[0]).toBe("reserved");
+  });
+
   test("200 concurrent reserves against one lease never exceed it", () => {
     lease("conc", 1000);
     const script = `SELECT ledger.ledger_reserve_at('conc', gen_random_uuid()::text, 7, 60000, ${MID_MONTH});\n`;
