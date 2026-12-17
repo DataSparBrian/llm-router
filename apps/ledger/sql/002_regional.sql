@@ -93,9 +93,11 @@ BEGIN
   END IF;
 
   DELETE FROM ledger.reservations r WHERE r.key = p_key;
-  SELECT greatest(b.lease - b.held - b.spent, 0) INTO v_available
+  -- What is left can be negative: a settle above its reservation, or a late one, records the
+  -- actual in full. The shortfall covers that deficit too, so a grant of it is enough to retry.
+  SELECT b.lease - b.held - b.spent INTO v_available
     FROM ledger.balances b WHERE b.tenant = p_tenant AND b.month = v_month;
-  RETURN QUERY SELECT 'short'::text, v_month, p_amount - v_available, v_available;
+  RETURN QUERY SELECT 'short'::text, v_month, p_amount - v_available, greatest(v_available, 0);
 END;
 $$;
 

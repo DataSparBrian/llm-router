@@ -195,6 +195,7 @@ start_ledger() {
     SPIN_VARIABLE_GLOBAL_ORIGIN="http://127.0.0.1:$LEDGER_GLOBAL_PORT" \
     SPIN_VARIABLE_GLOBAL_KID="$(ledger_signing ledger-global kid)" \
     SPIN_VARIABLE_GLOBAL_KEY="$(ledger_signing ledger-global key)" \
+    SPIN_VARIABLE_LEASE_CHUNK_SHARE="$LEASE_CHUNK_SHARE" \
     spin up --from apps/ledger --listen "127.0.0.1:$port"
 }
 start_ledger ledger-global "$LEDGER_GLOBAL_PORT" global global ledger_global ledger-global

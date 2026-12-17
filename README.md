@@ -2,7 +2,7 @@
 
 An enterprise LLM routing platform: one endpoint, compatible with a documented subset of the OpenAI chat-completions API, in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
 
-Status: M3 (quotas and lanes) complete. A client fetches a short-lived token from the issuer; the edge router checks it, admits or refuses the request by the tenant's rate limits and the site's load, in the lane the token entitles it to, and streams it through the provider gateway to the model and back, traced across the apps and counted in Prometheus metrics. Routing itself (data class, tier choice) is still a stub. See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
+Status: M4 (budget ledger) complete. A client fetches a short-lived token from the issuer; the edge router checks it, admits or refuses the request by the tenant's rate limits and the site's load, in the lane the token entitles it to, reserves the request's worst-case cost against the tenant's monthly budget in its region's ledger, and streams it through the provider gateway to the model and back, settling the actual cost before the response ends; all of it traced across the apps and counted in Prometheus metrics. Routing itself (data class, tier choice) is still a stub. See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -51,7 +51,7 @@ npm run build                   # both Wasm components
 npm run test:spin               # each app under Spin, with the mock behind it
 ```
 
-The full local stack (mock, issuer, gateway, routers, and in Docker the OpenTelemetry Collector, Jaeger and Redis behind its proxy), the end-to-end tests, the failure drills and the load tests are in the [runbook](docs/runbooks/local.md).
+The full local stack (mock, issuer, gateways, routers, budget ledgers, and in Docker the OpenTelemetry Collector, Jaeger, Redis and PostgreSQL behind their proxies), the end-to-end tests, the failure drills and the load tests are in the [runbook](docs/runbooks/local.md).
 
 ## Repository layout
 
@@ -68,12 +68,14 @@ The full local stack (mock, issuer, gateway, routers, and in Docker the OpenTele
 | `apps/router/` | Edge router (Spin app): token check, quotas and lanes, routing pipeline, gateway call ([README](apps/router/README.md)) |
 | `apps/gateway/` | Provider gateway (Spin app): the only component that holds provider credentials |
 | `apps/issuer/` | Token issuer (Spin app): OAuth 2.0 client credentials ([README](apps/issuer/README.md)) |
+| `apps/ledger/` | Budget ledger (Spin app), regional and global roles, and its SQL in PostgreSQL ([README](apps/ledger/README.md)) |
 | `tests/spin-smoke/` | Tests that run each built app under Spin |
-| `tests/integration/` | End-to-end tests against the full stack, including the quota failure drills |
+| `tests/integration/` | End-to-end tests against the full stack, including the quota and ledger failure drills |
+| `tests/postgres/` | Harness for the ledger's SQL tests (`npm run test:postgres`; the tests are in `apps/ledger/test/sql/`) |
 | `tests/redis/` | Harness for the Redis tests (`npm run test:redis`; the admission script's own are in `packages/quota/test/redis/`) |
-| `tests/load/` | k6 load tests (router, burst, issuer) |
+| `tests/load/` | k6 load tests (router, burst, ledger, issuer) |
 | `scripts/` | Config, key and OpenAPI generators, Spin and k6 installers, local stack, failure-drill and load-test scripts |
-| `deploy/local/` | Containers for the local stack and CI: OpenTelemetry Collector, Jaeger, Redis and its Envoy proxy |
+| `deploy/local/` | Containers for the local stack and CI: OpenTelemetry Collector, Jaeger, Redis and PostgreSQL, each store behind an Envoy proxy |
 | `docs/runbooks/` | How to run and inspect the stack |
 | `docs/results/` | Measured results (spike, baselines) |
 | `config/example.yaml` | Shape of the configuration (placeholder values only) |
