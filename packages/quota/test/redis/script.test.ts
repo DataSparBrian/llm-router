@@ -148,12 +148,33 @@ describe("concurrency and bands", () => {
   test("release removes the slot from both sets", () => {
     const base = input({ holdMs: 60_000 });
     admitAt(base, T, "slot-x");
-    const [tenantSet, siteSet] = releaseKeys(base.tenant, base.site);
-    viaProxy(["EVAL", RELEASE_SCRIPT, "2", tenantSet, siteSet, "slot-x"]);
-    expect([asAdmin(["ZCARD", tenantSet]).output, asAdmin(["ZCARD", siteSet]).output]).toEqual([
+    const keys = releaseKeys(base.tenant, base.site);
+    viaProxy(["EVAL", RELEASE_SCRIPT, "3", ...keys, "slot-x", "0", "0"]);
+    expect([asAdmin(["ZCARD", keys[0]]).output, asAdmin(["ZCARD", keys[1]]).output]).toEqual([
       "0",
       "0",
     ]);
+  });
+
+  test("release refunds unused tokens to the bucket, never above its capacity", () => {
+    // 6,000 tokens/min: the bucket holds 1,000.
+    const base = input({ tokens: 800, limits: { rpm: 600, tpm: 6_000, tenantMaxInFlight: 100 } });
+    admitAt(base, T, "slot-r");
+    const keys = releaseKeys(base.tenant, base.site);
+    expect(bucket(keys[2]).split("\n")[0]).toBe("200");
+    viaProxy(["EVAL", RELEASE_SCRIPT, "3", ...keys, "slot-r", "500", "6000"]);
+    expect(bucket(keys[2]).split("\n")[0]).toBe("700");
+    viaProxy(["EVAL", RELEASE_SCRIPT, "3", ...keys, "slot-r", "5000", "6000"]);
+    expect(bucket(keys[2]).split("\n")[0]).toBe("1000");
+    // The refund is usable at once: 1,000 more tokens are admitted at the same instant.
+    expect(admitAt({ ...base, tokens: 1_000 }, T)[0]).toBe(1);
+  });
+
+  test("a refund to a bucket that has expired changes nothing (it is already full)", () => {
+    const base = input();
+    const keys = releaseKeys(base.tenant, base.site);
+    viaProxy(["EVAL", RELEASE_SCRIPT, "3", ...keys, "none", "500", "6000"]);
+    expect(asAdmin(["EXISTS", keys[2]]).output).toBe("0");
   });
 });
 

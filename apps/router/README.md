@@ -1,15 +1,15 @@
 # Edge router
 
-Spin app (TypeScript) that receives `POST /v1/chat/completions`, validates the request, runs it through the routing pipeline and relays the answer from the provider gateway. It holds no provider credentials and can reach only the gateway, the issuer's key endpoint and the local quota proxy (`allowed_outbound_hosts`).
+Spin app (TypeScript) that receives `POST /v1/chat/completions`, validates the request, runs it through the routing pipeline and relays the answer from the provider gateway. It holds no provider credentials and can reach only the gateway, the issuer's key endpoint, the local quota proxy and its region's ledger (`allowed_outbound_hosts`).
 
 ## Pipeline
 
 ```mermaid
 flowchart LR
-  A[gate<br/>admission] --> B[lookups<br/>tenant, budget] --> C[judge<br/>data class] --> D[decide<br/>tier] --> E[serve<br/>call gateway]
+  A[gate<br/>admission] --> B[lookups<br/>tenant] --> C[judge<br/>data class] --> D[decide<br/>tier] --> F[budget<br/>reserve] --> E[serve<br/>call gateway, settle]
 ```
 
-`gate` admits or refuses each request by its lane and quotas (M3, below). The other phases are still stubs: `lookups` passes every request, `judge` assigns the configured fallback data class (the most restrictive, ADRs 0007 and 0013), and `decide` picks the first tier that class allows (`STUB_DEFAULT_TIER`) or refuses with 503 `NO_ALLOWED_TIER`. Later milestones replace one stub each (ADR 0012).
+`gate` admits or refuses each request by its lane and quotas (M3, below); `budget` reserves the chosen tier's worst-case cost in the region's ledger (M4, below). The other phases are still stubs: `lookups` passes every request, `judge` assigns the configured fallback data class (the most restrictive, ADRs 0007 and 0013), and `decide` picks the first tier that class allows (`STUB_DEFAULT_TIER`) or refuses with 503 `NO_ALLOWED_TIER`. Later milestones replace one stub each (ADR 0012).
 
 ## Settings
 
@@ -30,7 +30,13 @@ flowchart LR
 | `quota_store_password` | required, secret | The router's password to that proxy (not Redis's) |
 | `site_id` | required | This site's name (`[a-z0-9-]{1,32}`); routers of one site share its in-flight count |
 | `site_max_in_flight` | required | Requests the site's backends can run at once, stated by the operator; load bands are fractions of it |
-| `stream_hold_ms` | 600000 | How long a stream's in-flight slot lasts if it is never released (a client that disconnects) |
+| `stream_hold_ms` | 600000 | How long a stream's in-flight slot and reservation last if never released (a client that disconnects) |
+| `ledger_origin` | required | `scheme://host:port` of this region's ledger (ADR 0019) |
+| `ledger_audience` | ledger | The ledger's audience, signed into each ledger request |
+| `ledger_key` | required, secret | HMAC key (base64url, at least 32 bytes) that signs each ledger request |
+| `ledger_kid` | required | Its key id |
+| `ledger_timeout_ms` | 300 | Wait this long for a reserve; then 503 `BUDGET_UNAVAILABLE` |
+| `ledger_settle_timeout_ms` | 300 | Wait this long for a settle or cancel before the response ends |
 
 Each router timeout must stay above the gateway's matching one, so the gateway reports provider failures before the router gives up on the gateway. Routing configuration (tiers, data classes, fallback class) is generated into `config/router.yaml` by `npm run gen:config`, then validated and embedded when the app is built (ADR 0014); an invalid config fails the build.
 
@@ -41,6 +47,10 @@ Every chat request needs `Authorization: Bearer <token>` from the issuer (`apps/
 ## Quotas and lanes
 
 After the token and the body are checked, the `gate` resolves the lane (`x-llm-router-lane`, honoured only with the token scope `lane:<name>`, otherwise Standard) and makes one call to the regional quota store through the local proxy: per-tenant requests and tokens per minute (`router.quotas`, `router.tenants` in the config), the tenant's in-flight cap, and the site's load band (ADR 0011 addendum). A refusal is 429 `RATE_LIMITED` or 503 `LOAD_SHED`, each with `Retry-After`; every response from here on carries `x-llm-router-lane`. If the store cannot be reached, `quota_store_unavailable` is logged and the request is admitted without limits, except lanes listed in `router.quotas.refuse_on_store_failure` (default Flex and Batch), which are refused 503 `QUOTA_UNAVAILABLE` with `Retry-After: 2`; three outages in a row open a circuit breaker (the `breaker` key-value store) that skips the store for 5 s. An admitted request's slot is released when its answer ends.
+
+## Budgets
+
+After `decide`, the `budget` stage prices the request on the chosen tier (`router.tiers.<tier>.price_in` and `price_out`, micro-units per million tokens): input is the UTF-8 bytes of the messages + 8 per message + `reserve_overhead_tokens`, output the request's cap. A free tier (both prices 0) makes no ledger call. Otherwise it reserves that worst case under a fresh key: `exhausted` with policy `stop`, or no budget, is 402 `BUDGET_EXHAUSTED`; with policy `downgrade` the request moves to the costliest allowed tier that still fits (reason `BUDGET_DOWNGRADED`); a ledger that does not answer within `ledger_timeout_ms` is 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2`, and three such failures open the `ledger` breaker for 5 s. Before the response ends (a stream: after its last event, before it closes) the reservation is settled at the provider's reported usage; a stream always asks the provider for usage and removes that chunk unless the client asked for it. Without usage the reserved amount is charged (`usage_missing`); a request the gateway never forwarded costs 0. The end-of-request quota call gives back the tokens admission charged but the request did not use.
 
 ## Latency target
 

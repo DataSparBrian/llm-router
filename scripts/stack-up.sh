@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Starts the mock provider, the token issuer, the gateway and four routers in the background:
-#   router                (ROUTER_PORT)             normal path, traced
+# Starts the mock provider, the token issuer, a gateway per region and six routers in the
+# background:
+#   router                (ROUTER_PORT)             normal path, traced, region-a
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
 #   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) telemetry collector unreachable
 #   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
+#   router-no-ledger      (ROUTER_NO_LEDGER_PORT)   region-a ledger unreachable
+#   router-b              (ROUTER_B_PORT)           region-b: gateway-b (GATEWAY_B_PORT), ledger-b
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
 # ledger-upkeep, which gives every dev tenant a budget and runs the expiry sweep every 30 s.
 # Needs: npm run gen:dev (keys and config), npm run build, spin on PATH, and the containers in
@@ -42,6 +45,20 @@ start() {
   echo "started $name (pid $!)"
 }
 
+# Spin compiles each app's Wasm once and caches it. Many first compiles of the same app at once
+# can starve a small machine (CI), so the first instance of each app must answer before more of it
+# start; those then load from the cache.
+wait_healthy() { # name, port
+  local deadline=$((SECONDS + 120))
+  until curl --silent --fail --output /dev/null "http://127.0.0.1:$2/healthz"; do
+    if ((SECONDS >= deadline)); then
+      echo "$1 did not start (see $STACK_DIR/logs/$1.log)" >&2
+      exit 1
+    fi
+    sleep 0.5
+  done
+}
+
 # Each router gets its own breaker store (and the no-issuer router its own key cache), so one
 # router's quota-store failures never open another's breaker.
 runtime_config() {
@@ -58,15 +75,19 @@ TOML
   echo "$STACK_DIR/$name-runtime-config.toml"
 }
 
+# A router's region and ledger are region-a's unless ROUTER_REGION or ROUTER_LEDGER is set for
+# the call.
 start_router() {
   local name="$1" port="$2" gateway="$3" collector="$4"
   local issuer_origin="${5:-$issuer}" auth_keys="${6:-$PWD/apps/router/.spin/auth-keys.db}"
+  local region="${ROUTER_REGION:-$REGION}"
+  local ledger="${ROUTER_LEDGER:-http://127.0.0.1:$LEDGER_A_PORT}"
   local config
   config="$(runtime_config "$name" "$auth_keys")"
   otel_env "$collector"
   start "$name" env \
     SPIN_VARIABLE_ISSUER_ORIGIN="$issuer_origin" \
-    SPIN_VARIABLE_REGION="$REGION" \
+    SPIN_VARIABLE_REGION="$region" \
     SPIN_VARIABLE_ASSERTION_KID="$assertion_kid" \
     SPIN_VARIABLE_ASSERTION_KEY="$assertion_key" \
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
@@ -76,6 +97,9 @@ start_router() {
     SPIN_VARIABLE_QUOTA_STORE_PASSWORD="$quota_password" \
     SPIN_VARIABLE_SITE_ID="$SITE_ID" \
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
+    SPIN_VARIABLE_LEDGER_ORIGIN="$ledger" \
+    SPIN_VARIABLE_LEDGER_KID="$(ledger_signing ledger kid)" \
+    SPIN_VARIABLE_LEDGER_KEY="$(ledger_signing ledger key)" \
     OTEL_SERVICE_NAME=llm-router-edge \
     "${otel[@]}" \
     SPIN_VARIABLE_GATEWAY_ORIGIN="$gateway" \
@@ -130,21 +154,28 @@ rm -f apps/router/.spin/auth-keys.db "$STACK_DIR/no-issuer-auth-keys.db" "$STACK
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
 : >"$STACK_DIR/logs/issuer.log"
 scripts/issuer.sh start current
-otel_env "$otlp"
-start gateway env \
-  OTEL_SERVICE_NAME=llm-router-gateway \
-  "${otel[@]}" \
-  SPIN_VARIABLE_TIER_SMALL_ORIGIN="$mock" \
-  SPIN_VARIABLE_TIER_LARGE_ORIGIN="$mock" \
-  SPIN_VARIABLE_TIER_FRONTIER_ORIGIN="$mock" \
-  SPIN_VARIABLE_TIER_ECONOMY_ORIGIN="$mock" \
-  SPIN_VARIABLE_UPSTREAM_HEADERS_TIMEOUT_MS="$GATEWAY_HEADERS_MS" \
-  SPIN_VARIABLE_UPSTREAM_IDLE_TIMEOUT_MS="$GATEWAY_IDLE_MS" \
-  SPIN_VARIABLE_UPSTREAM_TOTAL_TIMEOUT_MS="$GATEWAY_TOTAL_MS" \
-  SPIN_VARIABLE_ASSERTION_KEYS="$assertion_keys" \
-  SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
-  SPIN_VARIABLE_REGION="$REGION" \
-  spin up --from apps/gateway --listen "127.0.0.1:$GATEWAY_PORT"
+start_gateway() {
+  local name="$1" port="$2" region="$3"
+  otel_env "$otlp"
+  start "$name" env \
+    OTEL_SERVICE_NAME=llm-router-gateway \
+    "${otel[@]}" \
+    SPIN_VARIABLE_TIER_SMALL_ORIGIN="$mock" \
+    SPIN_VARIABLE_TIER_LARGE_ORIGIN="$mock" \
+    SPIN_VARIABLE_TIER_FRONTIER_ORIGIN="$mock" \
+    SPIN_VARIABLE_TIER_ECONOMY_ORIGIN="$mock" \
+    SPIN_VARIABLE_UPSTREAM_HEADERS_TIMEOUT_MS="$GATEWAY_HEADERS_MS" \
+    SPIN_VARIABLE_UPSTREAM_IDLE_TIMEOUT_MS="$GATEWAY_IDLE_MS" \
+    SPIN_VARIABLE_UPSTREAM_TOTAL_TIMEOUT_MS="$GATEWAY_TOTAL_MS" \
+    SPIN_VARIABLE_ASSERTION_KEYS="$assertion_keys" \
+    SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
+    SPIN_VARIABLE_REGION="$region" \
+    spin up --from apps/gateway --listen "127.0.0.1:$port"
+}
+start_gateway gateway "$GATEWAY_PORT" "$REGION"
+wait_healthy gateway "$GATEWAY_PORT"
+start_gateway gateway-b "$GATEWAY_B_PORT" region-b
+
 start_ledger() {
   local name="$1" port="$2" role="$3" region="$4" database="$5" caller_audience="$6"
   otel_env "$otlp"
@@ -165,13 +196,19 @@ start_ledger() {
     spin up --from apps/ledger --listen "127.0.0.1:$port"
 }
 start_ledger ledger-global "$LEDGER_GLOBAL_PORT" global global ledger_global ledger-global
+wait_healthy ledger-global "$LEDGER_GLOBAL_PORT"
 start_ledger ledger-a "$LEDGER_A_PORT" regional region-a ledger_region_a ledger
 start_ledger ledger-b "$LEDGER_B_PORT" regional region-b ledger_region_b ledger
 rm -f "$STACK_DIR/ledger-seeded"
 start ledger-upkeep scripts/ledger-upkeep.sh
 
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
+wait_healthy router "$ROUTER_PORT"
 start_router router-no-gateway "$ROUTER_NO_GATEWAY_PORT" "http://127.0.0.1:$UNUSED_PORT" "$otlp"
 start_router router-no-collector "$ROUTER_NO_COLLECTOR_PORT" "$gateway" "$dead_otlp"
 start_router router-no-issuer "$ROUTER_NO_ISSUER_PORT" "$gateway" "$otlp" \
   "http://127.0.0.1:$UNUSED_PORT" "$PWD/$STACK_DIR/no-issuer-auth-keys.db"
+ROUTER_LEDGER="http://127.0.0.1:$UNUSED_PORT" \
+  start_router router-no-ledger "$ROUTER_NO_LEDGER_PORT" "$gateway" "$otlp"
+ROUTER_REGION=region-b ROUTER_LEDGER="http://127.0.0.1:$LEDGER_B_PORT" \
+  start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp"

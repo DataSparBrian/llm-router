@@ -97,10 +97,22 @@ export const ADMIT_SCRIPT_AT = `${ADMIT_LOGIC}
 return admit(tonumber(ARGV[9]))
 `;
 
-// KEYS: 1 q:<tenant>:inflight  2 site:<site>:inflight.  ARGV: 1 slot id.
+// KEYS: 1 q:<tenant>:inflight  2 site:<site>:inflight  3 q:<tenant>:tpm.
+// ARGV: 1 slot id  2 tokens to refund  3 tokens/min.
+// Removes the slot and gives back tokens admission charged but the request did not use (M4 plan
+// D11). The refund is added to the tokens bucket as it stands, never above its capacity; a bucket
+// that has expired is already full. Uses only commands the admission script uses (one ACL).
 export const RELEASE_SCRIPT = `
 redis.call('ZREM', KEYS[1], ARGV[1])
 redis.call('ZREM', KEYS[2], ARGV[1])
+local refund = tonumber(ARGV[2])
+if refund > 0 then
+  local tokens = tonumber(redis.call('HMGET', KEYS[3], 'tokens')[1])
+  if tokens ~= nil then
+    local cap = math.max(1, tonumber(ARGV[3]) * ${String(BUCKET_SECONDS)} / 60)
+    redis.call('HSET', KEYS[3], 'tokens', tostring(math.min(cap, tokens + refund)))
+  end
+end
 return 1
 `;
 
@@ -108,6 +120,6 @@ export function admitKeys(tenant: string, site: string): [string, string, string
   return [`q:${tenant}:rpm`, `q:${tenant}:tpm`, `q:${tenant}:inflight`, `site:${site}:inflight`];
 }
 
-export function releaseKeys(tenant: string, site: string): [string, string] {
-  return [`q:${tenant}:inflight`, `site:${site}:inflight`];
+export function releaseKeys(tenant: string, site: string): [string, string, string] {
+  return [`q:${tenant}:inflight`, `site:${site}:inflight`, `q:${tenant}:tpm`];
 }

@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 
 export const ROOT = resolve(import.meta.dirname, "../..");
@@ -139,3 +140,49 @@ export const DEAD_QUOTA_VARIABLES = {
   site_id: "smoke",
   site_max_in_flight: "100",
 };
+
+// A stand-in for the region's ledger, for the router smoke tests: answers every reserve
+// `reserved` and every settle, and records them with the time each answer was sent. It does not
+// check assertions; the ledger's own smoke tests do.
+export type FakeLedgerCall = { path: string; body: Record<string, unknown>; answeredAt: number };
+export async function startFakeLedger(): Promise<{
+  url: string;
+  calls: FakeLedgerCall[];
+  close: () => Promise<void>;
+}> {
+  const calls: FakeLedgerCall[] = [];
+  const server = createHttpServer((request, response) => {
+    let text = "";
+    request.on("data", (chunk: Buffer) => (text += chunk.toString()));
+    request.on("end", () => {
+      const path = request.url ?? "";
+      const body = JSON.parse(text === "" ? "{}" : text) as Record<string, unknown>;
+      const settle = path.endsWith("/settle");
+      const reply = settle
+        ? { settledMicro: body.actualMicro }
+        : { outcome: "reserved", month: "2026-12" };
+      response.writeHead(settle ? 200 : 201, { "content-type": "application/json" });
+      response.end(JSON.stringify(reply));
+      calls.push({ path, body, answeredAt: Date.now() });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${String(port)}`,
+    calls,
+    close: () =>
+      new Promise((resolve) =>
+        server.close(() => {
+          resolve();
+        }),
+      ),
+  };
+}
+
+// The router's ledger settings: its signing key for audience `ledger`, from .stack/keys.
+export function ledgerVariables(origin: string): Record<string, string> {
+  const keys = (devKeys("ledger.json") as { keys: Record<string, Record<string, string>> }).keys;
+  const [kid, key] = Object.entries(keys.ledger ?? {})[0] ?? ["", ""];
+  return { ledger_origin: origin, ledger_kid: kid, ledger_key: key };
+}

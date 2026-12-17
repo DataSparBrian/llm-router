@@ -27,6 +27,15 @@ quota_store_password = { required = true, secret = true }
 site_id = { required = true }            # [a-z0-9-]{1,32}
 site_max_in_flight = { required = true }
 stream_hold_ms = { default = "600000" }
+# Budgets (ADR 0019). The router calls only its own region's ledger, signed with its own key
+# (audience ledger_audience, the region above). A reserve is bounded by ledger_timeout_ms, a settle
+# or cancel by ledger_settle_timeout_ms.
+ledger_origin = { required = true } # scheme://host:port of this region's ledger
+ledger_audience = { default = "ledger" }
+ledger_key = { required = true, secret = true }
+ledger_kid = { required = true }
+ledger_timeout_ms = { default = "300" }
+ledger_settle_timeout_ms = { default = "300" }
 
 [[trigger.http]]
 route = "/..."
@@ -34,9 +43,14 @@ component = "router"
 
 [component.router]
 source = "dist/router.wasm"
-# The router can reach the gateway, the issuer's key endpoint and the local quota proxy, nothing
-# else.
-allowed_outbound_hosts = ["{{ gateway_origin }}", "{{ issuer_origin }}", "{{ quota_store_address }}"]
+# The router can reach the gateway, the issuer's key endpoint, the local quota proxy and its
+# region's ledger, nothing else.
+allowed_outbound_hosts = [
+  "{{ gateway_origin }}",
+  "{{ issuer_origin }}",
+  "{{ quota_store_address }}",
+  "{{ ledger_origin }}",
+]
 # The issuer's public keys (ADR 0017) and the quota breaker (ADR 0018). Labels are defined in
 # runtime-config.toml.
 key_value_stores = ["auth-keys", "breaker"]
@@ -58,6 +72,12 @@ quota_store_password = "{{ quota_store_password }}"
 site_id = "{{ site_id }}"
 site_max_in_flight = "{{ site_max_in_flight }}"
 stream_hold_ms = "{{ stream_hold_ms }}"
+ledger_origin = "{{ ledger_origin }}"
+ledger_audience = "{{ ledger_audience }}"
+ledger_key = "{{ ledger_key }}"
+ledger_kid = "{{ ledger_kid }}"
+ledger_timeout_ms = "{{ ledger_timeout_ms }}"
+ledger_settle_timeout_ms = "{{ ledger_settle_timeout_ms }}"
 
 [component.router.build]
 command = "npm run build"

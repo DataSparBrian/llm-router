@@ -1,6 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { CHUNKS, startMockProvider } from "../src/server.ts";
+import { CHUNKS, mockUsage, startMockProvider } from "../src/server.ts";
 
 let mock: Awaited<ReturnType<typeof startMockProvider>>;
 
@@ -16,14 +16,23 @@ beforeEach(async () => {
   expect((await control("reset")).status).toBe(204);
 });
 
-const chatBody = (stream: boolean) =>
-  JSON.stringify({ messages: [{ role: "user", content: "hi" }], stream });
+const chatBody = (stream: boolean, includeUsage = false) =>
+  JSON.stringify({
+    messages: [{ role: "user", content: "hi" }],
+    stream,
+    ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+  });
 
-function chat(stream: boolean, signal?: AbortSignal, base = mock.url): Promise<Response> {
+function chat(
+  stream: boolean,
+  signal?: AbortSignal,
+  base = mock.url,
+  includeUsage = false,
+): Promise<Response> {
   return fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: chatBody(stream),
+    body: chatBody(stream, includeUsage),
     ...(signal ? { signal } : {}),
   });
 }
@@ -110,7 +119,36 @@ describe("normal answers", () => {
     expect(body.choices[0]?.message.content).toBe(CHUNKS.join(""));
     expect(body.choices[0]?.finish_reason).toBe("stop");
     expect(body.model).toBe("mock-model");
-    expect(body.usage.total_tokens).toBeGreaterThan(0);
+    expect(body.usage).toEqual(mockUsage([{ content: "hi" }]));
+  });
+
+  test("usage is deterministic: content bytes / 4 rounded up, one completion token per chunk", () => {
+    expect(mockUsage([{ content: "hi" }, { content: "hello" }])).toEqual({
+      prompt_tokens: 2,
+      completion_tokens: CHUNKS.length,
+      total_tokens: 2 + CHUNKS.length,
+    });
+  });
+
+  test("a stream sends a final usage chunk, with no choices, only when asked", async () => {
+    const plain = await (await chat(true)).text();
+    expect(plain).not.toContain('"usage"');
+    const text = await (await chat(true, undefined, mock.url, true)).text();
+    const events = text.split("\n\n").filter((e) => e !== "");
+    expect(events.at(-1)).toBe("data: [DONE]");
+    const usage = JSON.parse(events.at(-2)?.slice("data: ".length) ?? "") as {
+      choices: unknown[];
+      usage: unknown;
+    };
+    expect(usage.choices).toEqual([]);
+    expect(usage.usage).toEqual(mockUsage([{ content: "hi" }]));
+  });
+
+  test("the no-usage fault leaves usage out of both kinds of answer", async () => {
+    await arm("no-usage");
+    expect(await (await chat(false)).text()).not.toContain('"usage"');
+    await arm("no-usage");
+    expect(await (await chat(true, undefined, mock.url, true)).text()).not.toContain('"usage"');
   });
 });
 

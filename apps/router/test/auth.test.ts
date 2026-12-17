@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { handleRequest, type HandlerDeps } from "../src/handler.ts";
 import {
   AUTH_VARIABLES,
+  LEDGER_ORIGIN,
   FakeRedis,
   MemoryStore,
   TOKEN,
@@ -36,6 +37,13 @@ function setup(
       return options.jwksUp === true
         ? Promise.resolve(new Response("{}", { status: 500 }))
         : Promise.reject(new TypeError("connection refused"));
+    }
+    if (target.startsWith(LEDGER_ORIGIN)) {
+      return Promise.resolve(
+        target.endsWith("/settle")
+          ? Response.json({ settledMicro: 1 })
+          : Response.json({ outcome: "reserved", month: "2026-12" }, { status: 201 }),
+      );
     }
     return Promise.resolve(
       Response.json(

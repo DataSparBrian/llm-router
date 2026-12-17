@@ -1,6 +1,7 @@
 // The router's two calls to the quota store (ADR 0018): admit before forwarding, release when the
-// request ends. Both open their own connection to the local proxy, lazily, so a failing open is a
-// connect failure rather than an exception. Neither throws.
+// request ends. Both call `open` for their connection, lazily, so a failing open is a connect
+// failure rather than an exception; the router passes an `open` that returns the same connection
+// both times (M4 plan D11). Neither throws.
 import { LANES, type Lane, type QuotaFailure } from "@llm-router/contracts";
 import { classifyQuotaError } from "./errors.ts";
 import {
@@ -34,7 +35,7 @@ export type AdmitInput = {
 };
 
 export type AdmitResult =
-  | { ok: true; slot: string; inFlight: number; clamped: boolean }
+  | { ok: true; slot: string; inFlight: number; clamped: boolean; charged: number }
   | { ok: false; reason: "RATE_LIMITED" | "LOAD_SHED"; retryAfterS: number; inFlight: number }
   | { ok: false; reason: "STORE_UNAVAILABLE"; failure: QuotaFailure };
 
@@ -87,7 +88,9 @@ export function admit(
   if (code === undefined || retryAfterS === undefined || inFlight === undefined) {
     return { ok: false, reason: "STORE_UNAVAILABLE", failure: "script" };
   }
-  if (code === ADMITTED) return { ok: true, slot, inFlight, clamped: cost < input.tokens };
+  if (code === ADMITTED) {
+    return { ok: true, slot, inFlight, clamped: cost < input.tokens, charged: cost };
+  }
   if (code === RATE_LIMITED || code === LOAD_SHED) {
     const reason = code === RATE_LIMITED ? "RATE_LIMITED" : "LOAD_SHED";
     return { ok: false, reason, retryAfterS: Math.max(1, retryAfterS), inFlight };
@@ -95,18 +98,28 @@ export function admit(
   return { ok: false, reason: "STORE_UNAVAILABLE", failure: "script" };
 }
 
+// What the router knows at the end of a request: the tokens admission charged and the tokens the
+// request used (input + output). The refund is the difference, never more than the charge.
+export function refundTokens(charged: number, used: number | undefined): number {
+  if (used === undefined) return 0;
+  return charged - Math.min(charged, Math.max(0, used));
+}
+
 // Best effort: an unreleased slot expires at its hold time anyway.
 export function release(
   open: () => RedisConn,
   keys: { tenant: string; site: string },
   slot: string,
+  refund: { tokens: number; tpm: number } = { tokens: 0, tpm: 0 },
 ): void {
   try {
     open().execute("EVAL", [
       text(RELEASE_SCRIPT),
-      int(2),
+      int(3),
       ...releaseKeys(keys.tenant, keys.site).map(text),
       text(slot),
+      int(refund.tokens),
+      int(refund.tpm),
     ]);
   } catch {
     // Nothing to do: the slot's expiry frees it.

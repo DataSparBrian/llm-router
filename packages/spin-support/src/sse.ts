@@ -15,7 +15,13 @@ export type WatchOptions = {
   //              provider's own error text never reaches the client);
   //   "end":     relay it unchanged and end (the router, which relays the gateway's event).
   upstreamErrorEvent: "replace" | "end";
-  onEnd?: (outcome: StreamOutcome) => void;
+  // Called once when the stream ends, and awaited before it closes: after the last event has been
+  // enqueued, so a caller can finish its own work (settling a reservation) inside the stream's
+  // lifetime. On a client cancel the stream is already gone. Errors it throws are ignored.
+  onEnd?: (outcome: StreamOutcome) => void | Promise<void>;
+  // Called with each complete event other than [DONE] or an error event (without its blank line);
+  // false drops it. Lets the router read and remove the provider's usage chunk.
+  keepEvent?: (event: string) => boolean;
 };
 
 // An SSE event ends at a blank line; any of the three line endings is allowed.
@@ -43,46 +49,52 @@ export function watchSse(
   let buffer = "";
   let ended = false;
 
-  const end = (outcome: StreamOutcome) => {
+  const end = async (outcome: StreamOutcome): Promise<void> => {
     if (ended) return;
     ended = true;
     reader.cancel().catch(() => undefined);
-    options.onEnd?.(outcome);
+    try {
+      await options.onEnd?.(outcome);
+    } catch {
+      // The caller's own failure must not break the client's stream.
+    }
   };
-  const close = (
+  const close = async (
     controller: ReadableStreamDefaultController<Uint8Array>,
     outcome: StreamOutcome,
-  ) => {
+  ): Promise<void> => {
+    await end(outcome);
     controller.close();
-    end(outcome);
   };
-  const fail = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+  const fail = (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
     controller.enqueue(encoder.encode(options.errorEvent));
-    close(controller, "upstream_error");
+    return close(controller, "upstream_error");
   };
 
-  // Relays one complete event (with its blank line). Returns true when the stream has ended.
-  const relay = (
+  // Relays one complete event (with its blank line), unless keepEvent drops it. Returns false
+  // only for a dropped event, which enqueued nothing.
+  const relay = async (
     controller: ReadableStreamDefaultController<Uint8Array>,
     event: string,
     raw: string,
-  ): boolean => {
+  ): Promise<boolean> => {
     if (DONE_LINE.test(event)) {
       controller.enqueue(encoder.encode(raw));
-      close(controller, "completed");
+      await close(controller, "completed");
       return true;
     }
     if (ERROR_LINE.test(event)) {
       if (options.upstreamErrorEvent === "replace") {
-        fail(controller);
+        await fail(controller);
       } else {
         controller.enqueue(encoder.encode(raw));
-        close(controller, "ended_with_error_event");
+        await close(controller, "ended_with_error_event");
       }
       return true;
     }
+    if (options.keepEvent?.(event) === false) return false;
     controller.enqueue(encoder.encode(raw));
-    return false;
+    return true;
   };
 
   return new ReadableStream<Uint8Array>({
@@ -94,28 +106,29 @@ export function watchSse(
           const event = buffer.slice(0, boundary.index);
           const raw = buffer.slice(0, rawEnd);
           buffer = buffer.slice(rawEnd);
-          relay(controller, event, raw);
-          return;
+          // A dropped event enqueued nothing: carry on to the next one in this pull.
+          if (await relay(controller, event, raw)) return;
+          continue;
         }
 
         let result: ReadableStreamReadResult<Uint8Array> | typeof TIMED_OUT;
         try {
           result = await withDeadline(reader.read(), options.idleMs);
         } catch {
-          fail(controller);
+          await fail(controller);
           return;
         }
         if (result === TIMED_OUT) {
-          fail(controller);
+          await fail(controller);
           return;
         }
         if (result.done) {
           buffer += decoder.decode();
           // A final [DONE] without its blank line still counts as a proper end.
           if (DONE_LINE.test(buffer.trim())) {
-            relay(controller, buffer.trim(), buffer);
+            await relay(controller, buffer.trim(), buffer);
           } else {
-            fail(controller);
+            await fail(controller);
           }
           return;
         }
@@ -123,7 +136,7 @@ export function watchSse(
       }
     },
     cancel() {
-      end("client_cancelled");
+      return end("client_cancelled");
     },
   });
 }

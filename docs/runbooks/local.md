@@ -15,7 +15,7 @@ npm run gen:dev                                     # dev keys in .stack/keys, t
 npm run build                                       # builds both Wasm components
 docker compose -f deploy/local/compose.yaml up -d   # Collector (4318, metrics 8889), Jaeger (16686), Redis behind its proxy (6380, admin 9901)
 scripts/stack-up.sh
-scripts/wait-ready.sh                               # waits up to 60 s, exits 1 if anything is not up
+scripts/wait-ready.sh                               # waits up to 120 s, exits 1 if anything is not up
 ```
 
 | Process | Default port | Log |
@@ -27,8 +27,12 @@ scripts/wait-ready.sh                               # waits up to 60 s, exits 1 
 | router whose trace collector is unreachable | 3003 | `.stack/logs/router-no-collector.log` |
 | token issuer | 3004 | `.stack/logs/issuer.log` |
 | router whose issuer is unreachable, own empty key cache | 3005 | `.stack/logs/router-no-issuer.log` |
+| regional ledgers, region-a and region-b | 3006, 3007 | `.stack/logs/ledger-a.log`, `ledger-b.log` |
+| global ledger | 3008 | `.stack/logs/ledger-global.log` |
+| router whose ledger is unreachable | 3009 | `.stack/logs/router-no-ledger.log` |
+| region-b router, with its own gateway (3011) and ledger-b | 3010 | `.stack/logs/router-b.log`, `gateway-b.log` |
 
-Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
+Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
 
 `npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read from `.stack/redis` and `.stack/proxy`), and six clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`), `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute) and `dev-client-load` (tenant `dev-tenant-load`, limits the load tests never reach), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): the client list is part of the issuer's built config, and Redis and the proxy read their passwords at start.
 

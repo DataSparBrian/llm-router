@@ -92,7 +92,7 @@ describe("end to end through router, gateway and mock provider", () => {
     expect(response.headers.get("x-llm-router-reason")).toBe("GATEWAY_UNAVAILABLE");
   });
 
-  it("records one trace across both apps and logs its trace id with the decision", async () => {
+  it("records one trace across router, ledger and gateway and logs its trace id with the decision", async () => {
     const traceId = randomBytes(16).toString("hex");
     const response = await chat(
       ROUTER,
@@ -102,8 +102,10 @@ describe("end to end through router, gateway and mock provider", () => {
     expect(response.status).toBe(200);
     await response.text();
 
-    const services = await servicesInTrace(traceId, 30_000);
-    expect([...services].sort()).toEqual(["llm-router-edge", "llm-router-gateway"]);
+    // A paid tier: the router reserves and settles in its region's ledger inside the same trace.
+    const expected = ["llm-router-edge", "llm-router-gateway", "llm-router-ledger"];
+    const services = await servicesInTrace(traceId, 30_000, expected);
+    expect([...services].sort()).toEqual(expected);
     const decided = logLines("router").find(
       (line) => line.traceId === traceId && line.event === "route_decided",
     );
