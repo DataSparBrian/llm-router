@@ -147,7 +147,10 @@ describe("budgets end to end (M4 exit proof)", () => {
       results.slice(0, 5).forEach((r) => (refused.a ||= r.status === 402));
       results.slice(5).forEach((r) => (refused.b ||= r.status === 402));
     }
-    expect(all.every((r) => r.status === 200 || r.status === 402)).toBe(true);
+    // A new tenant's first wave sends every reserve to the global ledger at once; on a slow runner
+    // some pass ledger_timeout_ms and fail closed (503, the reservation cancelled). Nothing else.
+    const failedClosed = (r: Sent) => r.status === 503 && r.reason === "BUDGET_UNAVAILABLE";
+    expect(all.filter((r) => r.status !== 200 && r.status !== 402).every(failedClosed)).toBe(true);
     expect(refused).toEqual({ a: true, b: true });
     // Those refusals counted reservations still held; once settled, they free some budget. One at
     // a time, with nothing held, each region is served until it refuses again.

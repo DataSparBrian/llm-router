@@ -202,6 +202,7 @@ describe("budget stage", () => {
       expect(ledger.settles).toEqual(
         failure === "timeout" ? [{ key, tenant: "tenant-a", actualMicro: 0 }] : [],
       );
+      expect(events().some((e) => e.event === "reservation_cancelled")).toBe(failure === "timeout");
     }
   });
 
