@@ -1,6 +1,7 @@
 import {
   ChatRequestSchema,
   HEADER,
+  MAX_HOLD_MS,
   MAX_REQUEST_BODY_BYTES,
   CHAT_SCOPE,
   MAX_AUTHORIZATION_BYTES,
@@ -20,10 +21,12 @@ import { parseOrigin } from "@llm-router/spin-support/origin";
 import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/settings";
 import type { KeyStore } from "@llm-router/spin-support/key-store";
 import { createBreaker } from "@llm-router/spin-support/breaker";
-import { release, type RedisConn } from "@llm-router/quota/admit";
+import { refundTokens, release, type RedisConn } from "@llm-router/quota/admit";
 import { createKeyCache, parseIssuerOrigin } from "./keys.ts";
+import { ledgerClient } from "./ledger.ts";
 import { runPipeline, type RequestContext } from "./pipeline.ts";
-import { serve, type AssertionSigning, type Timeouts } from "./serve.ts";
+import { serve, type AssertionSigning, type RequestEnd, type Timeouts } from "./serve.ts";
+import { actualCostFor } from "./stages/budget.ts";
 import { STAGES } from "./stages/index.ts";
 
 export type HandlerDeps = {
@@ -49,6 +52,15 @@ const TIMEOUT_VARIABLES = {
 type AuthSettings = { issuerOrigin: string; region: string; freshMs: number; staleMs: number };
 type AssertionSettings = { kid: string; raw: Uint8Array<ArrayBuffer>; audience: string };
 type QuotaSettings = { url: string; site: string; siteMaxInFlight: number; streamHoldMs: number };
+// The region's ledger (ADR 0019): origin, the router's signing key and the ledger's audience.
+type LedgerSettings = {
+  origin: string;
+  kid: string;
+  raw: Uint8Array<ArrayBuffer>;
+  audience: string;
+  timeoutMs: number;
+  settleTimeoutMs: number;
+};
 type Settings = {
   config: RouterConfig;
   gatewayOrigin: string;
@@ -56,6 +68,7 @@ type Settings = {
   auth: AuthSettings;
   assertion: AssertionSettings;
   quota: QuotaSettings;
+  ledger: LedgerSettings;
 };
 
 // The quota store is reached only through the proxy on this machine (plan D9).
@@ -64,6 +77,10 @@ const SITE_ID = /^[a-z0-9-]{1,32}$/;
 const COUNT = /^[1-9][0-9]{0,6}$/;
 // The circuit breaker on the quota store (plan D8).
 export const BREAKER = { name: "quota", failureThreshold: 3, openMs: 5_000, probeMs: 2_000 };
+// The circuit breaker on the ledger: the same settings (M4 plan D9).
+export const LEDGER_BREAKER = { ...BREAKER, name: "ledger" };
+// A request that is not a stream holds its reservation for the total timeout plus this grace.
+const COMPLETE_HOLD_GRACE_MS = 60_000;
 
 // The connection URL with the proxy password percent-encoded. Never logged.
 function quotaSettings(getVariable: (name: string) => string | null): QuotaSettings | undefined {
@@ -82,7 +99,21 @@ function quotaSettings(getVariable: (name: string) => string | null): QuotaSetti
   };
 }
 
-const NAME = /^[A-Za-z0-9._-]{1,64}$/; // region and gateway_audience
+const NAME = /^[A-Za-z0-9._-]{1,64}$/; // region, gateway_audience and ledger_audience
+
+function ledgerSettings(getVariable: (name: string) => string | null): LedgerSettings | undefined {
+  const origin = parseOrigin(getVariable("ledger_origin"));
+  const key = parseAssertionKey(getVariable("ledger_kid"), getVariable("ledger_key"));
+  const audience = getVariable("ledger_audience") ?? "";
+  if (origin === undefined || key === undefined || !NAME.test(audience)) return undefined;
+  return {
+    origin,
+    ...key,
+    audience,
+    timeoutMs: readMilliseconds(getVariable, "ledger_timeout_ms", 300),
+    settleTimeoutMs: readMilliseconds(getVariable, "ledger_settle_timeout_ms", 300),
+  };
+}
 const BEARER = /^Bearer ([A-Za-z0-9._-]+)$/i;
 const CHALLENGE = 'Bearer realm="llm-router"';
 
@@ -145,6 +176,8 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
     };
     const quota = quotaSettings(deps.getVariable);
     if (quota === undefined) return undefined;
+    const ledger = ledgerSettings(deps.getVariable);
+    if (ledger === undefined) return undefined;
     return {
       config: deps.config,
       gatewayOrigin,
@@ -152,6 +185,7 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
       auth,
       assertion: { ...key, audience },
       quota,
+      ledger,
     };
   } catch (error) {
     if (error instanceof InvalidSetting) return undefined;
@@ -289,7 +323,24 @@ async function handleChat(
   if (typeof body === "string") return reject(scope, deps, body, {}, who);
 
   const quota = settings.quota;
-  const open = () => deps.openRedis(quota.url);
+  // One connection to the quota proxy per request, shared by admission and release: Spin keeps it
+  // open until the request ends either way (M4 plan D11, measured in Task 5).
+  let conn: RedisConn | undefined;
+  const open = () => (conn ??= deps.openRedis(quota.url));
+  const ledger = ledgerClient({
+    origin: settings.ledger.origin,
+    signer: {
+      kid: settings.ledger.kid,
+      key: await importHmacKey(settings.ledger.raw, "sign"),
+      audience: settings.ledger.audience,
+      region: settings.auth.region,
+    },
+    fetch: deps.fetch,
+    requestId: scope.requestId,
+    nowMs: deps.now,
+  });
+  const holdMs =
+    body.stream === true ? quota.streamHoldMs : settings.timeouts.totalMs + COMPLETE_HOLD_GRACE_MS;
   const result = await runPipeline(
     STAGES,
     {
@@ -310,32 +361,98 @@ async function handleChat(
         log: deps.log,
         monotonicMs: deps.monotonicMs,
       },
+      ledger: {
+        reserve: ledger.reserve,
+        settle: ledger.settle,
+        breaker: () => createBreaker(deps.openBreakerStore(), LEDGER_BREAKER, deps.now),
+        timeoutMs: settings.ledger.timeoutMs,
+        settleTimeoutMs: settings.ledger.settleTimeoutMs,
+        holdMs: Math.min(MAX_HOLD_MS, holdMs),
+        newKey: () => crypto.randomUUID(),
+        log: deps.log,
+        monotonicMs: deps.monotonicMs,
+      },
     },
   );
   const ctx = result.ctx;
-  // Everything after admission releases the slot exactly once: a later refusal, an error, or
-  // the end of the answer (for a stream, after its last event).
-  let released = false;
-  const releaseSlot = () => {
-    if (released || ctx.slot === undefined) return;
-    released = true;
-    release(open, { tenant: ctx.tenantId, site: quota.site }, ctx.slot);
+  const fields = { ...who, ...laneFields(ctx) };
+  const logBudget = { ...logBase(scope), ...fields };
+
+  // Settles the reservation at the actual cost (plan D6): the provider's usage; 0 when the gateway
+  // never forwarded the request; otherwise the reserved amount (the provider may have billed).
+  const settle = async (end: RequestEnd): Promise<void> => {
+    const reservation = ctx.reservation;
+    const tier = ctx.decision?.tier;
+    if (reservation === undefined || tier === undefined) return;
+    const fromUsage =
+      end.usage === undefined ? undefined : actualCostFor(settings.config, tier, end.usage);
+    let actual = reservation.reservedMicro;
+    if (fromUsage !== undefined) actual = fromUsage;
+    else if (!end.forwarded) actual = 0;
+    else if (end.completed) deps.log.error({ ...logBudget, event: "usage_missing", tier });
+    const started = deps.monotonicMs();
+    const settled = await ledger.settle(
+      reservation.key,
+      ctx.tenantId,
+      actual,
+      settings.ledger.settleTimeoutMs,
+    );
+    const settleMs = Math.max(0, deps.monotonicMs() - started);
+    const amounts = { tier, reservedMicro: reservation.reservedMicro, costMicro: actual, settleMs };
+    if (!settled.ok) {
+      // The reservation stays held; the expiry sweep charges it in full (plan D7).
+      deps.log.error({
+        ...logBudget,
+        ...amounts,
+        event: "ledger_unavailable",
+        ledgerFailure: settled.failure,
+      });
+      return;
+    }
+    deps.log.info({ ...logBudget, ...amounts, event: "reservation_settled" });
+    if (actual > reservation.reservedMicro) {
+      deps.log.error({ ...logBudget, ...amounts, event: "settle_above_reservation" });
+    }
   };
+
+  // Releases the slot and refunds the tokens admission charged but the request did not use.
+  const releaseSlot = (end: RequestEnd) => {
+    if (ctx.slot === undefined) return;
+    const limits = Object.hasOwn(settings.config.tenants, ctx.tenantId)
+      ? settings.config.tenants[ctx.tenantId]
+      : undefined;
+    const used =
+      end.usage !== undefined ? end.usage.input + end.usage.output : end.forwarded ? undefined : 0;
+    release(open, { tenant: ctx.tenantId, site: quota.site }, ctx.slot, {
+      tokens: refundTokens(ctx.charged ?? 0, used),
+      tpm: limits?.tokens_per_minute ?? settings.config.quotas.default.tokens_per_minute,
+    });
+  };
+
+  // Everything after admission ends exactly once: a later refusal, an error, or the end of the
+  // answer (for a stream, after its last event and before the stream closes).
+  let finished = false;
+  const finish = async (end: RequestEnd): Promise<void> => {
+    if (finished) return;
+    finished = true;
+    await settle(end);
+    releaseSlot(end);
+  };
+  const notForwarded: RequestEnd = { forwarded: false, completed: false };
   const withLane = (response: Response): Response => {
     if (ctx.lane !== undefined) response.headers.set(HEADER.lane, ctx.lane);
     return response;
   };
-  const fields = { ...who, ...laneFields(ctx) };
 
   try {
     if (!result.ok) {
-      releaseSlot();
+      await finish(notForwarded);
       const retry = result.retryAfterS === undefined ? {} : { retryAfterS: result.retryAfterS };
       return withLane(reject(scope, deps, result.reason, retry, fields));
     }
     const decision = ctx.decision;
     if (decision === undefined) {
-      releaseSlot();
+      await finish(notForwarded);
       return withLane(reject(scope, deps, "INTERNAL_ERROR", {}, fields));
     }
 
@@ -356,12 +473,13 @@ async function handleChat(
           timeouts: settings.timeouts,
           log: deps.log,
           now: deps.now,
-          onFinished: releaseSlot,
+          onFinished: finish,
         },
       ),
     );
   } catch (error) {
-    releaseSlot();
+    // Whether the gateway was reached is unknown: settle as forwarded (the reserved amount).
+    await finish({ forwarded: true, completed: false });
     throw error;
   }
 }
@@ -372,6 +490,8 @@ function laneFields(ctx: RequestContext): Partial<LogFields> {
     ...(ctx.laneRequested === undefined ? {} : { laneRequested: ctx.laneRequested }),
     ...(ctx.inFlight === undefined ? {} : { inFlight: ctx.inFlight }),
     ...(ctx.quotaMs === undefined ? {} : { quotaMs: ctx.quotaMs }),
+    ...(ctx.budgetOutcome === undefined ? {} : { budgetOutcome: ctx.budgetOutcome }),
+    ...(ctx.ledgerMs === undefined ? {} : { ledgerMs: ctx.ledgerMs }),
   };
 }
 

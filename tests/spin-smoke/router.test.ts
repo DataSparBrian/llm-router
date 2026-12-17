@@ -6,6 +6,8 @@ import {
   QUOTA_PASSWORD_MARKER,
   assertionVariables,
   devToken,
+  ledgerVariables,
+  startFakeLedger,
   startIssuer,
   startSpinApp,
   type SpinApp,
@@ -17,6 +19,8 @@ let mock: MockProvider;
 let gateway: SpinApp;
 let router: SpinApp;
 let issuer: SpinApp;
+let noLedger: SpinApp;
+let ledger: Awaited<ReturnType<typeof startFakeLedger>>;
 let token: string;
 
 beforeAll(async () => {
@@ -29,24 +33,37 @@ beforeAll(async () => {
     ...assertionVariables("gateway"),
   });
   issuer = await startIssuer();
-  router = await startSpinApp("router", {
+  ledger = await startFakeLedger();
+  const routerVariables = {
     gateway_origin: gateway.url,
     issuer_origin: issuer.url,
     ...assertionVariables("router"),
     ...DEAD_QUOTA_VARIABLES,
+  };
+  router = await startSpinApp("router", {
+    ...routerVariables,
+    ...ledgerVariables(ledger.url),
   });
+  // Nothing listens on port 1: every reserve fails to connect.
+  noLedger = await startSpinApp(
+    "router",
+    { ...routerVariables, ...ledgerVariables("http://127.0.0.1:1") },
+    "router-no-ledger",
+  );
   token = await devToken(issuer.url);
 }, 120_000);
 
 afterAll(async () => {
   await router.stop();
+  await noLedger.stop();
+  await ledger.close();
   await issuer.stop();
   await gateway.stop();
   await mock.close();
 });
 
-const chat = (body: Record<string, unknown>) =>
-  fetch(`${router.url}/v1/chat/completions`, {
+const chat = (body: Record<string, unknown>, url = router.url) =>
+  fetch(`${url}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -118,6 +135,32 @@ describe("router in front of the gateway under Spin", () => {
       expect.objectContaining({ event: "quota_store_unavailable", quotaFailure: "connect" }),
     );
     expect(lines).toContainEqual(expect.objectContaining({ event: "quota_breaker_open" }));
+  });
+
+  it("reserves before the call and settles before the stream's last byte", async () => {
+    const before = ledger.calls.length;
+    const response = await chat({ stream: true });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    const closedAt = Date.now();
+    const calls = ledger.calls.slice(before);
+    expect(calls.map((c) => c.path.endsWith("/settle"))).toEqual([false, true]);
+    // The mock reports usage (prompt: ceil(18 bytes / 4) = 5, completion 5 chunks); small costs
+    // ceil((5 x 150,000 + 5 x 600,000) / 10^6) = 4.
+    expect(calls[1]?.body).toMatchObject({ actualMicro: 4 });
+    expect(calls[1]?.answeredAt).toBeLessThanOrEqual(closedAt);
+    // The usage chunk the router asked for does not reach a client that did not ask for it.
+    expect(text).not.toContain('"usage":{');
+    expect(calls[0]?.body.reservationKey).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("refuses a paid request 503 BUDGET_UNAVAILABLE when the ledger is unreachable", async () => {
+    const started = Date.now();
+    const response = await chat({ stream: false }, noLedger.url);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-llm-router-reason")).toBe("BUDGET_UNAVAILABLE");
+    expect(response.headers.get("retry-after")).toBe("2");
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   it("writes prompt-free, password-free logs in both apps", async () => {

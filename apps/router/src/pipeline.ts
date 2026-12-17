@@ -1,13 +1,18 @@
 import type {
+  BudgetOutcome,
   ChatRequest,
   ErrorReason,
   Lane,
   Logger,
   ReasonCode,
+  ReserveRequest,
+  ReserveResponse,
   RouterConfig,
+  SettleResponse,
 } from "@llm-router/contracts";
 import type { RedisConn } from "@llm-router/quota/admit";
 import type { Breaker } from "@llm-router/spin-support/breaker";
+import type { LedgerResult } from "./ledger.ts";
 
 // What the pipeline knows about one request. Each stage returns a new context; none mutates.
 export type RequestContext = {
@@ -20,11 +25,17 @@ export type RequestContext = {
   lane?: Lane; // the lane the request runs in, set by the gate
   laneRequested?: Lane | "invalid"; // the header's lane, if one was sent
   slot?: string; // the admitted request's in-flight slot, released when the request ends
+  charged?: number; // the tokens admission charged, for the refund at release (M4 plan D11)
   inFlight?: number; // the site's in-flight count the quota store reported
   quotaMs?: number; // how long the quota store call took
   dataClass?: string;
   allowedTiers?: readonly string[];
   decision?: { tier: string; reason: ReasonCode };
+  // Set by the budget stage (M4): the reservation to settle when the request ends. The key is
+  // router-generated and never logged; reservedMicro is the worst case reserved.
+  reservation?: { key: string; reservedMicro: number };
+  budgetOutcome?: BudgetOutcome;
+  ledgerMs?: number; // how long the reserve call(s) took
 };
 
 // A failure carries a reason (the HTTP status comes from the REASONS table), optionally a
@@ -48,7 +59,26 @@ export type QuotaDeps = {
   monotonicMs: () => number; // a clock for measuring the call (performance.now in Spin)
 };
 
-export type PipelineDeps = { config: RouterConfig; quota: QuotaDeps };
+// The region's ledger and its breaker (ADR 0019, plan D9). reserve and settle never throw; each is
+// bounded by the timeout it is given. Settle ignores the breaker: it always tries.
+export type LedgerDeps = {
+  reserve: (request: ReserveRequest, timeoutMs: number) => Promise<LedgerResult<ReserveResponse>>;
+  settle: (
+    key: string,
+    tenant: string,
+    actualMicro: number,
+    timeoutMs: number,
+  ) => Promise<LedgerResult<SettleResponse>>;
+  breaker: () => Breaker;
+  timeoutMs: number; // ledger_timeout_ms, for a reserve
+  settleTimeoutMs: number; // ledger_settle_timeout_ms, for a settle or cancel
+  holdMs: number; // how long a reservation is held if never settled (plan D7)
+  newKey: () => string; // a fresh reservation key per reserve attempt (crypto.randomUUID)
+  log: Logger;
+  monotonicMs: () => number;
+};
+
+export type PipelineDeps = { config: RouterConfig; quota: QuotaDeps; ledger: LedgerDeps };
 
 export type Stage = (ctx: RequestContext, deps: PipelineDeps) => Promise<StageResult>;
 

@@ -154,8 +154,13 @@ type JaegerTrace = {
   processes: Record<string, { serviceName: string }>;
 };
 
-// Polls Jaeger's query API until the trace exists, then returns the service names in it.
-export async function servicesInTrace(traceId: string, timeoutMs: number): Promise<Set<string>> {
+// Polls Jaeger's query API until the trace holds spans from every expected service (or the time
+// runs out), then returns the service names in it.
+export async function servicesInTrace(
+  traceId: string,
+  timeoutMs: number,
+  expected: readonly string[],
+): Promise<Set<string>> {
   const deadline = Date.now() + timeoutMs;
   let services = new Set<string>();
   while (Date.now() < deadline) {
@@ -165,7 +170,7 @@ export async function servicesInTrace(traceId: string, timeoutMs: number): Promi
       const trace = body.data?.[0];
       if (trace !== undefined) {
         services = new Set(Object.values(trace.processes).map((p) => p.serviceName));
-        if (services.has("llm-router-edge") && services.has("llm-router-gateway")) return services;
+        if (expected.every((name) => services.has(name))) return services;
       }
     }
     await new Promise((done) => setTimeout(done, 500));

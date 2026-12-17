@@ -108,6 +108,6 @@ export const gate: Stage = (ctx, deps) => {
   if (result.clamped) quota.log.info({ ...base, event: "quota_cost_clamped" });
   return Promise.resolve({
     ok: true,
-    ctx: { ...timed, slot: result.slot, inFlight: result.inFlight },
+    ctx: { ...timed, slot: result.slot, inFlight: result.inFlight, charged: result.charged },
   });
 };

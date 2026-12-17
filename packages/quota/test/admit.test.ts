@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   admit,
+  refundTokens,
   release,
   type AdmitInput,
   type RedisConn,
@@ -39,7 +40,13 @@ describe("admit", () => {
   test("sends one EVAL with the production script, four keys and the arguments in order", () => {
     const { calls, open } = fake([int(1), int(0), int(7)]);
     const result = admit(open, INPUT, () => "slot-1");
-    expect(result).toEqual({ ok: true, slot: "slot-1", inFlight: 7, clamped: false });
+    expect(result).toEqual({
+      ok: true,
+      slot: "slot-1",
+      inFlight: 7,
+      clamped: false,
+      charged: 2_000,
+    });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.command).toBe("EVAL");
     expect(calls[0]?.args.map(decode)).toEqual([
@@ -122,13 +129,38 @@ describe("admit", () => {
   });
 });
 
+describe("refundTokens", () => {
+  test("gives back what was charged but not used, never more than the charge", () => {
+    expect(refundTokens(1_000, 300)).toBe(700);
+    expect(refundTokens(1_000, 0)).toBe(1_000);
+    expect(refundTokens(1_000, 5_000)).toBe(0);
+    expect(refundTokens(1_000, undefined)).toBe(0);
+    expect(refundTokens(0, 0)).toBe(0);
+  });
+});
+
 describe("release", () => {
-  test("removes the slot from both sets in one call", () => {
+  test("removes the slot from both sets in one call, refunding nothing by default", () => {
     const { calls, open } = fake([int(1)]);
     release(open, { tenant: "tenant-a", site: "site-1" }, "slot-1");
     expect(calls.map((c) => c.args.map(decode))).toEqual([
-      [RELEASE_SCRIPT, 2, "q:tenant-a:inflight", "site:site-1:inflight", "slot-1"],
+      [
+        RELEASE_SCRIPT,
+        3,
+        "q:tenant-a:inflight",
+        "site:site-1:inflight",
+        "q:tenant-a:tpm",
+        "slot-1",
+        0,
+        0,
+      ],
     ]);
+  });
+
+  test("passes the refund and the tokens-per-minute limit", () => {
+    const { calls, open } = fake([int(1)]);
+    release(open, { tenant: "tenant-a", site: "site-1" }, "slot-1", { tokens: 700, tpm: 60_000 });
+    expect(calls[0]?.args.map(decode).slice(-2)).toEqual([700, 60_000]);
   });
 
   test("never throws", () => {

@@ -9,6 +9,7 @@ export const FAULT_MODES = [
   "slow-headers",
   "stall",
   "truncated-json",
+  "no-usage",
 ] as const;
 export type FaultMode = (typeof FAULT_MODES)[number];
 
@@ -20,6 +21,7 @@ const APPLIES_TO: Record<FaultMode, "any" | "stream" | "complete"> = {
   "mid-stream": "stream",
   stall: "stream",
   "truncated-json": "complete",
+  "no-usage": "any",
 };
 
 export const CHUNKS = ["mock-0 ", "mock-1 ", "mock-2 ", "mock-3 ", "mock-4 "];
@@ -55,6 +57,37 @@ function writeThenDrop(response: ServerResponse, text: string): void {
   });
 }
 
+export type Usage = { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+
+// Token usage, deterministic from the request so tests can predict a settled cost: prompt tokens
+// are the UTF-8 bytes of all message content divided by 4, rounded up; completion tokens are the
+// number of content chunks.
+export function mockUsage(messages: readonly { content?: unknown }[]): Usage {
+  let bytes = 0;
+  for (const message of messages) {
+    if (typeof message.content === "string") bytes += Buffer.byteLength(message.content);
+  }
+  const prompt = Math.ceil(bytes / 4);
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: CHUNKS.length,
+    total_tokens: prompt + CHUNKS.length,
+  };
+}
+
+// The final chunk OpenAI sends when stream_options.include_usage is true: no choices, and usage.
+function usageEvent(usage: Usage): string {
+  const payload = {
+    id: "mock",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: MODEL,
+    choices: [],
+    usage,
+  };
+  return `data: ${JSON.stringify(payload)}\n\n`;
+}
+
 function sseEvent(delta: Record<string, string>, finishReason: string | null): string {
   const payload = {
     id: "mock",
@@ -66,7 +99,7 @@ function sseEvent(delta: Record<string, string>, finishReason: string | null): s
   return `data: ${JSON.stringify(payload)}\n\n`;
 }
 
-function completionBody(): string {
+function completionBody(usage: Usage | undefined): string {
   return JSON.stringify({
     id: "mock",
     object: "chat.completion",
@@ -79,7 +112,7 @@ function completionBody(): string {
         finish_reason: "stop",
       },
     ],
-    usage: { prompt_tokens: 1, completion_tokens: CHUNKS.length, total_tokens: CHUNKS.length + 1 },
+    ...(usage === undefined ? {} : { usage }),
   });
 }
 
@@ -151,13 +184,23 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   }
 
   async function handleChat(request: IncomingMessage, response: ServerResponse) {
-    let stream: boolean;
+    type Body = {
+      stream?: unknown;
+      stream_options?: { include_usage?: unknown };
+      messages?: unknown;
+    };
+    let body: Body;
     try {
-      stream = (JSON.parse(await readBody(request)) as { stream?: unknown }).stream === true;
+      body = JSON.parse(await readBody(request)) as Body;
     } catch {
       response.writeHead(400).end();
       return;
     }
+    const stream = body.stream === true;
+    const usage = mockUsage(
+      Array.isArray(body.messages) ? (body.messages as { content?: unknown }[]) : [],
+    );
+    const includeUsage = body.stream_options?.include_usage === true;
     chatRequests += 1;
 
     let fault: FaultMode | undefined;
@@ -181,16 +224,16 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     if (fault === "slow-headers") await wait(SLOW_HEADERS_MS);
 
     if (!stream) {
-      const body = completionBody();
+      const text = completionBody(fault === "no-usage" ? undefined : usage);
       response.writeHead(200, {
         "content-type": "application/json",
-        "content-length": String(Buffer.byteLength(body)),
+        "content-length": String(Buffer.byteLength(text)),
       });
       if (fault === "truncated-json") {
-        writeThenDrop(response, body.slice(0, Math.floor(body.length / 2)));
+        writeThenDrop(response, text.slice(0, Math.floor(text.length / 2)));
         return;
       }
-      response.end(body);
+      response.end(text);
       return;
     }
 
@@ -211,6 +254,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       await wait(CHUNK_GAP_MS);
     }
     response.write(sseEvent({}, "stop"));
+    if (includeUsage && fault !== "no-usage") response.write(usageEvent(usage));
     response.end("data: [DONE]\n\n");
   }
 

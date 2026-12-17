@@ -6,7 +6,8 @@ import { createLogger } from "@llm-router/contracts";
 import type { RedisConn, RedisParameter, RedisResult } from "@llm-router/quota/admit";
 import { RELEASE_SCRIPT } from "@llm-router/quota/script";
 import { createBreaker } from "@llm-router/spin-support/breaker";
-import type { PipelineDeps, QuotaDeps, RequestContext } from "../src/pipeline.ts";
+import type { LedgerFailure, ReserveRequest, ReserveResponse } from "@llm-router/contracts";
+import type { LedgerDeps, PipelineDeps, QuotaDeps, RequestContext } from "../src/pipeline.ts";
 
 const EXAMPLE = parse(
   readFileSync(new URL("../../../config/example.yaml", import.meta.url), "utf8"),
@@ -65,6 +66,57 @@ export function quotaDeps(redis = new FakeRedis(), store = new MemoryStore()): Q
   };
 }
 
+// A stand-in for the region's ledger at the LedgerDeps level: records every call and answers
+// reserves from reserveReplies in order (a failure class string fails the call), then reserved.
+export class FakeLedger {
+  reserves: ReserveRequest[] = [];
+  settles: { key: string; tenant: string; actualMicro: number }[] = [];
+  reserveReplies: (ReserveResponse | LedgerFailure)[] = [];
+  settleFailure: LedgerFailure | undefined;
+
+  reserve = (request: ReserveRequest) => {
+    this.reserves.push(request);
+    const next = this.reserveReplies.shift() ?? { outcome: "reserved", month: "2026-12" };
+    return Promise.resolve(
+      typeof next === "string"
+        ? { ok: false as const, failure: next }
+        : { ok: true as const, reply: next },
+    );
+  };
+
+  settle = (key: string, tenant: string, actualMicro: number) => {
+    this.settles.push({ key, tenant, actualMicro });
+    return Promise.resolve(
+      this.settleFailure === undefined
+        ? { ok: true as const, reply: { settledMicro: actualMicro } }
+        : { ok: false as const, failure: this.settleFailure },
+    );
+  };
+}
+
+let keys = 0;
+export function ledgerDeps(ledger = new FakeLedger(), store = new MemoryStore()): LedgerDeps {
+  return {
+    reserve: ledger.reserve,
+    settle: ledger.settle,
+    breaker: () =>
+      createBreaker(
+        store,
+        { name: "ledger", failureThreshold: 3, openMs: 5_000, probeMs: 2_000 },
+        () => 0,
+      ),
+    timeoutMs: 300,
+    settleTimeoutMs: 300,
+    holdMs: 61_000,
+    newKey: () => {
+      keys += 1;
+      return `00000000-0000-4000-8000-${String(keys).padStart(12, "0")}`;
+    },
+    log: createLogger(() => undefined),
+    monotonicMs: () => 0,
+  };
+}
+
 export const CONTEXT: RequestContext = {
   requestId: "req-12345678",
   tenantId: "anonymous",
@@ -86,7 +138,17 @@ export const GATEWAY_AUDIENCE = "gateway-test";
 // The proxy password contains characters that must be percent-encoded in the URL.
 export const QUOTA_PASSWORD = `SECRET-proxy/${randomBytes(6).toString("hex")}+word=1`;
 
+// The router's ledger signing key, generated per run like the gateway's.
+export const LEDGER_RAW = new Uint8Array(randomBytes(32));
+export const LEDGER_ORIGIN = "http://ledger.test:3006";
+
 export const AUTH_VARIABLES = {
+  ledger_origin: LEDGER_ORIGIN,
+  ledger_audience: "ledger",
+  ledger_kid: "ledger-test-1",
+  ledger_key: Buffer.from(LEDGER_RAW).toString("base64url"),
+  ledger_timeout_ms: "50",
+  ledger_settle_timeout_ms: "50",
   quota_store_address: "redis://127.0.0.1:6380",
   quota_store_password: QUOTA_PASSWORD,
   site_id: "site-test",
@@ -148,4 +210,8 @@ export function seededStore(): MemoryStore {
 }
 
 // Defined last: quotaDeps needs MemoryStore.
-export const DEPS: PipelineDeps = { config: routerConfig(), quota: quotaDeps() };
+export const DEPS: PipelineDeps = {
+  config: routerConfig(),
+  quota: quotaDeps(),
+  ledger: ledgerDeps(),
+};

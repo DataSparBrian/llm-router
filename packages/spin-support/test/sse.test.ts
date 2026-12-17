@@ -131,6 +131,57 @@ describe("watchSse", () => {
     expect(onEnd).toHaveBeenCalledExactlyOnceWith("client_cancelled");
   });
 
+  it("awaits onEnd after the last event is enqueued and before the stream closes", async () => {
+    const upstream = scripted(["data: 1\n\n", "data: [DONE]\n\n"]);
+    const order: string[] = [];
+    const stream = watchSse(upstream.stream, {
+      idleMs: 1000,
+      errorEvent: ERROR_EVENT,
+      upstreamErrorEvent: "replace",
+      onEnd: async () => {
+        order.push("onEnd started");
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        order.push("onEnd finished");
+      },
+    });
+    const text = await readText(stream);
+    order.push("closed");
+    expect(text).toBe("data: 1\n\ndata: [DONE]\n\n");
+    expect(order).toEqual(["onEnd started", "onEnd finished", "closed"]);
+  });
+
+  it("drops the events keepEvent refuses and relays the rest", async () => {
+    const upstream = scripted([
+      "data: 1\n\n",
+      "data: usage\n\n",
+      "data: 2\n\n",
+      "data: [DONE]\n\n",
+    ]);
+    const seen: string[] = [];
+    const stream = watchSse(upstream.stream, {
+      idleMs: 1000,
+      errorEvent: ERROR_EVENT,
+      upstreamErrorEvent: "replace",
+      keepEvent: (event) => {
+        seen.push(event);
+        return event !== "data: usage";
+      },
+    });
+    expect(await readText(stream)).toBe("data: 1\n\ndata: 2\n\ndata: [DONE]\n\n");
+    expect(seen).toEqual(["data: 1", "data: usage", "data: 2"]);
+  });
+
+  it("closes the stream even when onEnd throws", async () => {
+    const upstream = scripted(["data: [DONE]\n\n"]);
+    const stream = watchSse(upstream.stream, {
+      idleMs: 1000,
+      errorEvent: ERROR_EVENT,
+      upstreamErrorEvent: "replace",
+      onEnd: () => Promise.reject(new Error("settle failed")),
+    });
+    expect(await readText(stream)).toBe("data: [DONE]\n\n");
+  });
+
   describe("an upstream error event", () => {
     it('with "replace", is not relayed: the stream ends with our own error event', async () => {
       const { stream, onEnd } = watch(["data: 1\n\n", UPSTREAM_ERROR, "data: [DONE]\n\n"]);

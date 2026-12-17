@@ -22,6 +22,7 @@ import {
   ASSERTION_RAW,
   AUTH_VARIABLES,
   GATEWAY_AUDIENCE,
+  LEDGER_ORIGIN,
   TOKEN,
   routerConfig,
   seededStore,
@@ -45,6 +46,17 @@ const gatewayError = (status: number, reason: string) =>
   });
 
 type FetchCall = { url: string; init: RequestInit };
+type LedgerCall = { path: string; body: Record<string, unknown>; headers: Headers };
+
+// The region's ledger over HTTP: reserves answer `reserve` (in order, then reserved), settles 200.
+type LedgerAnswer = Record<string, unknown> | "connect" | "timeout" | "unavailable" | "auth";
+function ledgerResponse(answer: LedgerAnswer, status: number): Promise<Response> {
+  if (answer === "connect") return Promise.reject(new TypeError("connection refused"));
+  if (answer === "timeout") return new Promise(() => undefined);
+  if (answer === "unavailable") return Promise.resolve(new Response("{}", { status: 503 }));
+  if (answer === "auth") return Promise.resolve(new Response("{}", { status: 401 }));
+  return Promise.resolve(Response.json(answer, { status }));
+}
 
 function setup(
   options: {
@@ -54,8 +66,12 @@ function setup(
     store?: () => KeyStore;
     redis?: FakeRedis;
     breakerStore?: MemoryStore;
+    reserve?: LedgerAnswer[];
+    settle?: LedgerAnswer;
   } = {},
 ) {
+  const reserveAnswers = [...(options.reserve ?? [])];
+  const ledgerCalls: LedgerCall[] = [];
   const lines: string[] = [];
   const redis = options.redis ?? new FakeRedis();
   const breakerStore = options.breakerStore ?? new MemoryStore();
@@ -70,7 +86,23 @@ function setup(
     }),
   };
   const fetchStub = vi.fn((url: string | URL | Request, init?: RequestInit) => {
-    calls.push({ url: url instanceof Request ? url.url : url.toString(), init: init ?? {} });
+    const target = url instanceof Request ? url.url : url.toString();
+    if (target.startsWith(LEDGER_ORIGIN)) {
+      const path = target.slice(LEDGER_ORIGIN.length);
+      const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as Record<
+        string,
+        unknown
+      >;
+      ledgerCalls.push({ path, body, headers: new Headers(init?.headers) });
+      if (path.endsWith("/settle")) {
+        return ledgerResponse(options.settle ?? { settledMicro: body.actualMicro }, 200);
+      }
+      return ledgerResponse(
+        reserveAnswers.shift() ?? { outcome: "reserved", month: "2026-12" },
+        201,
+      );
+    }
+    calls.push({ url: target, init: init ?? {} });
     return options.respond ? options.respond() : Promise.resolve(gatewaySse());
   });
   const deps: HandlerDeps = {
@@ -88,7 +120,20 @@ function setup(
     monotonicMs: () => 0,
   };
   const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { deps, calls, lines, events, fetchStub, redis, breakerStore };
+  const reserves = () => ledgerCalls.filter((c) => c.path === "/v1/reservations");
+  const settles = () => ledgerCalls.filter((c) => c.path.endsWith("/settle"));
+  return {
+    deps,
+    calls,
+    lines,
+    events,
+    fetchStub,
+    redis,
+    breakerStore,
+    ledgerCalls,
+    reserves,
+    settles,
+  };
 }
 
 const chat = (body: unknown, headers: Record<string, string> = {}) =>
@@ -155,14 +200,14 @@ describe("request validation", () => {
   });
 
   it("returns 413 BODY_TOO_LARGE just over MAX_REQUEST_BODY_BYTES and accepts exactly the limit", async () => {
-    const { deps, fetchStub } = setup();
+    const { deps, calls } = setup();
     const json = JSON.stringify(VALID);
     const atLimit = json + " ".repeat(MAX_REQUEST_BODY_BYTES - json.length);
     const accepted = await handleRequest(chat(atLimit), deps);
     expect(accepted.status).toBe(200);
     await readText(accepted.body);
     await expectError(await handleRequest(chat(`${atLimit} `), deps), 413, "BODY_TOO_LARGE");
-    expect(fetchStub).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -212,10 +257,12 @@ describe("calling the gateway", () => {
     expect(headers.get("content-type")).toBe("application/json");
     const sent = calls[0]?.init.body;
     expect(sent).toBeInstanceOf(Uint8Array);
-    // The router sets the output cap it charged for (plan D4), since the request had none.
+    // The router sets the output cap it charged for (M3 plan D4), since the request had none,
+    // and always asks a stream for usage (M4 plan D6).
     expect(JSON.parse(new TextDecoder().decode(sent as Uint8Array))).toEqual({
       ...VALID,
       max_completion_tokens: 1024,
+      stream_options: { include_usage: true },
     });
   });
 
@@ -347,12 +394,15 @@ describe("logging", () => {
     await readText(response.body);
     expect(events().map((line) => line.event)).toEqual([
       "request_received",
+      "reservation_created",
       "route_decided",
       "upstream_started",
+      "usage_missing",
+      "reservation_settled",
       "request_completed",
     ]);
-    expect(events()[1]).toMatchObject({ traceId, tier: "small", reason: "STUB_DEFAULT_TIER" });
-    expect(events()[3]).toMatchObject({ status: 200, tier: "small", reason: "STUB_DEFAULT_TIER" });
+    expect(events()[2]).toMatchObject({ traceId, tier: "small", reason: "STUB_DEFAULT_TIER" });
+    expect(events()[6]).toMatchObject({ status: 200, tier: "small", reason: "STUB_DEFAULT_TIER" });
   });
 
   it("never logs the prompt on any path", async () => {
@@ -451,7 +501,7 @@ describe("signing gateway requests (ADR 0016)", () => {
 
 describe("quotas and lanes (gate)", () => {
   const slotOf = (redis: FakeRedis, index = 0) => redis.admits[index]?.at(-1);
-  const released = (redis: FakeRedis) => redis.releases.map((r) => r.at(-1));
+  const released = (redis: FakeRedis) => redis.releases.map((r) => r.at(-3));
 
   it("refuses 429 with Retry-After, the fixed body and the lane, without calling the gateway", async () => {
     const redis = new FakeRedis();
@@ -596,7 +646,10 @@ describe("quotas and lanes (gate)", () => {
 
   it("releases the slot when serving throws", async () => {
     const { deps, redis } = setup();
-    deps.fetch = () => {
+    const ledgerFetch = deps.fetch;
+    deps.fetch = (url, init) => {
+      const target = url instanceof Request ? url.url : url.toString();
+      if (target.startsWith(LEDGER_ORIGIN)) return ledgerFetch(url, init);
       throw new Error("host failure");
     };
     await expectError(await handleRequest(chat(VALID), deps), 500, "INTERNAL_ERROR");
@@ -642,6 +695,209 @@ describe("quotas and lanes (gate)", () => {
       });
       await expectError(await handleRequest(chat(VALID), deps), 500, "CONFIG_INVALID");
       expect(redis.urls).toHaveLength(0);
+    }
+  });
+});
+
+describe("budgets: reserve, settle and refund (M4)", () => {
+  const usageChunk = (input: number, output: number) =>
+    `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: input, completion_tokens: output } })}\n\n`;
+  const SSE_USAGE = [SSE_OK[0] ?? "", usageChunk(10, 5), "data: [DONE]\n\n"];
+  // small: 150,000 in / 600,000 out per million: 10 in and 5 out cost ceil(4.5) = 5.
+  const USAGE_COST = 5;
+  const SMALL_WORST_CASE = Math.ceil(
+    ((Buffer.byteLength(PROMPT) + 8 + 256) * 150_000 + 1024 * 600_000) / 1_000_000,
+  );
+  const settled = (s: ReturnType<typeof setup>) => s.settles().map((c) => c.body.actualMicro);
+  const refundOf = (redis: FakeRedis) => redis.releases.map((r) => Number(r.at(-2)));
+
+  it("a free tier makes no ledger call", async () => {
+    const config = routerConfig({
+      data_classes: { public: ["economy"], restricted: ["economy"] },
+    });
+    const s = setup({ config });
+    const response = await handleRequest(chat(VALID), s.deps);
+    await readText(response.body);
+    expect(response.headers.get("x-llm-router-tier")).toBe("economy");
+    expect(s.ledgerCalls).toHaveLength(0);
+  });
+
+  it("reserves signed for the ledger audience and region, and settles a stream at its usage", async () => {
+    const s = setup({ respond: () => Promise.resolve(gatewaySse(SSE_USAGE)) });
+    const response = await handleRequest(chat(VALID), s.deps);
+    const text = await readText(response.body);
+    const [reserve] = s.reserves();
+    expect(reserve?.body).toMatchObject({ tenant: "tenant-a", amountMicro: SMALL_WORST_CASE });
+    expect(reserve?.headers.get("x-llm-router-assertion")).toBeTruthy();
+    const key = String(reserve?.body.reservationKey);
+    expect(s.settles().map((c) => c.path)).toEqual([`/v1/reservations/${key}/settle`]);
+    expect(s.settles()[0]?.body).toEqual({ tenant: "tenant-a", actualMicro: USAGE_COST });
+    // The client did not ask for usage: the usage chunk is removed.
+    expect(text).toBe(`${SSE_OK[0] ?? ""}data: [DONE]\n\n`);
+    expect(s.events()).toContainEqual(
+      expect.objectContaining({
+        event: "reservation_settled",
+        reservedMicro: SMALL_WORST_CASE,
+        costMicro: USAGE_COST,
+      }),
+    );
+  });
+
+  it("keeps the usage chunk when the client asked for usage", async () => {
+    const s = setup({ respond: () => Promise.resolve(gatewaySse(SSE_USAGE)) });
+    const body = { ...VALID, stream_options: { include_usage: true } };
+    const text = await readText((await handleRequest(chat(body), s.deps)).body);
+    expect(text).toBe(SSE_USAGE.join(""));
+  });
+
+  it("settles stream:false at its usage", async () => {
+    const answer = { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } };
+    const s = setup({ respond: () => Promise.resolve(Response.json(answer)) });
+    const response = await handleRequest(chat({ ...VALID, stream: false }), s.deps);
+    expect(response.status).toBe(200);
+    expect(settled(s)).toEqual([USAGE_COST]);
+  });
+
+  it("settles before the stream's last byte reaches the client", async () => {
+    const order: string[] = [];
+    const s = setup({ respond: () => Promise.resolve(gatewaySse(SSE_USAGE)) });
+    const ledgerFetch = s.deps.fetch;
+    s.deps.fetch = async (url, init) => {
+      const response = await ledgerFetch(url, init);
+      const target = url instanceof Request ? url.url : url.toString();
+      if (target.endsWith("/settle")) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push("settled");
+      }
+      return response;
+    };
+    await readText((await handleRequest(chat(VALID), s.deps)).body);
+    order.push("closed");
+    expect(order).toEqual(["settled", "closed"]);
+  });
+
+  it("no usage: settles the reserved amount and logs usage_missing", async () => {
+    const s = setup();
+    await readText((await handleRequest(chat(VALID), s.deps)).body);
+    expect(settled(s)).toEqual([SMALL_WORST_CASE]);
+    expect(s.events()).toContainEqual(expect.objectContaining({ event: "usage_missing" }));
+  });
+
+  it("never sent (connection refused, or refused by the gateway before forwarding): settles 0", async () => {
+    for (const respond of [
+      () => Promise.reject(new TypeError("connection refused")),
+      () => Promise.resolve(gatewayError(404, "UNKNOWN_TIER")),
+      () => Promise.resolve(gatewayError(401, "ASSERTION_INVALID")),
+    ]) {
+      for (const stream of [true, false]) {
+        const s = setup({ respond });
+        const response = await handleRequest(chat({ ...VALID, stream }), s.deps);
+        await response.text();
+        expect(settled(s)).toEqual([0]);
+      }
+    }
+  });
+
+  it("a failure after the request was sent settles the reserved amount", async () => {
+    for (const respond of [
+      () => Promise.resolve(gatewayError(502, "UPSTREAM_ERROR")),
+      () => Promise.reject(new TypeError("connection reset")),
+      () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", BREAK])),
+    ]) {
+      const s = setup({ respond });
+      await readText((await handleRequest(chat(VALID), s.deps)).body);
+      expect(settled(s)).toEqual([SMALL_WORST_CASE]);
+      expect(s.events()).not.toContainEqual(expect.objectContaining({ event: "usage_missing" }));
+    }
+  });
+
+  it("records an actual above the reservation in full, logged settle_above_reservation", async () => {
+    const huge = [SSE_OK[0] ?? "", usageChunk(10, 100_000), "data: [DONE]\n\n"];
+    const s = setup({ respond: () => Promise.resolve(gatewaySse(huge)) });
+    await readText((await handleRequest(chat(VALID), s.deps)).body);
+    expect(settled(s)).toEqual([Math.ceil((10 * 150_000 + 100_000 * 600_000) / 1_000_000)]);
+    expect(s.events()).toContainEqual(
+      expect.objectContaining({ event: "settle_above_reservation" }),
+    );
+  });
+
+  it("a settle that times out ends the stream anyway, within ledger_settle_timeout_ms", async () => {
+    const s = setup({ settle: "timeout", respond: () => Promise.resolve(gatewaySse(SSE_USAGE)) });
+    const started = Date.now();
+    await readText((await handleRequest(chat(VALID), s.deps)).body);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(s.events()).toContainEqual(
+      expect.objectContaining({ event: "ledger_unavailable", ledgerFailure: "timeout" }),
+    );
+  });
+
+  it("402 BUDGET_EXHAUSTED has no Retry-After; the gateway is not called; the slot is released", async () => {
+    const s = setup({ reserve: [{ outcome: "exhausted", policy: "stop", availableMicro: 0 }] });
+    const response = await handleRequest(chat(VALID), s.deps);
+    expect(response.headers.has("retry-after")).toBe(false);
+    await expectError(response, 402, "BUDGET_EXHAUSTED");
+    expect(s.calls).toHaveLength(0);
+    expect(s.settles()).toHaveLength(0);
+    expect(s.redis.releases).toHaveLength(1);
+  });
+
+  it("503 BUDGET_UNAVAILABLE with Retry-After 2 when the ledger cannot be reached", async () => {
+    for (const answer of ["connect", "timeout", "unavailable"] as const) {
+      const s = setup({ reserve: [answer] });
+      const response = await handleRequest(chat(VALID), s.deps);
+      expect(response.headers.get("retry-after")).toBe("2");
+      await expectError(response, 503, "BUDGET_UNAVAILABLE");
+      expect(s.calls).toHaveLength(0);
+    }
+  });
+
+  it("downgrade: the response names the new tier and reason BUDGET_DOWNGRADED", async () => {
+    const s = setup({
+      reserve: [{ outcome: "exhausted", policy: "downgrade", availableMicro: 0 }],
+    });
+    const response = await handleRequest(chat(VALID), s.deps);
+    await readText(response.body);
+    expect(response.headers.get("x-llm-router-tier")).toBe("economy");
+    expect(response.headers.get("x-llm-router-reason")).toBe("BUDGET_DOWNGRADED");
+    expect(s.calls[0]?.url).toBe("http://gateway.test:3001/v1/tiers/economy/chat/completions");
+    expect(s.settles()).toHaveLength(0);
+  });
+
+  it("refunds tokens charged but not used, and reuses the admission connection", async () => {
+    const s = setup({ respond: () => Promise.resolve(gatewaySse(SSE_USAGE)) });
+    await readText((await handleRequest(chat(VALID), s.deps)).body);
+    // Admission charged the input estimate (bytes / 4) plus the 1,024-token cap.
+    const charged = Math.ceil(Buffer.byteLength(PROMPT) / 4) + 1024;
+    expect(refundOf(s.redis)).toEqual([charged - 15]);
+    expect(s.redis.urls).toHaveLength(1);
+  });
+
+  it("refunds everything when the request was never sent, nothing when usage is unknown", async () => {
+    const charged = Math.ceil(Buffer.byteLength(PROMPT) / 4) + 1024;
+    const refused = setup({ reserve: [{ outcome: "missing" }] });
+    await handleRequest(chat(VALID), refused.deps);
+    expect(refundOf(refused.redis)).toEqual([charged]);
+    const unknown = setup();
+    await readText((await handleRequest(chat(VALID), unknown.deps)).body);
+    expect(refundOf(unknown.redis)).toEqual([0]);
+  });
+
+  it("never logs a reservation key or the ledger key", async () => {
+    const s = setup({ respond: () => Promise.resolve(gatewaySse(SSE_USAGE)) });
+    await readText((await handleRequest(chat(VALID), s.deps)).body);
+    const text = s.lines.join("\n");
+    expect(text).not.toContain(String(s.reserves()[0]?.body.reservationKey));
+    expect(text).not.toContain(AUTH_VARIABLES.ledger_key);
+  });
+
+  it("refuses CONFIG_INVALID without a ledger origin or key", async () => {
+    for (const variables of [
+      { ledger_origin: "" },
+      { ledger_key: "short" },
+      { ledger_audience: "" },
+    ]) {
+      const s = setup({ variables: { gateway_origin: "http://gateway.test:3001", ...variables } });
+      await expectError(await handleRequest(chat(VALID), s.deps), 500, "CONFIG_INVALID");
     }
   });
 });

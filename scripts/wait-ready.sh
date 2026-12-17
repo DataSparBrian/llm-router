@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Waits up to 60 s for every stack component and the containers (Jaeger, the Collector, the quota
+# Waits up to 120 s for every stack component and the containers (Jaeger, the Collector, the quota
 # proxy, the ledger database proxy) to answer, and for the dev budgets. Exits 1 on timeout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,6 +13,9 @@ urls=(
   "http://127.0.0.1:$ROUTER_NO_GATEWAY_PORT/healthz"
   "http://127.0.0.1:$ROUTER_NO_COLLECTOR_PORT/healthz"
   "http://127.0.0.1:$ROUTER_NO_ISSUER_PORT/healthz"
+  "http://127.0.0.1:$ROUTER_NO_LEDGER_PORT/healthz"
+  "http://127.0.0.1:$ROUTER_B_PORT/healthz"
+  "http://127.0.0.1:$GATEWAY_B_PORT/healthz"
   "http://127.0.0.1:$JAEGER_QUERY_PORT/"
   "http://127.0.0.1:$COLLECTOR_HEALTH_PORT/"
   "http://127.0.0.1:$QUOTA_PROXY_ADMIN_PORT/ready"
@@ -21,7 +24,7 @@ urls=(
   "http://127.0.0.1:$LEDGER_A_PORT/healthz"
   "http://127.0.0.1:$LEDGER_B_PORT/healthz"
 )
-deadline=$((SECONDS + 60))
+deadline=$((SECONDS + 120))
 for url in "${urls[@]}"; do
   until curl --silent --fail --output /dev/null "$url"; do
     if ((SECONDS >= deadline)); then

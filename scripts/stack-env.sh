@@ -22,6 +22,9 @@
 : "${LEDGER_A_PORT:=3006}"            # regional ledger, region-a (ADR 0019)
 : "${LEDGER_B_PORT:=3007}"            # regional ledger, region-b
 : "${LEDGER_GLOBAL_PORT:=3008}"       # global ledger
+: "${ROUTER_NO_LEDGER_PORT:=3009}"    # router whose ledger_origin points at nothing
+: "${ROUTER_B_PORT:=3010}"            # region-b router, with ledger-b and gateway-b
+: "${GATEWAY_B_PORT:=3011}"           # region-b gateway
 : "${SITE_ID:=local-a}"
 : "${SITE_MAX_IN_FLIGHT:=100}"
 # Timeouts; each router value is above the gateway's. Default: short, so fault tests finish
@@ -43,4 +46,5 @@ fi
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \
   ISSUER_PORT ROUTER_NO_ISSUER_PORT REGION GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR \
   QUOTA_PROXY_PORT QUOTA_PROXY_ADMIN_PORT SITE_ID SITE_MAX_IN_FLIGHT OTLP_PORT METRICS_PORT \
-  LEDGER_DB_PROXY_PORT LEDGER_DB_PROXY_ADMIN_PORT LEDGER_A_PORT LEDGER_B_PORT LEDGER_GLOBAL_PORT
+  LEDGER_DB_PROXY_PORT LEDGER_DB_PROXY_ADMIN_PORT LEDGER_A_PORT LEDGER_B_PORT LEDGER_GLOBAL_PORT \
+  ROUTER_NO_LEDGER_PORT ROUTER_B_PORT GATEWAY_B_PORT
