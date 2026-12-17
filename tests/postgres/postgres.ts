@@ -91,3 +91,40 @@ export function resetDatabases(): PsqlResult {
     "",
   );
 }
+
+// Rows of a superuser query, each split on psql's unaligned separator. Throws on an error, so a
+// test never compares against an error message by accident.
+export function rows(database: string, sql: string): string[][] {
+  const result = asSuperuser(database, sql);
+  if (result.status !== 0) throw new Error(`psql failed: ${result.output}`);
+  return result.output === "" ? [] : result.output.split("\n").map((line) => line.split("|"));
+}
+
+export function value(database: string, sql: string): string {
+  return rows(database, sql)[0]?.[0] ?? "";
+}
+
+// Runs a pgbench script (shipped in the postgres image) as the superuser: `clients` sessions at
+// once, each running it `transactions` times. For the concurrency tests.
+export function pgbench(
+  database: string,
+  script: string,
+  options: { clients: number; transactions: number },
+): PsqlResult {
+  const clients = String(options.clients);
+  return compose(
+    [
+      "exec",
+      "-T",
+      "postgres",
+      "sh",
+      "-c",
+      `f=$(mktemp) && cat > "$f" && pgbench -n -U postgres -d "$1" -c "$2" -j "$2" -t "$3" -f "$f"; s=$?; rm -f "$f"; exit $s`,
+      "pgbench",
+      database,
+      clients,
+      String(options.transactions),
+    ],
+    script,
+  );
+}
