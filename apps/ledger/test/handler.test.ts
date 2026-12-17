@@ -26,7 +26,8 @@ const SHORT: ReserveRow = { outcome: "short", month: "2026-12", shortfall: 30, a
 function regionalWithGlobal(reserves: ReserveRow[], grant?: GrantRow) {
   const regional = fakeRegional(reserves);
   const global = fakeGlobal(grant);
-  const globalDeps = deps(GLOBAL_VARIABLES, { global: global.db });
+  const globalLog = captureLog();
+  const globalDeps = deps(GLOBAL_VARIABLES, { global: global.db, log: globalLog.log });
   const requests: string[] = [];
   const fetch = (async (input: string, init?: RequestInit) => {
     requests.push(input);
@@ -39,6 +40,7 @@ function regionalWithGlobal(reserves: ReserveRow[], grant?: GrantRow) {
     requests,
     lines,
     events,
+    globalEvents: globalLog.events,
     deps: deps(REGIONAL_VARIABLES, { regional: regional.db, fetch, log }),
   };
 }
@@ -74,6 +76,9 @@ describe("reserve", () => {
       "lease tenant-a 2026-12 500 stop false",
       "reserve tenant-a 50 60000",
     ]);
+    for (const events of [stack.events(), stack.globalEvents()]) {
+      expect(events.find((e) => e.event === "lease_granted")?.tenant).toBe("tenant-a");
+    }
   });
 
   test("overage is reported as such", async () => {
@@ -213,7 +218,8 @@ describe("reserve", () => {
 describe("settle, expire and spend", () => {
   test("settle answers what is charged; cancel is settle 0; another tenant's key is 409", async () => {
     const regional = fakeRegional();
-    const d = deps(REGIONAL_VARIABLES, { regional: regional.db });
+    const { log, events } = captureLog();
+    const d = deps(REGIONAL_VARIABLES, { regional: regional.db, log });
     const path = `/v1/reservations/${KEY}/settle`;
     const settled = await handleRequest(
       await signed("POST", path, { tenant: "tenant-a", actualMicro: 12 }, "ledger"),
@@ -230,6 +236,11 @@ describe("settle, expire and spend", () => {
       d,
     );
     expect(conflict.status).toBe(409);
+    const reservations = events().filter((e) => String(e.event).startsWith("reservation_"));
+    expect(reservations.map((e) => [e.event, e.tenant, e.costMicro])).toEqual([
+      ["reservation_settled", "tenant-a", 12],
+      ["reservation_cancelled", "tenant-a", 0],
+    ]);
   });
 
   test("a settle path whose key is not a UUID matches no route (404)", async () => {
@@ -247,7 +258,8 @@ describe("settle, expire and spend", () => {
 
   test("the sweep takes an empty body (500 rows) or a smaller batch", async () => {
     const regional = fakeRegional();
-    const d = deps(REGIONAL_VARIABLES, { regional: regional.db });
+    const { log, events } = captureLog();
+    const d = deps(REGIONAL_VARIABLES, { regional: regional.db, log });
     expect(
       await json(
         await handleRequest(await signed("POST", "/v1/admin/expire", undefined, "admin"), d),
@@ -255,6 +267,7 @@ describe("settle, expire and spend", () => {
     ).toEqual({ expired: 3 });
     await handleRequest(await signed("POST", "/v1/admin/expire", { maxRows: 20 }, "admin"), d);
     expect(regional.calls).toEqual(["expire 500", "expire 20"]);
+    expect(events().filter((e) => e.event === "reservation_expired")).toHaveLength(2);
   });
 
   test("spend: regional reports lease, holds and spend; global the allowance and grants", async () => {

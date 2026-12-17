@@ -2,6 +2,14 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0, any release may change the API.
 
+## [0.4.1] - 2026-12-17
+
+Tests only; no change to behaviour.
+
+### Added
+
+- Unit tests that check the log line for each ledger event the M4 plan lists but no test checked: `lease_granted` (regional and global ledgers), `reservation_cancelled` (the ledger's cancel and the router's cancel after a timed-out reserve) and `reservation_expired` (the sweep).
+
 ## [0.4.0] - 2026-12-17
 
 M4, budget ledger: every request to a priced tier reserves its worst-case cost against the tenant's monthly budget before the call and settles the actual cost before the response ends. Concurrent requests in two regions never spend more than the budget; when the ledger cannot answer, priced requests are refused and free tiers keep working.
