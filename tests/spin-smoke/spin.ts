@@ -27,9 +27,11 @@ export type SpinApp = { url: string; logFile: string; stop(): Promise<void> };
 export async function startSpinApp(
   app: string,
   variables: Record<string, string>,
+  name = app, // names the log file when one app runs twice
 ): Promise<SpinApp> {
   const appDir = join(ROOT, "apps", app);
-  for (const required of ["dist", "config"]) {
+  // The ledger has no build-time config: its settings are all deploy variables.
+  for (const required of app === "ledger" ? ["dist"] : ["dist", "config"]) {
     if (!existsSync(join(appDir, required))) {
       throw new Error(`apps/${app}/${required} is missing: run npm run gen:config and the build`);
     }
@@ -37,7 +39,7 @@ export async function startSpinApp(
   const port = await freePort();
   const logDir = join(ROOT, ".stack", "logs");
   mkdirSync(logDir, { recursive: true });
-  const logFile = join(logDir, `${app}-smoke.log`);
+  const logFile = join(logDir, `${name}-smoke.log`);
   const output = openSync(logFile, "w");
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [name, value] of Object.entries(variables)) {

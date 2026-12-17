@@ -1,0 +1,57 @@
+spin_manifest_version = 2
+
+[application]
+name = "llm-router-ledger"
+version = "0.1.0"
+description = "Budget ledger (ADR 0019): a regional ledger per region and one global ledger."
+
+[variables]
+ledger_role = { required = true } # regional | global
+# Signed into every assertion this ledger accepts: the region's name, or "global".
+region = { required = true }
+# Accepted HMAC keys (ADR 0016) as kid:base64url,kid:base64url (two during a rotation), each at
+# least 32 bytes: for the role's callers (audience ledger for a regional ledger, ledger-global for
+# the global one) and for operators (audience ledger-admin).
+caller_keys = { required = true, secret = true }
+admin_keys = { required = true, secret = true }
+# The ledger's database, reached through the local TCP proxy (host:port), as its login role.
+db_host = { required = true }
+db_name = { required = true }
+db_user = { required = true }
+db_password = { required = true, secret = true }
+# Regional only: the global ledger, the key this ledger signs grant requests with, and the bound
+# on that call. Unused by the global ledger (the default origin points at nothing).
+global_origin = { default = "http://127.0.0.1:9" }
+global_kid = { default = "" }
+global_key = { default = "", secret = true }
+global_timeout_ms = { default = "150" }
+# Global only: the share of a tenant's allowance a grant gives at least (plan D8).
+lease_chunk_share = { default = "0.05" }
+
+[[trigger.http]]
+route = "/..."
+component = "ledger"
+
+[component.ledger]
+source = "dist/ledger.wasm"
+# The ledger can reach its database's proxy and, for a regional ledger, the global ledger.
+allowed_outbound_hosts = ["postgres://{{ db_host }}", "{{ global_origin }}"]
+
+[component.ledger.variables]
+ledger_role = "{{ ledger_role }}"
+region = "{{ region }}"
+caller_keys = "{{ caller_keys }}"
+admin_keys = "{{ admin_keys }}"
+db_host = "{{ db_host }}"
+db_name = "{{ db_name }}"
+db_user = "{{ db_user }}"
+db_password = "{{ db_password }}"
+global_origin = "{{ global_origin }}"
+global_kid = "{{ global_kid }}"
+global_key = "{{ global_key }}"
+global_timeout_ms = "{{ global_timeout_ms }}"
+lease_chunk_share = "{{ lease_chunk_share }}"
+
+[component.ledger.build]
+command = "npm run build"
+watch = ["src/**/*.ts"]
