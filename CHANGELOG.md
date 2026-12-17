@@ -10,6 +10,10 @@ Tests only; no change to behaviour.
 
 - Unit tests that check the log line for each ledger event the M4 plan lists but no test checked: `lease_granted` (regional and global ledgers), `reservation_cancelled` (the ledger's cancel and the router's cancel after a timed-out reserve) and `reservation_expired` (the sweep).
 
+### Fixed
+
+- The two-region end-to-end test failed intermittently on a slow CI runner: a new tenant's first wave sends every reserve to the global ledger at once, and some took longer than `ledger_timeout_ms` (300 ms) and were refused 503 `BUDGET_UNAVAILABLE`, as designed. The test now accepts that refusal in its concurrent waves; its checks on spend are unchanged.
+
 ## [0.4.0] - 2026-12-17
 
 M4, budget ledger: every request to a priced tier reserves its worst-case cost against the tenant's monthly budget before the call and settles the actual cost before the response ends. Concurrent requests in two regions never spend more than the budget; when the ledger cannot answer, priced requests are refused and free tiers keep working.
