@@ -145,17 +145,7 @@ components:
                 - CONFIG_INVALID
                 - INTERNAL_ERROR
                 - UPSTREAM_ERROR
-                - GATEWAY_UNAVAILABLE
-                - GATEWAY_ERROR
-                - AUTH_REQUIRED
-                - TOKEN_INVALID
                 - ASSERTION_INVALID
-                - INSUFFICIENT_SCOPE
-                - AUTH_UNAVAILABLE
-                - NO_ALLOWED_TIER
-                - RATE_LIMITED
-                - LOAD_SHED
-                - QUOTA_UNAVAILABLE
             message: { type: string }
             request_id: { type: string }
     ChatRequest:
@@ -249,7 +239,7 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE and AUTH_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE and AUTH_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1

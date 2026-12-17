@@ -7,7 +7,7 @@
 | [0003](0003-service-boundaries.md) | Separate services only where scaling, failure, secrets, state or ownership differ | Accepted; quota state superseded by 0018 |
 | [0004](0004-residency-by-key-placement.md) | Residency by key placement | Accepted |
 | [0005](0005-signed-short-lived-tokens-verified-locally.md) | Signed short-lived tokens, verified locally | Accepted |
-| [0006](0006-reserve-then-settle-budgets.md) | Reserve then settle budgets | Accepted |
+| [0006](0006-reserve-then-settle-budgets.md) | Reserve then settle budgets | Accepted; store chosen in 0019 |
 | [0007](0007-fail-closed-for-restricted-data.md) | Fail closed for restricted data | Accepted |
 | [0008](0008-retry-only-before-the-first-token.md) | Retry only before the first token | Accepted |
 | [0009](0009-no-tls-early-data-for-inference.md) | No TLS early data for inference | Accepted |
@@ -20,5 +20,6 @@
 | [0016](0016-router-to-gateway-hmac-assertion.md) | The router signs each request to the gateway with an HMAC assertion | Accepted |
 | [0017](0017-signing-keys-cached-in-key-value-store.md) | The issuer's public keys are cached in the Spin key-value store | Accepted |
 | [0018](0018-quota-state-in-regional-redis.md) | Quota state lives in one Redis per region, reached through a local proxy | Accepted |
+| [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

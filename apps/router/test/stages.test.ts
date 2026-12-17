@@ -13,7 +13,7 @@ describe("STAGES with config/example.yaml", () => {
         ...CONTEXT,
         lane: "standard",
         dataClass: "restricted",
-        allowedTiers: ["small"],
+        allowedTiers: ["small", "economy"],
         decision: { tier: "small", reason: "STUB_DEFAULT_TIER" },
       },
     });

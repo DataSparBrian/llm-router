@@ -8,6 +8,9 @@
 #   redis   quota store (ADR 0018); not published, reached only through the proxy
 #   proxy   Envoy Redis proxy (plan D9): the router's only path to Redis, on 6380; bounds every
 #           call to 250 ms and pools connections. Admin and readiness (/ready) on 9901.
+#   postgres  budget ledger databases (ADR 0019): ledger_global, ledger_region_a and
+#           ledger_region_b, created by postgres-reset.sh from apps/ledger/sql with passwords from
+#           .stack/postgres. Not published.
 # Published ports can be moved with JAEGER_QUERY_PORT, OTLP_PORT, METRICS_PORT, COLLECTOR_HEALTH_PORT,
 # QUOTA_PROXY_PORT and QUOTA_PROXY_ADMIN_PORT.
 services:
@@ -40,3 +43,14 @@ services:
     volumes:
       - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
       - ../../.stack/proxy:/etc/envoy/secrets:ro
+  postgres:
+    image: postgres@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49 # 17.12
+    environment:
+      POSTGRES_PASSWORD_FILE: /ledger/secrets/superuser
+      # Every TCP connection needs a password, loopback included (the image trusts loopback by
+      # default); only the superuser's socket inside the container is trusted, for setup.
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+    volumes:
+      - ../../apps/ledger/sql:/ledger/sql:ro
+      - ../../.stack/postgres:/ledger/secrets:ro
+      - ./postgres-reset.sh:/docker-entrypoint-initdb.d/10-ledger.sh:ro

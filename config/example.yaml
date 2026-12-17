@@ -1,10 +1,16 @@
 # Shape of llm-router configuration. Placeholder values only.
 router:
-  tiers: { small: {}, large: {}, frontier: {} }
+  # Prices in micro-units per million tokens (M4 plan D5). A tier without prices is free and never
+  # calls the budget ledger; each data class ends with one, so a downgrade has somewhere to go.
+  tiers:
+    small: { price_in: 150000, price_out: 600000 }
+    large: { price_in: 3000000, price_out: 15000000 }
+    frontier: { price_in: 15000000, price_out: 75000000 }
+    economy: {}
   data_classes:
-    public: [small, large, frontier]
-    internal: [small, large]
-    restricted: [small]
+    public: [small, large, frontier, economy]
+    internal: [small, large, economy]
+    restricted: [small, economy]
   fallback_data_class: restricted # ADR 0007: undetermined class is treated as most restricted
   auth: { issuer_id: example-issuer, audience: llm-router } # must match the issuer section
   # Per-tenant limits (ADR 0018). Each bucket holds 10 seconds' worth of its rate.
@@ -28,6 +34,7 @@ gateway:
         model: frontier-model,
         api_key_variable: tier_frontier_key,
       }
+    economy: { origin_variable: tier_economy_origin, base_path: /v1, model: economy-model }
 issuer:
   issuer_id: example-issuer
   audience: llm-router

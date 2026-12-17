@@ -6,6 +6,7 @@ import { z } from "zod";
 export const MAX_TOKENS_CAP = 1_000_000;
 // Largest request body either app accepts (1 MiB). Both apps read it from here.
 export const MAX_REQUEST_BODY_BYTES = 1_048_576;
+export const MAX_MESSAGES = 256;
 
 export const ChatMessageSchema = z.strictObject({
   role: z.enum(["system", "user", "assistant"]),
@@ -14,7 +15,7 @@ export const ChatMessageSchema = z.strictObject({
 
 export const ChatRequestSchema = z.strictObject({
   model: z.string().min(1).optional(),
-  messages: z.array(ChatMessageSchema).min(1).max(256),
+  messages: z.array(ChatMessageSchema).min(1).max(MAX_MESSAGES),
   stream: z.boolean().optional(),
   stream_options: z.strictObject({ include_usage: z.boolean().optional() }).optional(),
   max_tokens: z.int().min(1).max(MAX_TOKENS_CAP).optional(),

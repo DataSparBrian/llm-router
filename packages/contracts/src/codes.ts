@@ -12,7 +12,7 @@ export function isValidRequestId(value: string): boolean {
   return REQUEST_ID_PATTERN.test(value);
 }
 
-type App = "router" | "gateway";
+type App = "router" | "gateway" | "ledger";
 
 type ReasonRow = {
   status: number;
@@ -38,13 +38,13 @@ export const REASONS = {
   INVALID_REQUEST: {
     status: 400,
     message: "The request body is not valid JSON or does not match the schema.",
-    emittedBy: ["router", "gateway"],
+    emittedBy: ["router", "gateway", "ledger"],
     passedThroughBy: [],
   },
   NOT_FOUND: {
     status: 404,
     message: "No route matches this path.",
-    emittedBy: ["router", "gateway"],
+    emittedBy: ["router", "gateway", "ledger"],
     passedThroughBy: [],
   },
   UNKNOWN_TIER: {
@@ -56,25 +56,25 @@ export const REASONS = {
   METHOD_NOT_ALLOWED: {
     status: 405,
     message: "This method is not allowed on this path.",
-    emittedBy: ["router", "gateway"],
+    emittedBy: ["router", "gateway", "ledger"],
     passedThroughBy: [],
   },
   BODY_TOO_LARGE: {
     status: 413,
     message: "The request body exceeds the size limit.",
-    emittedBy: ["router", "gateway"],
+    emittedBy: ["router", "gateway", "ledger"],
     passedThroughBy: [],
   },
   CONFIG_INVALID: {
     status: 500,
     message: "The service configuration is missing or invalid.",
-    emittedBy: ["router", "gateway"],
+    emittedBy: ["router", "gateway", "ledger"],
     passedThroughBy: [],
   },
   INTERNAL_ERROR: {
     status: 500,
     message: "An unexpected error occurred.",
-    emittedBy: ["router", "gateway"],
+    emittedBy: ["router", "gateway", "ledger"],
     passedThroughBy: [],
   },
   UPSTREAM_ERROR: {
@@ -109,8 +109,8 @@ export const REASONS = {
   },
   ASSERTION_INVALID: {
     status: 401,
-    message: "The request was not signed by the router.",
-    emittedBy: ["gateway"],
+    message: "The request is not signed with an accepted key.",
+    emittedBy: ["gateway", "ledger"],
     passedThroughBy: [],
   },
   INSUFFICIENT_SCOPE: {
@@ -147,6 +147,43 @@ export const REASONS = {
     status: 503,
     message: "Admission for this lane is temporarily unavailable. Retry after the given delay.",
     emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  // Budgets (M4, ADR 0019). No balance or limit is ever disclosed to clients.
+  BUDGET_DOWNGRADED: {
+    status: 200,
+    message: "Routed to a cheaper tier because the tenant's budget is exhausted.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  BUDGET_EXHAUSTED: {
+    status: 402,
+    message: "The tenant's budget for this month is exhausted.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  BUDGET_UNAVAILABLE: {
+    status: 503,
+    message: "The budget ledger is temporarily unavailable. Retry after the given delay.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  RESERVATION_CONFLICT: {
+    status: 409,
+    message: "This reservation key is already used with another tenant or amount.",
+    emittedBy: ["ledger"],
+    passedThroughBy: [],
+  },
+  MONTH_CLOSED: {
+    status: 409,
+    message: "Grants are not accepted for this month.",
+    emittedBy: ["ledger"],
+    passedThroughBy: [],
+  },
+  LEDGER_UNAVAILABLE: {
+    status: 503,
+    message: "The ledger's database or the global ledger is unavailable.",
+    emittedBy: ["ledger"],
     passedThroughBy: [],
   },
 } as const satisfies Record<string, ReasonRow>;

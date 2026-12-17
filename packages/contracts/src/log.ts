@@ -5,6 +5,12 @@ import {
   type AuthFailure,
 } from "./auth.ts";
 import { isReasonCode, isValidRequestId, type ReasonCode } from "./codes.ts";
+import {
+  BUDGET_OUTCOMES,
+  LEDGER_FAILURES,
+  type BudgetOutcome,
+  type LedgerFailure,
+} from "./ledger.ts";
 import { QUOTA_FAILURES, isLane, type Lane, type QuotaFailure } from "./quota.ts";
 
 // Named events only. There is deliberately no free-text field. At run time the logger writes
@@ -25,6 +31,19 @@ export const LOG_EVENTS = [
   "quota_breaker_open",
   "quota_breaker_closed",
   "quota_cost_clamped",
+  // Budgets (M4, ADR 0019).
+  "reservation_created",
+  "reservation_settled",
+  "reservation_cancelled",
+  "reservation_expired",
+  "settle_above_reservation",
+  "usage_missing",
+  "lease_granted",
+  "budget_exhausted",
+  "budget_missing",
+  "ledger_unavailable",
+  "ledger_breaker_open",
+  "ledger_breaker_closed",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -49,6 +68,13 @@ export type LogFields = {
   quotaFailure?: QuotaFailure;
   inFlight?: number;
   quotaMs?: number; // time spent on the quota store call; the Collector makes it a histogram
+  // Budgets (M4). Amounts in micro-units; never a balance, key or reservation key.
+  reservedMicro?: number;
+  costMicro?: number;
+  budgetOutcome?: BudgetOutcome;
+  ledgerFailure?: LedgerFailure;
+  ledgerMs?: number; // the reserve call
+  settleMs?: number; // the settle call
 };
 
 export type Logger = {
@@ -111,12 +137,21 @@ function safeLine(level: "info" | "error", fields: LogFields): Record<string, un
   if (Number.isSafeInteger(fields.inFlight) && (fields.inFlight ?? -1) >= 0) {
     line.inFlight = fields.inFlight;
   }
-  if (
-    typeof fields.quotaMs === "number" &&
-    Number.isFinite(fields.quotaMs) &&
-    fields.quotaMs >= 0
-  ) {
-    line.quotaMs = Math.round(fields.quotaMs * 100) / 100;
+  for (const field of ["reservedMicro", "costMicro"] as const) {
+    const value = fields[field];
+    if (Number.isSafeInteger(value) && (value ?? -1) >= 0) line[field] = value;
+  }
+  if ((BUDGET_OUTCOMES as readonly unknown[]).includes(fields.budgetOutcome)) {
+    line.budgetOutcome = fields.budgetOutcome;
+  }
+  if ((LEDGER_FAILURES as readonly unknown[]).includes(fields.ledgerFailure)) {
+    line.ledgerFailure = fields.ledgerFailure;
+  }
+  for (const field of ["quotaMs", "ledgerMs", "settleMs"] as const) {
+    const value = fields[field];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      line[field] = Math.round(value * 100) / 100;
+    }
   }
   return line;
 }

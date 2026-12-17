@@ -22,6 +22,7 @@ beforeAll(async () => {
     tier_small_origin: mock.url,
     tier_large_origin: mock.url,
     tier_frontier_origin: mock.url,
+    tier_economy_origin: mock.url,
     upstream_headers_timeout_ms: "1000",
     upstream_idle_timeout_ms: "2000",
     upstream_total_timeout_ms: "5000",

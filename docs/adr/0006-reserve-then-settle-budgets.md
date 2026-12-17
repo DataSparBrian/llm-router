@@ -1,6 +1,6 @@
 # ADR 0006: Reserve then settle budgets
 
-Status: Accepted
+Status: Accepted; the store is chosen in ADR 0019
 Date: 2026-12-15
 
 ## Context
