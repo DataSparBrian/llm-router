@@ -101,8 +101,10 @@ curl -s localhost:8889/metrics | grep -E '^llm_router_'
 
 | Series | What it counts |
 |---|---|
-| `llm_router_log_events_total{event,reason,lane,quotaFailure}` | Log lines; `none` where a line has no such field. `event="request_failed",reason="RATE_LIMITED"` is refusals for rate, `reason="LOAD_SHED"` for load, `event="quota_store_unavailable"` failed calls to the quota store, by class in `quotaFailure` |
+| `llm_router_log_events_total{event,reason,lane,quotaFailure,budgetOutcome,ledgerFailure}` | Log lines; `none` where a line has no such field. `event="request_failed",reason="RATE_LIMITED"` is refusals for rate, `reason="LOAD_SHED"` for load, `event="quota_store_unavailable"` failed calls to the quota store, by class in `quotaFailure`; `event="reservation_created"` reservations by `budgetOutcome`, `event="ledger_unavailable"` failed ledger calls by `ledgerFailure` |
 | `llm_router_quota_call_duration_milliseconds` | Histogram of the router's quota store call (the `quotaMs` field) |
+| `llm_router_ledger_call_duration_milliseconds` | Histogram of the router's reserve call(s), once per paid request (the `ledgerMs` field) |
+| `llm_router_settle_call_duration_milliseconds` | Histogram of the router's settle call (the `settleMs` field) |
 | `traces_span_metrics_*` | Calls and durations of Spin's spans, by span name and service |
 | `spin_*` | Spin's own metrics (request count, component memory and CPU) |
 
@@ -227,6 +229,54 @@ Not rehearsed locally (the local stack has a single Redis). In production the pr
 ### Proxy down
 
 The router's only route to Redis is the proxy on its own machine, so a stopped proxy looks like Redis down (`quotaFailure` `connect`, refused at once, then the breaker opens); the Spin smoke test checks this with an address nothing listens on. Restart it with `docker compose -f deploy/local/compose.yaml up -d proxy` and check `curl -s localhost:9901/ready`. The proxy, not the router, holds the Redis password; the router has only its password to the proxy.
+
+## Budgets
+
+A request on a priced tier reserves its worst-case cost in its region's ledger before it goes to the gateway and settles at the provider's reported usage before its response ends (ADR 0019; `apps/router/README.md`, "Budgets"). Budgets are monthly, per tenant, in micro-units (10⁻⁶ of the currency unit), and live in the global ledger's database, not in the built config. `scripts/ledger-upkeep.sh` gives every `dev-tenant-*` a budget of 10¹² when the stack starts. `tests/integration/ledger.test.ts` runs the policies, two regions spending one budget, and every drill below on each CI run.
+
+### Set or raise a budget
+
+```sh
+node scripts/ledger-admin.ts budget <tenant> <allowanceMicro> stop
+node scripts/ledger-admin.ts budget <tenant> <allowanceMicro> downgrade
+node scripts/ledger-admin.ts budget <tenant> <allowanceMicro> overage <capMicro>
+```
+
+A new allowance applies to the current month at once. Raising it lets the global ledger grant more; lowering it below what is already granted stops new grants, but slices already granted to regions stay usable until the month ends. `stop` refuses 402 `BUDGET_EXHAUSTED` when nothing is left; `downgrade` moves the request to the costliest allowed tier that still fits (a free tier always fits), with reason `BUDGET_DOWNGRADED`; `overage` keeps granting up to the cap past the allowance. A tenant without a budget is refused 402 and logged `budget_missing`.
+
+### Read spend
+
+```sh
+node scripts/ledger-admin.ts spend <tenant>              # global: allowance and what regions were granted
+node scripts/ledger-admin.ts spend <tenant> region-a     # one region: its lease, spent and held
+```
+
+Add `YYYY-MM` for an earlier month. Spent is settled cost; held is reservations not yet settled.
+
+### Schedule the expiry sweep
+
+A reservation whose settle never arrives (a router that crashed, a settle that timed out) stays held, then is charged in full once its hold time and 60 s of grace have passed. Only the sweep does that, so run it on each regional ledger from the operator's scheduler, about every 30 s (the local stack's `ledger-upkeep` does): `node scripts/ledger-admin.ts expire region-a`. Each call charges at most 500 and prints how many; repeat while it returns 500. A settle that arrives later replaces the full charge with the actual cost.
+
+### Ledger down
+
+A regional ledger that cannot be reached, or cannot reach its database, makes the router refuse paid requests 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2` (fail closed, ADR 0006) and log `ledger_unavailable` with `ledgerFailure` `connect`, `timeout` or `unavailable`. A reserve is bounded by `ledger_timeout_ms` (300 ms); a timed-out one is then cancelled, bounded by `ledger_settle_timeout_ms`. After three failures the router's `ledger` breaker opens (`ledger_breaker_open`) and refuses paid requests at once for 5 s, then probes every 2 s; the first success logs `ledger_breaker_closed`. Free tiers never call the ledger. Settles that fail while the ledger is down leave their reservations to the sweep. Rehearse:
+
+```sh
+scripts/ledger.sh stop ledger-a     # or pg-stop, pg-pause
+scripts/ledger.sh repair            # restarts what is stopped and waits for both regional ledgers
+```
+
+### PostgreSQL down
+
+Each ledger reaches its database through the Envoy proxy on its machine (`ledger-db-proxy`, admin `localhost:9902`), which bounds a stopped or frozen database at 0.5 s; the roles bound each query at 200 ms. To the router this is "ledger down" above, for every region whose database is affected. `scripts/ledger.sh pg-stop` and `pg-pause` rehearse it; `scripts/ledger.sh repair` undoes either.
+
+### Global ledger down
+
+Regions keep serving from the slices they already hold. A reservation that needs more than its region's slice is refused 503 `BUDGET_UNAVAILABLE`; the regional ledger logs `ledger_unavailable` for its call to the global ledger (bounded by `global_timeout_ms`, 150 ms) and asks again on the next reservation that needs more. Rehearse with `scripts/ledger.sh stop ledger-global` and `start ledger-global`.
+
+### Rotate a ledger key
+
+Every ledger accepts two keys per caller audience (`caller_keys`, `admin_keys`, as `kid:key,kid:key`), so a key is rotated without refusing anyone: add the new key to the ledger's accepted keys and redeploy it, move the callers (the routers' `ledger_kid` and `ledger_key`, the regional ledgers' `global_kid` and `global_key`, the operator's `LEDGER_ADMIN_KID` and `LEDGER_ADMIN_KEY`) to the new key, then remove the old one. A caller signing with a key the ledger does not accept is refused 401: the router logs `ledgerFailure` `auth` on every paid request, which fail closed, and the breaker does not open, so the failure stays loud (`scripts/ledger.sh wrong-key` and `right-key` rehearse it).
 
 ## Load test
 

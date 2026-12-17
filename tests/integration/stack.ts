@@ -20,6 +20,8 @@ export const JAEGER = local(env("JAEGER_QUERY_PORT", "16686"));
 export const ISSUER = local(env("ISSUER_PORT", "3004"));
 export const ROUTER_NO_ISSUER = local(env("ROUTER_NO_ISSUER_PORT", "3005"));
 export const METRICS = local(env("METRICS_PORT", "8889"));
+export const ROUTER_NO_LEDGER = local(env("ROUTER_NO_LEDGER_PORT", "3009"));
+export const ROUTER_B = local(env("ROUTER_B_PORT", "3010"));
 export const KEY_CACHE_FRESH_S = Number(env("KEY_CACHE_FRESH_S", "2"));
 const LOG_DIR = join(ROOT, env("STACK_DIR", ".stack"), "logs");
 
@@ -29,10 +31,13 @@ export function readLog(app: string): string {
   return readFileSync(join(LOG_DIR, `${app}.log`), "utf8");
 }
 
+// Spin can write two instances' lines without a newline between them under load, so a line is
+// split again where one object ends and the next begins.
 export function logLines(app: string): Record<string, unknown>[] {
   return readLog(app)
     .split("\n")
     .filter((line) => line.startsWith("{"))
+    .flatMap((line) => line.split(/(?<=\})(?=\{"time":)/u))
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
@@ -84,7 +89,7 @@ type SigningKeyFile = { kid: string; privateJwk: JsonWebKey; publicJwk: JsonWebK
 // tokens the issuer would never hand out: expired ones, or ones signed with an unpublished key.
 export async function signedToken(
   signer: { kid: string; privateJwk: JsonWebKey },
-  claims: { iat?: number; exp?: number } = {},
+  claims: { iat?: number; exp?: number; tenant?: string; region?: string } = {},
 ): Promise<string> {
   // The issuer and audience the router was built with (gen-config writes this file).
   const { auth } = parseRouterConfig(
@@ -97,9 +102,9 @@ export async function signedToken(
       iss: auth.issuer_id,
       aud: auth.audience,
       sub: "dev-client-a",
-      tenant: "dev-tenant-a",
+      tenant: claims.tenant ?? "dev-tenant-a",
       scope: "chat",
-      region: env("REGION", "region-a"),
+      region: claims.region ?? env("REGION", "region-a"),
       iat: claims.iat ?? nowS,
       exp: claims.exp ?? nowS + 300,
       jti: randomUUID(),
@@ -115,6 +120,21 @@ export const signingKeyFile = (file: "signing.json" | "next.json") =>
 export function kidOf(token: string): string {
   const header = token.split(".")[0] ?? "";
   return (JSON.parse(Buffer.from(header, "base64url").toString("utf8")) as { kid: string }).kid;
+}
+
+// Runs scripts/ledger-admin.ts with the stack's ports and returns its JSON answer.
+export function ledgerAdmin(...args: string[]): Record<string, unknown> {
+  const output = execFileSync("node", [join(ROOT, "scripts", "ledger-admin.ts"), ...args], {
+    cwd: ROOT,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return JSON.parse(output) as Record<string, unknown>;
+}
+
+// Runs scripts/ledger.sh (a drill or a repair).
+export function ledgerDrill(...args: string[]): void {
+  execFileSync(join(ROOT, "scripts", "ledger.sh"), args, { cwd: ROOT, stdio: "pipe" });
 }
 
 // Runs scripts/issuer.sh (stop, or start with a signer and an optional publish-next).

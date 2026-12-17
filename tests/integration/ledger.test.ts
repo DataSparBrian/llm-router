@@ -1,0 +1,317 @@
+// M4 exit proof (docs/plans/2026-12-16-m4-budget-ledger.md, Task 6), against the stack from
+// scripts/stack-up.sh and the containers in deploy/local/compose.yaml. Every test gives a tenant of
+// its own a budget (its tokens are signed with the dev key), so runs never share spend. The drills
+// break the ledgers with scripts/ledger.sh; afterAll repairs whatever is left broken.
+import { randomUUID } from "node:crypto";
+import { afterAll, describe, expect, it } from "vitest";
+import { importHmacKey, parseAssertionKey } from "../../packages/auth/src/assertion.ts";
+import { signedJson } from "../../packages/auth/src/signed-request.ts";
+import {
+  ROUTER,
+  ROUTER_B,
+  devKeys,
+  eventually,
+  ledgerAdmin,
+  ledgerDrill,
+  logLines,
+  metricValue,
+  signedToken,
+  signingKeyFile,
+} from "./stack.ts";
+
+afterAll(() => {
+  ledgerDrill("repair");
+}, 120_000);
+
+const LEDGER_A = `http://127.0.0.1:${process.env.LEDGER_A_PORT ?? "3006"}`;
+const BREAKER_OPEN_MS = 5_000; // LEDGER_BREAKER in apps/router/src/handler.ts
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+// A 4,000-byte prompt and an output cap of 1 make the reserved and the actual cost close, so a
+// small budget runs out in a few requests. On `small` (150,000 in / 600,000 out per million):
+// reserved = ceil(((4,000 + 8 + 256) x 150,000 + 1 x 600,000) / 10^6) = 641;
+// actual (the mock reports 1,000 prompt and 5 completion tokens) = ceil(150 + 3) = 153.
+const PROMPT = "x".repeat(4000);
+const RESERVED = 641;
+const ACTUAL = 153;
+
+type Spend = {
+  month: string;
+  grantedMicro: number;
+  allowanceMicro?: number;
+  spentMicro?: number;
+  heldMicro?: number;
+};
+const spend = (tenant: string, ledger: "global" | "region-a" | "region-b") =>
+  ledgerAdmin("spend", tenant, ledger) as unknown as Spend;
+
+// A fresh tenant with a budget, and a token for it in each region.
+async function tenantWith(budget: string[]) {
+  const tenant = `m4-${randomUUID().slice(0, 13)}`;
+  ledgerAdmin("budget", tenant, ...budget);
+  const signer = signingKeyFile("signing.json");
+  return {
+    tenant,
+    a: await signedToken(signer, { tenant, region: "region-a" }),
+    b: await signedToken(signer, { tenant, region: "region-b" }),
+  };
+}
+
+type Sent = { status: number; reason: string | null; tier: string | null; ms: number };
+
+async function send(base: string, token: string, stream = true): Promise<Sent> {
+  const started = Date.now();
+  const response = await fetch(`${base}/v1/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      messages: [{ role: "user", content: PROMPT }],
+      max_completion_tokens: 1,
+      stream,
+    }),
+  });
+  await response.text();
+  return {
+    status: response.status,
+    reason: response.headers.get("x-llm-router-reason"),
+    tier: response.headers.get("x-llm-router-tier"),
+    ms: Date.now() - started,
+  };
+}
+
+// Sends until the first refusal (or `limit` requests); returns every answer.
+async function untilRefused(base: string, token: string, limit: number): Promise<Sent[]> {
+  const sent: Sent[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    const one = await send(base, token, i % 2 === 0);
+    sent.push(one);
+    if (one.status !== 200) break;
+  }
+  return sent;
+}
+
+// Waits out the router's ledger breaker and checks a paid request is served again.
+async function servedAgain(base: string, token: string): Promise<boolean> {
+  return eventually(async () => (await send(base, token)).status === 200, 15_000);
+}
+
+describe("budgets end to end (M4 exit proof)", () => {
+  it("a paid request is served and the tenant's spend rises by its settled cost", async () => {
+    const { tenant, a } = await tenantWith(["10000000", "stop"]);
+    const sent = await send(ROUTER, a);
+    expect(sent).toMatchObject({ status: 200, tier: "small" });
+    expect(spend(tenant, "region-a")).toMatchObject({ spentMicro: ACTUAL, heldMicro: 0 });
+  });
+
+  it("stop: served until the allowance is spent, then 402 BUDGET_EXHAUSTED", async () => {
+    const { tenant, a } = await tenantWith(["1000", "stop"]);
+    const sent = await untilRefused(ROUTER, a, 10);
+    const served = sent.filter((s) => s.status === 200).length;
+    expect(served).toBeGreaterThan(0);
+    expect(sent.at(-1)).toMatchObject({ status: 402, reason: "BUDGET_EXHAUSTED" });
+    const region = spend(tenant, "region-a");
+    expect(region.spentMicro).toBe(served * ACTUAL);
+    expect((region.spentMicro ?? 0) + RESERVED).toBeGreaterThan(region.grantedMicro);
+    expect(spend(tenant, "global").grantedMicro).toBeLessThanOrEqual(1000);
+  });
+
+  it("downgrade: moved to the free tier with BUDGET_DOWNGRADED", async () => {
+    const { a } = await tenantWith(["0", "downgrade"]);
+    expect(await send(ROUTER, a)).toMatchObject({
+      status: 200,
+      tier: "economy",
+      reason: "BUDGET_DOWNGRADED",
+    });
+  });
+
+  it("overage: served past the allowance until the cap, then 402", async () => {
+    const { tenant, a } = await tenantWith(["0", "overage", "1000"]);
+    const sent = await untilRefused(ROUTER, a, 10);
+    expect(sent.filter((s) => s.status === 200).length).toBeGreaterThan(0);
+    expect(sent.at(-1)).toMatchObject({ status: 402, reason: "BUDGET_EXHAUSTED" });
+    expect(spend(tenant, "global").grantedMicro).toBeLessThanOrEqual(1000);
+  });
+
+  it("two regions spending one budget at once never reserve more than the allowance", async () => {
+    const ALLOWANCE = 5000;
+    const { tenant, a, b } = await tenantWith([String(ALLOWANCE), "stop"]);
+    // Waves of 10 at once (5 per region), under the tenant's in-flight cap, until both refuse.
+    const refused = { a: false, b: false };
+    const all: Sent[] = [];
+    for (let wave = 0; wave < 10 && !(refused.a && refused.b); wave += 1) {
+      const results = await Promise.all([
+        ...Array.from({ length: 5 }, () => send(ROUTER, a)),
+        ...Array.from({ length: 5 }, () => send(ROUTER_B, b)),
+      ]);
+      all.push(...results);
+      results.slice(0, 5).forEach((r) => (refused.a ||= r.status === 402));
+      results.slice(5).forEach((r) => (refused.b ||= r.status === 402));
+    }
+    expect(all.every((r) => r.status === 200 || r.status === 402)).toBe(true);
+    expect(refused).toEqual({ a: true, b: true });
+    // Those refusals counted reservations still held; once settled, they free some budget. One at
+    // a time, with nothing held, each region is served until it refuses again.
+    for (const [base, token] of [
+      [ROUTER, a],
+      [ROUTER_B, b],
+      [ROUTER, a],
+    ] as const) {
+      const sent = await untilRefused(base, token, 30);
+      all.push(...sent);
+      expect(sent.at(-1)?.status).toBe(402);
+    }
+
+    const [ra, rb, g] = [
+      spend(tenant, "region-a"),
+      spend(tenant, "region-b"),
+      spend(tenant, "global"),
+    ];
+    const spent = (ra.spentMicro ?? 0) + (rb.spentMicro ?? 0);
+    expect(spent).toBe(all.filter((r) => r.status === 200).length * ACTUAL);
+    expect(spent + (ra.heldMicro ?? 0) + (rb.heldMicro ?? 0)).toBeLessThanOrEqual(ALLOWANCE);
+    expect(g.grantedMicro).toBeLessThanOrEqual(ALLOWANCE);
+    expect(ra.grantedMicro + rb.grantedMicro).toBe(g.grantedMicro);
+    // Refused with nothing held: what is left unspent is less than one reservation plus the other
+    // region's unused lease.
+    const unused = Math.max(
+      ra.grantedMicro - (ra.spentMicro ?? 0),
+      rb.grantedMicro - (rb.spentMicro ?? 0),
+    );
+    expect(ALLOWANCE - spent).toBeLessThan(RESERVED + unused);
+  }, 60_000);
+});
+
+describe("ledger failure drills", () => {
+  const failures = (since: number) =>
+    logLines("router")
+      .slice(since)
+      .filter((line) => line.event === "ledger_unavailable")
+      .map((line) => line.ledgerFailure);
+
+  async function drill(
+    breakWith: string[],
+    repairWith: string[],
+    expectFailure: readonly string[],
+  ): Promise<void> {
+    const { a } = await tenantWith(["100000000", "stop"]);
+    expect((await send(ROUTER, a)).status).toBe(200);
+    const since = logLines("router").length;
+    ledgerDrill(...breakWith);
+    try {
+      // Three failures open the breaker: each is 503 within the reserve and cancel deadlines.
+      for (let i = 0; i < 3; i += 1) {
+        const sent = await send(ROUTER, a);
+        expect(sent).toMatchObject({ status: 503, reason: "BUDGET_UNAVAILABLE" });
+        expect(sent.ms).toBeLessThan(2_000);
+      }
+      for (const failure of failures(since)) expect(expectFailure).toContain(failure);
+      const open = await send(ROUTER, a);
+      expect(open).toMatchObject({ status: 503, reason: "BUDGET_UNAVAILABLE" });
+      expect(logLines("router").slice(since)).toContainEqual(
+        expect.objectContaining({ event: "ledger_breaker_open" }),
+      );
+    } finally {
+      ledgerDrill(...repairWith);
+    }
+    await sleep(BREAKER_OPEN_MS);
+    expect(await servedAgain(ROUTER, a)).toBe(true);
+    expect(logLines("router").slice(since)).toContainEqual(
+      expect.objectContaining({ event: "ledger_breaker_closed" }),
+    );
+  }
+
+  it("PostgreSQL stopped: 503 BUDGET_UNAVAILABLE, the breaker opens, then closes after repair", async () => {
+    await drill(["pg-stop"], ["pg-start"], ["unavailable", "timeout"]);
+  }, 90_000);
+
+  it("PostgreSQL paused: the same, bounded by ledger_timeout_ms", async () => {
+    await drill(["pg-pause"], ["pg-resume"], ["timeout", "unavailable"]);
+  }, 90_000);
+
+  it("the regional ledger stopped: refused at once", async () => {
+    await drill(["stop", "ledger-a"], ["start", "ledger-a"], ["connect"]);
+  }, 90_000);
+
+  it("a wrong ledger key fails closed, logged as auth, without opening the breaker", async () => {
+    const { a } = await tenantWith(["100000000", "stop"]);
+    const since = logLines("router").length;
+    ledgerDrill("wrong-key");
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        expect(await send(ROUTER, a)).toMatchObject({ status: 503, reason: "BUDGET_UNAVAILABLE" });
+      }
+      expect(failures(since)).toEqual(["auth", "auth", "auth", "auth"]);
+    } finally {
+      ledgerDrill("right-key");
+    }
+    expect((await send(ROUTER, a)).status).toBe(200);
+  }, 90_000);
+
+  it("the global ledger stopped: a region serves from its lease until it needs more", async () => {
+    // 100,000 a month: the first grant is 5% of it, 5,000, enough for about 28 requests.
+    const { a } = await tenantWith(["100000", "stop"]);
+    expect((await send(ROUTER, a)).status).toBe(200);
+    ledgerDrill("stop", "ledger-global");
+    try {
+      const sent = await untilRefused(ROUTER, a, 60);
+      expect(sent.filter((s) => s.status === 200).length).toBeGreaterThan(3);
+      expect(sent.at(-1)).toMatchObject({ status: 503, reason: "BUDGET_UNAVAILABLE" });
+    } finally {
+      ledgerDrill("start", "ledger-global");
+    }
+    await sleep(BREAKER_OPEN_MS);
+    expect(await servedAgain(ROUTER, a)).toBe(true);
+  }, 90_000);
+
+  it("a settle that never arrives is charged in full by the sweep; a late settle corrects it", async () => {
+    const { tenant } = await tenantWith(["100000000", "stop"]);
+    const keys = (devKeys("ledger.json") as { keys: Record<string, Record<string, string>> }).keys;
+    const [kid, raw] = Object.entries(keys.ledger ?? {})[0] ?? ["", ""];
+    const parsed = parseAssertionKey(kid, raw);
+    if (parsed === undefined) throw new Error("no ledger key in .stack/keys/ledger.json");
+    const signer = {
+      kid,
+      key: await importHmacKey(parsed.raw, "sign"),
+      audience: "ledger",
+      region: "region-a",
+    };
+    const call = async (path: string, body: unknown) => {
+      const init = await signedJson("POST", path, body, signer, randomUUID(), Date.now());
+      return fetch(`${LEDGER_A}${path}`, init);
+    };
+    const key = randomUUID();
+    const reserved = await call("/v1/reservations", {
+      reservationKey: key,
+      tenant,
+      amountMicro: 1000,
+      holdMs: 1000,
+    });
+    expect(reserved.status).toBe(201);
+    expect(spend(tenant, "region-a")).toMatchObject({ heldMicro: 1000, spentMicro: 0 });
+    // Past the hold time and the 60 s grace, the sweep (here run by hand) charges it in full.
+    await sleep(62_000);
+    ledgerAdmin("expire", "region-a");
+    expect(spend(tenant, "region-a")).toMatchObject({ heldMicro: 0, spentMicro: 1000 });
+    const late = await call(`/v1/reservations/${key}/settle`, { tenant, actualMicro: 200 });
+    expect(late.status).toBe(200);
+    expect(spend(tenant, "region-a")).toMatchObject({ heldMicro: 0, spentMicro: 200 });
+  }, 90_000);
+});
+
+describe("budget metrics", () => {
+  it("counts log events by budget outcome and ledger failure, with reserve and settle times", async () => {
+    expect(
+      await eventually(
+        async () =>
+          (await metricValue("llm_router_log_events_total", {
+            event: "reservation_created",
+            budgetOutcome: "reserved",
+          })) > 0 &&
+          (await metricValue("llm_router_log_events_total", { ledgerFailure: "auth" })) > 0 &&
+          (await metricValue("llm_router_ledger_call_duration_milliseconds_count")) > 0 &&
+          (await metricValue("llm_router_settle_call_duration_milliseconds_count")) > 0,
+        20_000,
+      ),
+    ).toBe(true);
+  }, 30_000);
+});

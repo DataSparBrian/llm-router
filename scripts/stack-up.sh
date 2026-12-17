@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
 
-mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids"
+mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids" "$STACK_DIR/run"
 # Spin sends traces, logs and metrics to the Collector, which forwards traces to Jaeger.
 otlp="http://127.0.0.1:${OTLP_PORT}"
 dead_otlp="http://127.0.0.1:${UNUSED_OTLP_PORT}"
@@ -40,6 +40,8 @@ start() {
     echo "$name is already running; run scripts/stack-down.sh first" >&2
     exit 1
   fi
+  # The command is kept, owner-only, so drills (scripts/ledger.sh) can restart one process.
+  (umask 077 && printf '%q ' "$@" >"$STACK_DIR/run/$name.cmd")
   "$@" >"$STACK_DIR/logs/$name.log" 2>&1 &
   echo $! >"$STACK_DIR/pids/$name.pid"
   echo "started $name (pid $!)"
