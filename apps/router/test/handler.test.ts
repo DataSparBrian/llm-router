@@ -25,6 +25,7 @@ import {
   AUTH_VARIABLES,
   GATEWAY_AUDIENCE,
   LEDGER_ORIGIN,
+  CLASSIFIER_ORIGIN,
   TOKEN,
   routerConfig,
   unvalidatedRouterConfig,
@@ -71,8 +72,11 @@ function setup(
     breakerStore?: MemoryStore;
     reserve?: LedgerAnswer[];
     settle?: LedgerAnswer;
+    classify?: () => Promise<Response>;
+    random?: () => number;
   } = {},
 ) {
+  const classifierCalls: FetchCall[] = [];
   const reserveAnswers = [...(options.reserve ?? [])];
   const ledgerCalls: LedgerCall[] = [];
   const lines: string[] = [];
@@ -90,6 +94,14 @@ function setup(
   };
   const fetchStub = vi.fn((url: string | URL | Request, init?: RequestInit) => {
     const target = url instanceof Request ? url.url : url.toString();
+    if (target.startsWith(CLASSIFIER_ORIGIN)) {
+      classifierCalls.push({ url: target, init: init ?? {} });
+      return options.classify
+        ? options.classify()
+        : Promise.resolve(
+            Response.json({ complete: true, flags: { dataClasses: [], safetyCategories: [] } }),
+          );
+    }
     if (target.startsWith(LEDGER_ORIGIN)) {
       const path = target.slice(LEDGER_ORIGIN.length);
       const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as Record<
@@ -123,6 +135,7 @@ function setup(
     openBreakerStore: () => breakerStore,
     openRedis: redis.open,
     monotonicMs: () => 0,
+    random: options.random ?? (() => 0),
   };
   const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const reserves = () => ledgerCalls.filter((c) => c.path === "/v1/reservations");
@@ -138,6 +151,7 @@ function setup(
     ledgerCalls,
     reserves,
     settles,
+    classifierCalls,
   };
 }
 
@@ -999,5 +1013,204 @@ describe("screening (M5, ADRs 0020 and 0021)", () => {
         expect(`${name}: ${value}`).not.toContain(marker);
       for (const line of s.lines) expect(line).not.toContain(marker);
     }
+  });
+});
+
+describe("the model check beside the call (M5 plan D7, D10)", () => {
+  const on = (rate = 1, extra: Record<string, unknown> = {}) =>
+    routerConfig({ classifier: { enabled: true, sample_rate: rate }, ...extra });
+  const flags = (dataClasses: string[], safetyCategories: string[] = [], complete = true) =>
+    Promise.resolve(Response.json({ complete, flags: { dataClasses, safetyCategories } }));
+  const run = async (s: ReturnType<typeof setup>, body: unknown = VALID) => {
+    const response = await handleRequest(chat(body), s.deps);
+    const text = await readText(response.body);
+    return { response, text };
+  };
+  const eventNames = (s: ReturnType<typeof setup>) => s.events().map((e) => e.event);
+
+  it("off by default: no call, even when every draw would sample", async () => {
+    const s = setup({ random: () => 0 });
+    await run(s);
+    expect(s.classifierCalls).toHaveLength(0);
+  });
+
+  it("a sampled request sends its scanned texts, signed for audience classifier", async () => {
+    const s = setup({ config: on(), classify: () => flags(["internal"]) });
+    const body = { ...VALID, user: "end-user", stop: ["halt"] };
+    await run(s, body);
+    expect(s.classifierCalls).toHaveLength(1);
+    const call = s.classifierCalls[0];
+    expect(call?.url).toBe(`${CLASSIFIER_ORIGIN}/v1/classify`);
+    const sent = JSON.parse(new TextDecoder().decode(call?.init.body as Uint8Array)) as Record<
+      string,
+      unknown
+    >;
+    expect(sent).toEqual({
+      tenant: "tenant-a",
+      requestId: expect.any(String) as unknown,
+      texts: [PROMPT, "end-user", "halt"],
+    });
+    const header = new Headers(call?.init.headers).get("x-llm-router-assertion");
+    expect(header).toMatch(/^v1;kid=classifier-test-1;/u);
+    expect(s.events().find((e) => e.event === "model_flagged")).toMatchObject({
+      flagSource: "model",
+      dataClasses: ["internal"],
+      tenant: "tenant-a",
+    });
+  });
+
+  it("samples by the configured rate", async () => {
+    const skipped = setup({ config: on(0.5), random: () => 0.7 });
+    await run(skipped);
+    expect(skipped.classifierCalls).toHaveLength(0);
+    const taken = setup({ config: on(0.5), random: () => 0.3 });
+    await run(taken);
+    expect(taken.classifierCalls).toHaveLength(1);
+  });
+
+  it("the flags never change the tier", async () => {
+    const s = setup({ config: on(), classify: () => flags(["restricted", "public"]) });
+    const { response } = await run(s);
+    expect(response.headers.get("x-llm-router-tier")).toBe("small");
+    expect(s.calls[0]?.url).toBe("http://gateway.test:3001/v1/tiers/small/chat/completions");
+  });
+
+  it("flags that are not configured are dropped and counted as contract; the marker never appears", async () => {
+    const marker = `SECRET-PROMPT-${randomUUID()}`.toLowerCase().replace(/-/gu, "_");
+    const s = setup({
+      config: on(),
+      classify: () =>
+        flags(["internal", "s_" + marker.slice(0, 40)], ["prompt_injection", "other"]),
+    });
+    await run(s);
+    const flagged = s.events().find((e) => e.event === "model_flagged");
+    expect(flagged).toMatchObject({
+      dataClasses: ["internal"],
+      safetyCategories: ["prompt_injection"],
+    });
+    expect(s.events().find((e) => e.event === "model_unavailable")).toMatchObject({
+      modelFailure: "contract",
+    });
+    for (const line of s.lines) expect(line).not.toContain(marker.slice(0, 40));
+  });
+
+  it("complete: false is logged as incomplete, with no flags", async () => {
+    const s = setup({ config: on(), classify: () => flags([], [], false) });
+    await run(s);
+    expect(s.events().find((e) => e.event === "model_unavailable")).toMatchObject({
+      modelFailure: "incomplete",
+    });
+    expect(eventNames(s)).not.toContain("model_flagged");
+  });
+
+  it("enabled without the classifier variables is CONFIG_INVALID", async () => {
+    const variables = { gateway_origin: "http://gateway.test:3001", classifier_origin: "" };
+    const s = setup({ config: on(), variables });
+    await expectError(await handleRequest(chat(VALID), s.deps), 500, "CONFIG_INVALID");
+  });
+
+  it("text too large to scan is not sent", async () => {
+    const s = setup({ config: on() });
+    await run(s, { ...VALID, messages: [{ role: "user", content: "x".repeat(70_000) }] });
+    expect(s.classifierCalls).toHaveLength(0);
+  });
+
+  it("an outage is logged, opens the breaker after three, and then no call is made", async () => {
+    const breakerStore = new MemoryStore();
+    for (let i = 0; i < 3; i += 1) {
+      const s = setup({
+        config: on(),
+        breakerStore,
+        classify: () => Promise.resolve(new Response("", { status: 503 })),
+      });
+      await run(s);
+      expect(s.events().find((e) => e.event === "model_unavailable")).toMatchObject({
+        modelFailure: "unavailable",
+      });
+      if (i === 2) expect(eventNames(s)).toContain("classifier_breaker_open");
+    }
+    const after = setup({ config: on(), breakerStore });
+    const { response } = await run(after);
+    expect(response.status).toBe(200);
+    expect(after.classifierCalls).toHaveLength(0);
+  });
+
+  it("a refused connection and a malformed reply are connect and contract", async () => {
+    for (const [classify, failure] of [
+      [() => Promise.reject(new Error("connection refused")), "connect"],
+      [() => Promise.resolve(Response.json({ complete: true, text: "echo" })), "contract"],
+      [() => Promise.resolve(new Response("{}", { status: 404 })), "contract"],
+    ] as const) {
+      const s = setup({ config: on(), classify });
+      const { response } = await run(s);
+      expect(response.status).toBe(200);
+      expect(
+        s.events().find((e) => e.event === "model_unavailable"),
+        failure,
+      ).toMatchObject({
+        modelFailure: failure,
+      });
+    }
+  });
+
+  it("a 401 is logged as auth and does not count toward the breaker", async () => {
+    const breakerStore = new MemoryStore();
+    for (let i = 0; i < 4; i += 1) {
+      const s = setup({
+        config: on(),
+        breakerStore,
+        classify: () => Promise.resolve(new Response("", { status: 401 })),
+      });
+      await run(s);
+      expect(s.classifierCalls).toHaveLength(1);
+    }
+  });
+
+  it("the first byte is not delayed; the end waits for the check, at most its timeout", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const s = setup({ config: on(), classify: () => pending });
+    const response = await handleRequest(chat(VALID), s.deps);
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    let ended = false;
+    const rest = readText(
+      new ReadableStream({
+        async pull(controller) {
+          const next = await reader.read();
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        },
+      }),
+    ).then((text) => {
+      ended = true;
+      return text;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ended).toBe(false);
+    answer(Response.json({ complete: true, flags: { dataClasses: [], safetyCategories: [] } }));
+    expect(await rest).toContain("[DONE]");
+    expect(ended).toBe(true);
+  });
+
+  it("a check that never answers ends at classifier_timeout_ms and is logged as timeout", async () => {
+    const s = setup({
+      config: on(),
+      variables: {
+        gateway_origin: "http://gateway.test:3001",
+        classifier_timeout_ms: "30",
+      },
+      classify: () => new Promise<Response>(() => undefined),
+    });
+    const started = Date.now();
+    const { text } = await run(s);
+    expect(text).toContain("[DONE]");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(s.events().find((e) => e.event === "model_unavailable")).toMatchObject({
+      modelFailure: "timeout",
+    });
   });
 });

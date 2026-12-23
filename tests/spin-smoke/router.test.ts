@@ -5,9 +5,12 @@ import { detectorTable } from "../../packages/detect/test/fixtures.ts";
 import {
   DEAD_QUOTA_VARIABLES,
   QUOTA_PASSWORD_MARKER,
+  CLASSIFIER_TIMEOUT_MS,
   assertionVariables,
+  classifierVariables,
   devToken,
   ledgerVariables,
+  startFakeClassifier,
   startFakeLedger,
   startIssuer,
   startSpinApp,
@@ -22,6 +25,7 @@ let router: SpinApp;
 let issuer: SpinApp;
 let noLedger: SpinApp;
 let ledger: Awaited<ReturnType<typeof startFakeLedger>>;
+let classifier: Awaited<ReturnType<typeof startFakeClassifier>>;
 let token: string;
 
 beforeAll(async () => {
@@ -35,7 +39,9 @@ beforeAll(async () => {
   });
   issuer = await startIssuer();
   ledger = await startFakeLedger();
+  classifier = await startFakeClassifier();
   const routerVariables = {
+    ...classifierVariables(classifier.url),
     gateway_origin: gateway.url,
     issuer_origin: issuer.url,
     ...assertionVariables("router"),
@@ -58,6 +64,7 @@ afterAll(async () => {
   await router.stop();
   await noLedger.stop();
   await ledger.close();
+  await classifier.close();
   await issuer.stop();
   await gateway.stop();
   await mock.close();
@@ -192,6 +199,48 @@ describe("router in front of the gateway under Spin", () => {
     }
   });
 
+  // M5 Task 5, Step 1: the classifier call starts with the provider call and is still in flight
+  // while the router relays the answer. The first byte is not delayed; the end waits for the
+  // check, at most classifier_timeout_ms from its start (plan D10).
+  for (const stream of [true, false]) {
+    it(`keeps the model check in flight while relaying (stream: ${String(stream)})`, async () => {
+      classifier.set({ delayMs: 300, dataClasses: ["internal"] });
+      const before = classifier.calls.length;
+      const started = Date.now();
+      const response = await chat({ stream });
+      const headersAt = Date.now();
+      const text = await response.text();
+      const endedAt = Date.now();
+      expect(response.status).toBe(200);
+      if (stream) {
+        for (const chunk of CHUNKS) expect(text).toContain(`"content":"${chunk}"`);
+        expect(text.trimEnd().endsWith("data: [DONE]")).toBe(true);
+      } else {
+        expect(text).toContain(CHUNKS.join(""));
+      }
+      const call = classifier.calls[before];
+      expect(call?.receivedAt).toBeDefined();
+      expect(call?.body.texts).toEqual([PROMPT_MARKER]);
+      // The check was in flight while the answer was relayed: its reply came after the headers
+      // (stream) and the end of the answer came after its reply.
+      if (stream) expect(headersAt).toBeLessThan(call?.answeredAt ?? 0);
+      expect(endedAt).toBeGreaterThanOrEqual(call?.answeredAt ?? Infinity);
+      expect(endedAt - started).toBeLessThan(CLASSIFIER_TIMEOUT_MS + 1_000);
+    });
+  }
+
+  it("ends the answer at classifier_timeout_ms when the check is slower", async () => {
+    classifier.set({ delayMs: 3_000, dataClasses: [] });
+    const started = Date.now();
+    const response = await chat({ stream: true });
+    const text = await response.text();
+    const elapsed = Date.now() - started;
+    expect(text.trimEnd().endsWith("data: [DONE]")).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(CLASSIFIER_TIMEOUT_MS - 50);
+    expect(elapsed).toBeLessThan(CLASSIFIER_TIMEOUT_MS + 1_000);
+    classifier.set({ delayMs: 0 });
+  });
+
   it("writes prompt-free, password-free logs in both apps", async () => {
     await router.stop();
     await gateway.stop();
@@ -200,6 +249,10 @@ describe("router in front of the gateway under Spin", () => {
       expect(log).toContain(`"requestId":"${REQUEST_ID}"`);
       expect(log).not.toContain(PROMPT_MARKER);
       expect(log).not.toContain(QUOTA_PASSWORD_MARKER);
+      if (app === router) {
+        expect(log).toContain('"event":"model_flagged"');
+        expect(log).toContain('"modelFailure":"timeout"');
+      }
     }
   });
 });

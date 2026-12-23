@@ -65,6 +65,7 @@ function setup(
     openBreakerStore: () => breakerStore,
     openRedis: redis.open,
     monotonicMs: () => 0,
+    random: () => 0,
   };
   const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   return { deps, lines, events, fetchStub, redis };

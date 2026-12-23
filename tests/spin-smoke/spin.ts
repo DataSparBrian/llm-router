@@ -186,3 +186,68 @@ export function ledgerVariables(origin: string): Record<string, string> {
   const [kid, key] = Object.entries(keys.ledger ?? {})[0] ?? ["", ""];
   return { ledger_origin: origin, ledger_kid: kid, ledger_key: key };
 }
+
+// A stand-in for the region's classifier service (M5 Task 5), for the router smoke tests: answers
+// every classify call after delayMs with the flags set, and records when each call arrived and was
+// answered. It does not check assertions; the classifier's own smoke tests do.
+export type FakeClassifierCall = {
+  body: Record<string, unknown>;
+  receivedAt: number;
+  answeredAt: number;
+};
+export async function startFakeClassifier(): Promise<{
+  url: string;
+  calls: FakeClassifierCall[];
+  set: (options: { delayMs?: number; dataClasses?: string[] }) => void;
+  close: () => Promise<void>;
+}> {
+  const calls: FakeClassifierCall[] = [];
+  let delayMs = 0;
+  let dataClasses: string[] = [];
+  const server = createHttpServer((request, response) => {
+    const receivedAt = Date.now();
+    let text = "";
+    request.on("data", (chunk: Buffer) => (text += chunk.toString()));
+    request.on("end", () => {
+      setTimeout(() => {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({ complete: true, flags: { dataClasses, safetyCategories: [] } }),
+        );
+        const body = JSON.parse(text === "" ? "{}" : text) as Record<string, unknown>;
+        calls.push({ body, receivedAt, answeredAt: Date.now() });
+      }, delayMs);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${String(port)}`,
+    calls,
+    set: (options) => {
+      delayMs = options.delayMs ?? delayMs;
+      dataClasses = options.dataClasses ?? dataClasses;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => {
+          resolve();
+        });
+      }),
+  };
+}
+
+export const CLASSIFIER_TIMEOUT_MS = 500;
+
+export function classifierVariables(origin: string): Record<string, string> {
+  const keys = devKeys("classifier.json") as Record<string, string>;
+  const [kid, key] = Object.entries(keys)[0] ?? ["", ""];
+  return {
+    classifier_origin: origin,
+    classifier_kid: kid,
+    classifier_key: key,
+    classifier_audience: "classifier",
+    classifier_timeout_ms: String(CLASSIFIER_TIMEOUT_MS),
+  };
+}
