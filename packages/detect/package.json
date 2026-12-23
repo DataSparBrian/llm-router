@@ -1,0 +1,20 @@
+{
+  "name": "@llm-router/detect",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./texts": "./src/texts.ts",
+    "./fold": "./src/fold.ts",
+    "./detectors": "./src/detectors.ts",
+    "./builtin": "./src/builtin.ts",
+    "./complexity": "./src/complexity.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"
+  },
+  "dependencies": {
+    "@llm-router/contracts": "0.1.0"
+  }
+}
