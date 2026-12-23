@@ -109,8 +109,10 @@ ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence 
 
 **Interfaces — produces:** `scannedTexts(body)` (a `ChatRequest` to its D9 strings, with their total size), `compileDetectors(config)` (build time), `judgeText(texts, compiled, { now, deadlineMs }) → { complete: true, matchedClasses, safetyCategories } | { complete: false, failure: "incomplete" }` and `complexity(body) → { band, near }`, with no I/O.
 
-- [ ] **Step 1:** Tests: each kind matches and does not match (card numbers failing Luhn, keywords inside longer words, `project-falcon` against `project falcon`); full-width digits, zero-width and direction characters are detected; a pattern without `i` sees original case; a phrase split across two messages; every scanned field of D9, with a test that fails when `ChatRequestSchema` gains a string field that is not scanned; several classes at once; the deadline with an injected clock, including a keyword pass longer than one checkpoint; complexity at 0, 1 and 2 points. The same detector table passes in the Spin smoke component.
-- [ ] **Step 2:** Implement. Commit `feat(detect): tenant detectors and complexity score`.
+- [x] **Step 1:** Tests: each kind matches and does not match (card numbers failing Luhn, keywords inside longer words, `project-falcon` against `project falcon`); full-width digits, zero-width and direction characters are detected; a pattern without `i` sees original case; a phrase split across two messages; every scanned field of D9, with a test that fails when `ChatRequestSchema` gains a string field that is not scanned; several classes at once; the deadline with an injected clock, including a keyword pass longer than one checkpoint; complexity at 0, 1 and 2 points. The same detector table passes in the Spin smoke component.
+- [x] **Step 2:** Implement. Commit `feat(detect): tenant detectors and complexity score`.
+
+**As built:** the table and its synthetic fixtures are in `packages/detect/test/fixtures.ts`. Running it inside Spin moved to Task 4: a test-only Spin component would have meant a new app and build for one test, while the router, once it uses the library, shows each row's class in its tier header. Builtins are hand-written linear scans, not regular expressions. IBANs are matched in upper case only, tried at each group end so words after the number do not hide it. Complexity counts message text only. In Node, 64 detectors over 64 KiB took 2 to 8 ms; Task 7 measures the router.
 
 ### Task 4: Router — judge and decide
 
@@ -118,7 +120,7 @@ ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence 
 
 **Changes:** `RequestContext.dataClass` becomes `dataClasses: readonly string[]` and gains `safety` and `complexity`. Detectors are compiled in `index.ts` at build time with the config. `allowedTiers` stays the only list later stages choose from, so the M4 downgrade is constrained without change.
 
-- [ ] **Step 1:** Tests: D1's intersection, including two classes that share only the fallback's tiers; no match gives the baseline, never every tier; oversize, past the deadline and an exception each give the fallback's tiers and the request is served unless the tenant blocks; each D4 action with a determined and an undetermined verdict, including 413 for oversize and `off`; a prompt saying its text is public changes nothing; a downgrade never leaves `allowedTiers`; no log line contains the marker string.
+- [ ] **Step 1:** Tests: D1's intersection, including two classes that share only the fallback's tiers; no match gives the baseline, never every tier; oversize, past the deadline and an exception each give the fallback's tiers and the request is served unless the tenant blocks; each D4 action with a determined and an undetermined verdict, including 413 for oversize and `off`; a prompt saying its text is public changes nothing; a downgrade never leaves `allowedTiers`; no log line contains the marker string. The Spin smoke test runs Task 3's detector table through the built router and checks each row's tier.
 - [ ] **Step 2:** Implement. Commit `feat(router): classify before choosing a tier`.
 
 ### Task 5: Classifier service and the model path
