@@ -28,9 +28,11 @@ import { runPipeline, type RequestContext } from "./pipeline.ts";
 import { serve, type AssertionSigning, type RequestEnd, type Timeouts } from "./serve.ts";
 import { actualCostFor } from "./stages/budget.ts";
 import { STAGES } from "./stages/index.ts";
+import type { CompiledDetectors } from "@llm-router/detect/detectors";
 
 export type HandlerDeps = {
   config: RouterConfig; // validated at build time and embedded (ADR 0014)
+  detectors: CompiledDetectors; // the config's tenant detectors, compiled at build time
   getVariable: (name: string) => string | null;
   fetch: typeof fetch;
   log: Logger;
@@ -372,6 +374,7 @@ async function handleChat(
         log: deps.log,
         monotonicMs: deps.monotonicMs,
       },
+      screen: { detectors: deps.detectors, log: deps.log, monotonicMs: deps.monotonicMs },
     },
   );
   const ctx = result.ctx;

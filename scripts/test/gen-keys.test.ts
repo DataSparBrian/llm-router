@@ -1,3 +1,4 @@
+import { TABLE_TENANT } from "../../packages/detect/test/fixtures.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
@@ -28,6 +29,7 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-flex",
     "dev-client-burst",
     "dev-client-load",
+    "dev-client-table",
   ]);
   expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
   expect(issuer.clients["dev-client-b"]).toMatchObject({
@@ -62,10 +64,11 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-flex": "chat lane:flex",
     "dev-client-burst": "chat",
     "dev-client-load": "chat",
+    "dev-client-table": "chat",
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
   const tenants = parseRouterConfig(text).tenants;
-  expect(Object.keys(tenants)).toEqual(["dev-tenant-burst", "dev-tenant-load"]);
+  expect(Object.keys(tenants)).toEqual(["dev-tenant-burst", "dev-tenant-load", "dev-tenant-table"]);
   expect(tenants).toMatchObject({
     "dev-tenant-burst": { requests_per_minute: 5 },
     "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },
@@ -106,4 +109,16 @@ test("classifier keys: two distinct 32-byte keys whose kids name the audience", 
   const values = Object.values(keys);
   expect(new Set(values).size).toBe(2);
   for (const key of values) expect(Buffer.from(key, "base64url")).toHaveLength(32);
+});
+
+test("the table tenant blocks on every table detector, each raising the table category", () => {
+  const config = parseRouterConfig(stackConfig(example, {}));
+  const table = config.tenants["dev-tenant-table"];
+  expect(config.safety_categories).toContain("table_hit");
+  expect(table?.safety_action).toBe("block");
+  expect(table?.detectors.length).toBe(TABLE_TENANT.detectors.length);
+  for (const detector of table?.detectors ?? []) {
+    expect(detector.safety).toBe("table_hit");
+    expect(detector.data_class).toBeUndefined();
+  }
 });

@@ -120,8 +120,10 @@ ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence 
 
 **Changes:** `RequestContext.dataClass` becomes `dataClasses: readonly string[]` and gains `safety` and `complexity`. Detectors are compiled in `index.ts` at build time with the config. `allowedTiers` stays the only list later stages choose from, so the M4 downgrade is constrained without change.
 
-- [ ] **Step 1:** Tests: D1's intersection, including two classes that share only the fallback's tiers; no match gives the baseline, never every tier; oversize, past the deadline and an exception each give the fallback's tiers and the request is served unless the tenant blocks; each D4 action with a determined and an undetermined verdict, including 413 for oversize and `off`; a prompt saying its text is public changes nothing; a downgrade never leaves `allowedTiers`; no log line contains the marker string. The Spin smoke test runs Task 3's detector table through the built router and checks each row's tier.
-- [ ] **Step 2:** Implement. Commit `feat(router): classify before choosing a tier`.
+- [x] **Step 1:** Tests: D1's intersection, including two classes that share only the fallback's tiers; no match gives the baseline, never every tier; oversize, past the deadline and an exception each give the fallback's tiers and the request is served unless the tenant blocks; each D4 action with a determined and an undetermined verdict, including 413 for oversize and `off`; a prompt saying its text is public changes nothing; a downgrade never leaves `allowedTiers`; no log line contains the marker string. The Spin smoke test runs Task 3's detector table through the built router and checks each row's tier.
+- [x] **Step 2:** Implement. Commit `feat(router): classify before choosing a tier`.
+
+**As built:** `judge` logs one `classified` line per request (classes, source, complexity, scan time, any failure, the safety verdict), plus `safety_flagged` when a flag tenant's text matched a safety detector; a screening failure logs at error level. A tenant whose safety action is `off` gets no `safety` field. The Spin smoke test runs the table as a dev tenant (`dev-tenant-table`, from `gen-keys`) whose every table detector raises one safety category and blocks, so a matching row is refused 403 and any other is served; the dev config's tiers all start with `small`, so the tier header could not tell classes apart.
 
 ### Task 5: Classifier service and the model path
 

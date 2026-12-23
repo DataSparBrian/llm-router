@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { CHUNKS, startMockProvider, type MockProvider } from "@llm-router/mock-provider";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { detectorTable } from "../../packages/detect/test/fixtures.ts";
 import {
   DEAD_QUOTA_VARIABLES,
   QUOTA_PASSWORD_MARKER,
@@ -161,6 +162,34 @@ describe("router in front of the gateway under Spin", () => {
     expect(response.headers.get("x-llm-router-reason")).toBe("BUDGET_UNAVAILABLE");
     expect(response.headers.get("retry-after")).toBe("2");
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  // Task 3's detector table, run by the built router (M5). The table tenant blocks on every
+  // table detector, so a row that matches is refused 403 and a row that does not is served.
+  it("runs the detector table inside the Spin runtime", async () => {
+    const tableToken = await devToken(issuer.url, "dev-client-table");
+    for (const row of detectorTable()) {
+      const [first = "", user, ...stop] = row.texts;
+      const body: Record<string, unknown> = {
+        messages: [{ role: "user", content: `${PROMPT_MARKER} ${first}` }],
+        stream: false,
+      };
+      if (user !== undefined) body.user = user;
+      if (stop.length > 0) body.stop = stop;
+      const response = await fetch(`${router.url}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-request-id": REQUEST_ID,
+          authorization: `Bearer ${tableToken}`,
+        },
+        body: JSON.stringify(body),
+      });
+      const matched = row.classes.length + (row.categories?.length ?? 0) > 0;
+      expect(response.status, row.name).toBe(matched ? 403 : 200);
+      if (matched) expect(response.headers.get("x-llm-router-reason")).toBe("SAFETY_BLOCKED");
+      await response.body?.cancel();
+    }
   });
 
   it("writes prompt-free, password-free logs in both apps", async () => {

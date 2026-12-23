@@ -7,7 +7,14 @@ import type { RedisConn, RedisParameter, RedisResult } from "@llm-router/quota/a
 import { RELEASE_SCRIPT } from "@llm-router/quota/script";
 import { createBreaker } from "@llm-router/spin-support/breaker";
 import type { LedgerFailure, ReserveRequest, ReserveResponse } from "@llm-router/contracts";
-import type { LedgerDeps, PipelineDeps, QuotaDeps, RequestContext } from "../src/pipeline.ts";
+import { compileDetectors } from "@llm-router/detect/detectors";
+import type {
+  LedgerDeps,
+  PipelineDeps,
+  QuotaDeps,
+  RequestContext,
+  ScreenDeps,
+} from "../src/pipeline.ts";
 
 const EXAMPLE = parse(
   readFileSync(new URL("../../../config/example.yaml", import.meta.url), "utf8"),
@@ -215,9 +222,20 @@ export function seededStore(): MemoryStore {
   return store;
 }
 
+// Screening deps: the config's detectors compiled as the router's entry point does, and a clock
+// that does not move unless a test passes one.
+export function screenDeps(
+  config: RouterConfig = routerConfig(),
+  log = createLogger(() => undefined),
+  monotonicMs: () => number = () => 0,
+): ScreenDeps {
+  return { detectors: compileDetectors(config), log, monotonicMs };
+}
+
 // Defined last: quotaDeps needs MemoryStore.
 export const DEPS: PipelineDeps = {
   config: routerConfig(),
   quota: quotaDeps(),
   ledger: ledgerDeps(),
+  screen: screenDeps(),
 };

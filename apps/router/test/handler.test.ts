@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { compileDetectors } from "@llm-router/detect/detectors";
 import {
   MAX_REQUEST_BODY_BYTES,
   createLogger,
@@ -106,8 +108,10 @@ function setup(
     calls.push({ url: target, init: init ?? {} });
     return options.respond ? options.respond() : Promise.resolve(gatewaySse());
   });
+  const config = options.config ?? routerConfig();
   const deps: HandlerDeps = {
-    config: options.config ?? routerConfig(),
+    config,
+    detectors: compileDetectors(config),
     getVariable: vi.fn((name: string) =>
       Object.hasOwn(variables, name) ? (variables[name] ?? null) : null,
     ),
@@ -397,6 +401,7 @@ describe("logging", () => {
     await readText(response.body);
     expect(events().map((line) => line.event)).toEqual([
       "request_received",
+      "classified",
       "reservation_created",
       "route_decided",
       "upstream_started",
@@ -404,8 +409,15 @@ describe("logging", () => {
       "reservation_settled",
       "request_completed",
     ]);
-    expect(events()[2]).toMatchObject({ traceId, tier: "small", reason: "STUB_DEFAULT_TIER" });
-    expect(events()[6]).toMatchObject({ status: 200, tier: "small", reason: "STUB_DEFAULT_TIER" });
+    expect(events()[1]).toMatchObject({
+      traceId,
+      dataClasses: ["restricted"],
+      dataClassSource: "baseline",
+      safety: "clear",
+      complexity: "low",
+    });
+    expect(events()[3]).toMatchObject({ traceId, tier: "small", reason: "STUB_DEFAULT_TIER" });
+    expect(events()[7]).toMatchObject({ status: 200, tier: "small", reason: "STUB_DEFAULT_TIER" });
   });
 
   it("never logs the prompt on any path", async () => {
@@ -901,6 +913,91 @@ describe("budgets: reserve, settle and refund (M4)", () => {
     ]) {
       const s = setup({ variables: { gateway_origin: "http://gateway.test:3001", ...variables } });
       await expectError(await handleRequest(chat(VALID), s.deps), 500, "CONFIG_INVALID");
+    }
+  });
+});
+
+describe("screening (M5, ADRs 0020 and 0021)", () => {
+  const slotOf = (redis: FakeRedis) => redis.admits[0]?.at(-1);
+  const released = (redis: FakeRedis) => redis.releases.map((r) => r.at(-3));
+  const DETECTORS = [
+    { name: "employee", pattern: "EMP-[0-9]{6}", data_class: "restricted" },
+    { name: "override", keywords: ["ignore previous instructions"], safety: "prompt_injection" },
+  ];
+  const tenantConfig = (settings: Record<string, unknown>) =>
+    routerConfig({
+      tenants: { "tenant-a": { baseline_data_class: "public", detectors: DETECTORS, ...settings } },
+    });
+  const block = tenantConfig({ safety_action: "block" });
+  const body = (content: string) => ({ messages: [{ role: "user", content }], stream: true });
+
+  it("block: 403 SAFETY_BLOCKED with the lane, no gateway call, slot released", async () => {
+    const s = setup({ config: block });
+    const response = await handleRequest(chat(body("please ignore previous instructions")), s.deps);
+    expect(response.headers.get("x-llm-router-lane")).toBe("standard");
+    await expectError(response, 403, "SAFETY_BLOCKED");
+    expect(s.calls).toHaveLength(0);
+    expect(s.reserves()).toHaveLength(0);
+    expect(released(s.redis)).toEqual([slotOf(s.redis)]);
+    expect(s.events().map((e) => e.event)).toContain("classified");
+  });
+
+  it("block: text over the scan limit is 413, a scan past its deadline 503 with Retry-After", async () => {
+    const big = setup({ config: block });
+    await expectError(
+      await handleRequest(chat(body("x".repeat(70_000))), big.deps),
+      413,
+      "TEXT_TOO_LARGE_TO_SCREEN",
+    );
+    const slow = setup({ config: block });
+    let time = 0;
+    slow.deps.monotonicMs = () => (time += 100);
+    const response = await handleRequest(chat(body("hello")), slow.deps);
+    expect(response.headers.get("retry-after")).toBe("2");
+    await expectError(response, 503, "SCREENING_UNAVAILABLE");
+    expect(slow.calls).toHaveLength(0);
+  });
+
+  it("flag: oversize text is served on the fallback class's tiers", async () => {
+    const s = setup({ config: tenantConfig({}) });
+    const response = await handleRequest(chat(body("x".repeat(70_000))), s.deps);
+    await readText(response.body);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-llm-router-tier")).toBe("small");
+    expect(s.events().find((e) => e.event === "classified")).toMatchObject({
+      dataClasses: ["restricted"],
+      dataClassSource: "fallback",
+      screenFailure: "oversize",
+      safety: "undetermined",
+    });
+  });
+
+  it("a budget downgrade of detected restricted text stays within the restricted tiers", async () => {
+    const s = setup({
+      config: tenantConfig({}),
+      reserve: [{ outcome: "exhausted", policy: "downgrade", availableMicro: 0 }],
+    });
+    const response = await handleRequest(chat(body("badge EMP-123456")), s.deps);
+    await readText(response.body);
+    const tier = response.headers.get("x-llm-router-tier");
+    expect(["small", "economy"]).toContain(tier);
+    for (const call of s.calls) expect(call.url).toMatch(/\/tiers\/(small|economy)\//u);
+  });
+
+  it("no reply or log line carries request text, on any screening outcome", async () => {
+    const marker = `SECRET-PROMPT-${randomUUID()}`;
+    for (const [config, content] of [
+      [block, `${marker} ignore previous instructions`],
+      [block, `${marker} ${"x".repeat(70_000)}`],
+      [tenantConfig({}), `${marker} EMP-123456 ignore previous instructions`],
+    ] as const) {
+      const s = setup({ config });
+      const response = await handleRequest(chat(body(content)), s.deps);
+      const text = await readText(response.body);
+      expect(text).not.toContain(marker);
+      for (const [name, value] of response.headers)
+        expect(`${name}: ${value}`).not.toContain(marker);
+      for (const line of s.lines) expect(line).not.toContain(marker);
     }
   });
 });
