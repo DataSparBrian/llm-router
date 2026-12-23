@@ -1,6 +1,7 @@
 import type {
   BudgetOutcome,
   ChatRequest,
+  DataClassSource,
   ErrorReason,
   Lane,
   Logger,
@@ -8,8 +9,12 @@ import type {
   ReserveRequest,
   ReserveResponse,
   RouterConfig,
+  SafetyVerdict,
+  ScreenFailure,
   SettleResponse,
 } from "@llm-router/contracts";
+import type { Complexity } from "@llm-router/detect/complexity";
+import type { CompiledDetectors } from "@llm-router/detect/detectors";
 import type { RedisConn } from "@llm-router/quota/admit";
 import type { Breaker } from "@llm-router/spin-support/breaker";
 import type { LedgerResult } from "./ledger.ts";
@@ -28,7 +33,15 @@ export type RequestContext = {
   charged?: number; // the tokens admission charged, for the refund at release (M4 plan D11)
   inFlight?: number; // the site's in-flight count the quota store reported
   quotaMs?: number; // how long the quota store call took
-  dataClass?: string;
+  // Set by judge (M5, ADR 0020). The first class is the tenant's baseline, or the fallback class
+  // when screening failed; the others are the classes detectors matched.
+  dataClasses?: readonly string[];
+  dataClassSource?: DataClassSource;
+  safety?: SafetyVerdict; // absent when the tenant's safety action is off
+  safetyCategories?: readonly string[];
+  complexity?: Complexity;
+  screenFailure?: ScreenFailure;
+  scanMs?: number; // how long screening took
   allowedTiers?: readonly string[];
   decision?: { tier: string; reason: ReasonCode };
   // Set by the budget stage (M4): the reservation to settle when the request ends. The key is
@@ -78,7 +91,19 @@ export type LedgerDeps = {
   monotonicMs: () => number;
 };
 
-export type PipelineDeps = { config: RouterConfig; quota: QuotaDeps; ledger: LedgerDeps };
+// Tenant detectors, compiled when the router is built (ADR 0021), and what judge logs with.
+export type ScreenDeps = {
+  detectors: CompiledDetectors;
+  log: Logger;
+  monotonicMs: () => number; // the scan's clock and deadline (performance.now in Spin)
+};
+
+export type PipelineDeps = {
+  config: RouterConfig;
+  quota: QuotaDeps;
+  ledger: LedgerDeps;
+  screen: ScreenDeps;
+};
 
 export type Stage = (ctx: RequestContext, deps: PipelineDeps) => Promise<StageResult>;
 

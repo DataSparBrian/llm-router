@@ -12,7 +12,8 @@ describe("STAGES with config/example.yaml", () => {
       ctx: {
         ...CONTEXT,
         lane: "standard",
-        dataClass: "restricted",
+        dataClasses: ["restricted"],
+        dataClassSource: "baseline",
         allowedTiers: ["small", "economy"],
         decision: { tier: "small", reason: "STUB_DEFAULT_TIER" },
       },
@@ -34,15 +35,21 @@ describe("STAGES with config/example.yaml", () => {
 });
 
 describe("decide", () => {
-  it("fails closed for a missing, unknown or inherited data class", async () => {
-    for (const dataClass of [undefined, "secret", "constructor", "__proto__"]) {
-      const ctx = dataClass === undefined ? CONTEXT : { ...CONTEXT, dataClass };
+  it("fails closed for missing, empty, unknown or inherited data classes", async () => {
+    for (const dataClasses of [
+      undefined,
+      [],
+      ["secret"],
+      ["public", "constructor"],
+      ["__proto__"],
+    ]) {
+      const ctx = dataClasses === undefined ? CONTEXT : { ...CONTEXT, dataClasses };
       expect(await decide(ctx, DEPS)).toEqual({ ok: false, reason: "NO_ALLOWED_TIER" });
     }
   });
 
   it("picks the first tier the class allows", async () => {
-    const result = await decide({ ...CONTEXT, dataClass: "public" }, DEPS);
+    const result = await decide({ ...CONTEXT, dataClasses: ["public"] }, DEPS);
     expect(result.ok && result.ctx.decision).toEqual({
       tier: "small",
       reason: "STUB_DEFAULT_TIER",

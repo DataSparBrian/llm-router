@@ -8,6 +8,7 @@ import {
   FakeLedger,
   MemoryStore,
   ledgerDeps,
+  screenDeps,
   quotaDeps,
   routerConfig,
 } from "./helpers.ts";
@@ -18,6 +19,7 @@ function setup(config: RouterConfig = routerConfig()) {
   const store = new MemoryStore();
   const deps: PipelineDeps = {
     config,
+    screen: screenDeps(config),
     quota: quotaDeps(),
     ledger: {
       ...ledgerDeps(ledger, store),

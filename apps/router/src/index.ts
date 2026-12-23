@@ -1,6 +1,7 @@
 // Spin entry point: wires the real host functions into the handler. Everything testable lives
 // in handler.ts, pipeline.ts, stages/ and serve.ts.
 import { createLogger, parseRouterConfig, warmValidators } from "@llm-router/contracts";
+import { compileDetectors } from "@llm-router/detect/detectors";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
 import * as Kv from "@spinframework/spin-kv";
 import * as Redis from "@spinframework/spin-redis";
@@ -28,7 +29,9 @@ z.config({ jitless: true });
 // Runs when the component is built: ComponentizeJS evaluates this module at build time and
 // snapshots the result, so the config is parsed and validated once, not on every request, and
 // an invalid config fails the build (ADR 0014). The file is written by `npm run gen:config`.
+// Tenant detectors are compiled here too, so no request pays for it (M5 plan D8).
 const config = parseRouterConfig(configText);
+const detectors = compileDetectors(config);
 warmValidators();
 const log = createLogger((line) => {
   console.log(line);
@@ -37,6 +40,7 @@ const log = createLogger((line) => {
 onFetch((request) =>
   handleRequest(request, {
     config,
+    detectors,
     getVariable: (name) => Variables.get(name),
     fetch: (input, init) => fetch(input, init),
     log,

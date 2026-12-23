@@ -1,3 +1,4 @@
+import { compileDetectors } from "@llm-router/detect/detectors";
 import { createLogger } from "@llm-router/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { handleRequest, type HandlerDeps } from "../src/handler.ts";
@@ -54,6 +55,7 @@ function setup(
   });
   const deps: HandlerDeps = {
     config: routerConfig(),
+    detectors: compileDetectors(routerConfig()),
     getVariable: (name) => (Object.hasOwn(variables, name) ? (variables[name] ?? null) : null),
     fetch: fetchStub,
     log: createLogger((line) => lines.push(line)),

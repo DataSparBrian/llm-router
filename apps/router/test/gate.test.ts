@@ -8,6 +8,7 @@ import {
   MemoryStore,
   QUOTA_PASSWORD,
   ledgerDeps,
+  screenDeps,
   quotaDeps,
   routerConfig,
 } from "./helpers.ts";
@@ -22,6 +23,7 @@ function setup(redis = new FakeRedis()) {
     config: routerConfig(),
     quota: { ...quotaDeps(redis, store), log: createLogger((line) => lines.push(line)) },
     ledger: ledgerDeps(),
+    screen: screenDeps(),
   };
   const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   return { deps, redis, lines, events };

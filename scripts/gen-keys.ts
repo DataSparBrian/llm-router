@@ -25,6 +25,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
+import { TABLE_TENANT } from "../packages/detect/test/fixtures.ts";
 
 const root = new URL("../", import.meta.url);
 const path = (relative: string) => fileURLToPath(new URL(relative, root));
@@ -48,6 +49,7 @@ export const CLIENTS = {
   },
   "dev-client-burst": { tenant: "dev-tenant-burst", region: "region-a", scopes: ["chat"] },
   "dev-client-load": { tenant: "dev-tenant-load", region: "region-a", scopes: ["chat"] },
+  "dev-client-table": { tenant: "dev-tenant-table", region: "region-a", scopes: ["chat"] },
 } as const;
 
 // A low limit so the end-to-end tests can reach it in a few requests, and limits the load tests
@@ -118,6 +120,20 @@ export function classifierKeys(stamp: string): Record<string, string> {
   };
 }
 
+// The Spin smoke test runs the detector table (packages/detect/test/fixtures.ts) through the built
+// router as this tenant: every table detector raises one safety category and the tenant blocks,
+// so a row that matches is refused 403 and a row that does not is served (M5 Task 4).
+export const TABLE_CATEGORY = "table_hit";
+export const TABLE_TENANT_SETTINGS = {
+  safety_action: "block",
+  detectors: TABLE_TENANT.detectors.map((detector) => {
+    const kind: Record<string, unknown> = { ...detector };
+    delete kind.data_class;
+    delete kind.safety;
+    return { ...kind, safety: TABLE_CATEGORY };
+  }),
+};
+
 export function stackConfig(
   exampleText: string,
   secrets: Record<string, string>,
@@ -135,7 +151,15 @@ export function stackConfig(
     };
   }
   document.setIn(["issuer", "clients"], clients);
-  document.setIn(["router", "tenants"], TENANT_LIMITS);
+  document.setIn(["router", "tenants"], {
+    ...TENANT_LIMITS,
+    "dev-tenant-table": TABLE_TENANT_SETTINGS,
+  });
+  const categories =
+    (
+      document.getIn(["router", "safety_categories"]) as { toJSON(): string[] } | undefined
+    )?.toJSON() ?? [];
+  document.setIn(["router", "safety_categories"], [...categories, TABLE_CATEGORY]);
   document.setIn(["issuer", "previous_public_keys"], previousPublicKeys);
   return document.toString();
 }
