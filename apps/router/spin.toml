@@ -36,6 +36,15 @@ ledger_key = { required = true, secret = true }
 ledger_kid = { required = true }
 ledger_timeout_ms = { default = "300" }
 ledger_settle_timeout_ms = { default = "300" }
+# The optional model check (ADR 0021), read only when router.classifier.enabled is true in the
+# build config. Signed with the router's own key for audience classifier_audience; bounded by
+# classifier_timeout_ms from its start. The origin's default is a placeholder that is never called
+# while the check is off; the key has none, so the check on without a key is CONFIG_INVALID.
+classifier_origin = { default = "http://127.0.0.1:1" }
+classifier_audience = { default = "classifier" }
+classifier_key = { default = "", secret = true }
+classifier_kid = { default = "" }
+classifier_timeout_ms = { default = "500" }
 
 [[trigger.http]]
 route = "/..."
@@ -43,13 +52,14 @@ component = "router"
 
 [component.router]
 source = "dist/router.wasm"
-# The router can reach the gateway, the issuer's key endpoint, the local quota proxy and its
-# region's ledger, nothing else.
+# The router can reach the gateway, the issuer's key endpoint, the local quota proxy, its region's
+# ledger and its region's classifier, nothing else.
 allowed_outbound_hosts = [
   "{{ gateway_origin }}",
   "{{ issuer_origin }}",
   "{{ quota_store_address }}",
   "{{ ledger_origin }}",
+  "{{ classifier_origin }}",
 ]
 # The issuer's public keys (ADR 0017) and the quota breaker (ADR 0018). Labels are defined in
 # runtime-config.toml.
@@ -78,6 +88,11 @@ ledger_key = "{{ ledger_key }}"
 ledger_kid = "{{ ledger_kid }}"
 ledger_timeout_ms = "{{ ledger_timeout_ms }}"
 ledger_settle_timeout_ms = "{{ ledger_settle_timeout_ms }}"
+classifier_origin = "{{ classifier_origin }}"
+classifier_audience = "{{ classifier_audience }}"
+classifier_key = "{{ classifier_key }}"
+classifier_kid = "{{ classifier_kid }}"
+classifier_timeout_ms = "{{ classifier_timeout_ms }}"
 
 [component.router.build]
 command = "npm run build"

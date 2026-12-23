@@ -23,6 +23,8 @@ urls=(
   "http://127.0.0.1:$LEDGER_GLOBAL_PORT/healthz"
   "http://127.0.0.1:$LEDGER_A_PORT/healthz"
   "http://127.0.0.1:$LEDGER_B_PORT/healthz"
+  "http://127.0.0.1:$CLASSIFIER_A_PORT/healthz"
+  "http://127.0.0.1:$CLASSIFIER_B_PORT/healthz"
 )
 deadline=$((SECONDS + 120))
 for url in "${urls[@]}"; do

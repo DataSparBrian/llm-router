@@ -26,6 +26,8 @@ const APPLIES_TO: Record<FaultMode, "any" | "stream" | "complete"> = {
 
 export const CHUNKS = ["mock-0 ", "mock-1 ", "mock-2 ", "mock-3 ", "mock-4 "];
 export const MODEL = "mock-model";
+export const DECISION_PATH = "/v1/decide";
+export const DECISION_YES_MARKER = "MOCK-DECISION-YES";
 
 const CHUNK_GAP_MS = 20;
 const SLOW_HEADERS_MS = 15_000;
@@ -139,6 +141,10 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   let armed: FaultMode | undefined;
   let chatRequests = 0;
   let faultsFired = 0;
+  // The fake decision endpoint (M5 Task 5): every question gets this score, after this delay.
+  // A text containing DECISION_YES_MARKER scores 1, so a test can flag one request.
+  let decision = { noul: 0, delayMs: 0, status: 200 };
+  let decisionRequests = 0;
 
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -153,6 +159,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     if (request.method === "GET" && path === "/__control/stats") {
       json(response, 200, {
         chat_requests: chatRequests,
+        decision_requests: decisionRequests,
         faults_fired: faultsFired,
         armed: armed ?? null,
       });
@@ -162,6 +169,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       armed = undefined;
       chatRequests = 0;
       faultsFired = 0;
+      decision = { noul: 0, delayMs: 0, status: 200 };
+      decisionRequests = 0;
       response.writeHead(204).end();
       return;
     }
@@ -180,7 +189,43 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       response.writeHead(204).end();
       return;
     }
+    if (request.method === "POST" && path === "/__control/decision") {
+      const value = JSON.parse(await readBody(request)) as Partial<typeof decision>;
+      decision = {
+        noul: typeof value.noul === "number" ? value.noul : 0,
+        delayMs: typeof value.delayMs === "number" ? value.delayMs : 0,
+        status: typeof value.status === "number" ? value.status : 200,
+      };
+      response.writeHead(204).end();
+      return;
+    }
     response.writeHead(404).end();
+  }
+
+  // A yes/no decision server: answers each named question with the configured score.
+  async function handleDecision(request: IncomingMessage, response: ServerResponse) {
+    let body: { state?: unknown; questions?: unknown };
+    try {
+      body = JSON.parse(await readBody(request)) as typeof body;
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
+    decisionRequests += 1;
+    if (decision.delayMs > 0) await wait(decision.delayMs);
+    if (decision.status !== 200) {
+      json(response, decision.status, { error: { message: "mock decision failure" } });
+      return;
+    }
+    const questions =
+      typeof body.questions === "object" && body.questions !== null
+        ? Object.keys(body.questions)
+        : [];
+    const yes = typeof body.state === "string" && body.state.includes(DECISION_YES_MARKER);
+    const answers = Object.fromEntries(
+      questions.map((name) => [name, { noul: yes ? 1 : decision.noul }]),
+    );
+    json(response, 200, { model: MODEL, answers });
   }
 
   async function handleChat(request: IncomingMessage, response: ServerResponse) {
@@ -265,6 +310,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       route = handleControl(request, response, path);
     } else if (request.method === "POST" && path === "/v1/chat/completions") {
       route = handleChat(request, response);
+    } else if (request.method === "POST" && path === DECISION_PATH) {
+      route = handleDecision(request, response);
     } else {
       response.writeHead(404).end();
       route = Promise.resolve();

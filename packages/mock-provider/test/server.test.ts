@@ -1,6 +1,12 @@
 import { request as httpRequest } from "node:http";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { CHUNKS, mockUsage, startMockProvider } from "../src/server.ts";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, test } from "vitest";
+import {
+  CHUNKS,
+  DECISION_PATH,
+  DECISION_YES_MARKER,
+  mockUsage,
+  startMockProvider,
+} from "../src/server.ts";
 
 let mock: Awaited<ReturnType<typeof startMockProvider>>;
 
@@ -272,9 +278,19 @@ describe("control endpoint", () => {
     await arm("before-first-token");
     await chat(true);
     await (await chat(false)).text();
-    expect(await stats()).toEqual({ chat_requests: 2, faults_fired: 1, armed: null });
+    expect(await stats()).toEqual({
+      chat_requests: 2,
+      decision_requests: 0,
+      faults_fired: 1,
+      armed: null,
+    });
     await control("reset");
-    expect(await stats()).toEqual({ chat_requests: 0, faults_fired: 0, armed: null });
+    expect(await stats()).toEqual({
+      chat_requests: 0,
+      decision_requests: 0,
+      faults_fired: 0,
+      armed: null,
+    });
   });
 });
 
@@ -310,4 +326,42 @@ describe("lifecycle", () => {
 
 test("unknown paths answer 404", async () => {
   expect((await fetch(`${mock.url}/nope`)).status).toBe(404);
+});
+
+describe("fake decision endpoint (M5)", () => {
+  const decide = (url: string, state: string) =>
+    fetch(`${url}${DECISION_PATH}`, {
+      method: "POST",
+      body: JSON.stringify({
+        state,
+        questions: {
+          a: { type: "noul", instructions: "q?" },
+          b: { type: "noul", instructions: "r?" },
+        },
+      }),
+    });
+
+  it("answers every question with the configured score; the marker scores 1", async () => {
+    const mock = await startMockProvider({ port: 0, host: "127.0.0.1" });
+    try {
+      expect(await (await decide(mock.url, "text")).json()).toMatchObject({
+        answers: { a: { noul: 0 }, b: { noul: 0 } },
+      });
+      expect(await (await decide(mock.url, `x ${DECISION_YES_MARKER}`)).json()).toMatchObject({
+        answers: { a: { noul: 1 } },
+      });
+      await fetch(`${mock.url}/__control/decision`, {
+        method: "POST",
+        body: JSON.stringify({ noul: 0.4, status: 503 }),
+      });
+      expect((await decide(mock.url, "text")).status).toBe(503);
+      const stats = (await (await fetch(`${mock.url}/__control/stats`)).json()) as Record<
+        string,
+        number
+      >;
+      expect(stats.decision_requests).toBe(3);
+    } finally {
+      await mock.close();
+    }
+  });
 });
