@@ -10,6 +10,10 @@ import { fileURLToPath } from "node:url";
 import { isMap, parseDocument, type Document } from "yaml";
 import { z } from "zod";
 import { ChatRequestSchema } from "../packages/contracts/src/chat.ts";
+import {
+  ClassifyRequestSchema,
+  ClassifyResponseSchema,
+} from "../packages/contracts/src/classifier.ts";
 import { REASONS } from "../packages/contracts/src/codes.ts";
 import {
   BudgetRequestSchema,
@@ -25,12 +29,13 @@ import {
 } from "../packages/contracts/src/ledger.ts";
 import { LANES } from "../packages/contracts/src/quota.ts";
 
-export type OpenApiApp = "router" | "gateway" | "ledger";
+export type OpenApiApp = "router" | "gateway" | "ledger" | "classifier";
 
 export const OPENAPI_FILES = {
   router: new URL("../packages/contracts/openapi/router.yaml", import.meta.url),
   gateway: new URL("../packages/contracts/openapi/gateway.yaml", import.meta.url),
   ledger: new URL("../packages/contracts/openapi/ledger.yaml", import.meta.url),
+  classifier: new URL("../packages/contracts/openapi/classifier.yaml", import.meta.url),
 } as const satisfies Record<OpenApiApp, URL>;
 
 const ref = (name: string) => ({ $ref: `#/components/headers/${name}` });
@@ -59,6 +64,19 @@ const LEDGER_SCHEMAS = {
   ExpireResponse: ExpireResponseSchema,
 } as const;
 
+const CLASSIFIER_SCHEMAS = {
+  ClassifyRequest: ClassifyRequestSchema,
+  ClassifyResponse: ClassifyResponseSchema,
+} as const;
+
+// Wire schemas generated from zod for each app.
+const APP_SCHEMAS: Record<OpenApiApp, Record<string, z.ZodType>> = {
+  router: { ChatRequest: ChatRequestSchema },
+  gateway: { ChatRequest: ChatRequestSchema },
+  ledger: LEDGER_SCHEMAS,
+  classifier: CLASSIFIER_SCHEMAS,
+};
+
 // Error reasons the app emits or passes through, in table order.
 export function errorCodes(app: OpenApiApp): string[] {
   return Object.entries(REASONS)
@@ -68,7 +86,8 @@ export function errorCodes(app: OpenApiApp): string[] {
 }
 
 // Statuses a chat request can end with once its lane is resolved (after authentication).
-const LANE_STATUSES = new Set(["200", "402", "429", "500", "502", "503"]);
+// 403 and 413 also carry it for the screening reasons, which come after the gate (ADR 0020).
+const LANE_STATUSES = new Set(["200", "402", "403", "413", "429", "500", "502", "503"]);
 
 function setResponseHeaders(document: Document, responsesPath: string[], isChat: boolean) {
   const responses = document.getIn(responsesPath);
@@ -88,12 +107,8 @@ function setResponseHeaders(document: Document, responsesPath: string[], isChat:
 
 export function updateOpenApi(text: string, app: OpenApiApp): string {
   const document = parseDocument(text);
-  if (app === "ledger") {
-    for (const [name, schema] of Object.entries(LEDGER_SCHEMAS)) {
-      document.setIn(["components", "schemas", name], jsonSchema(schema));
-    }
-  } else {
-    document.setIn(["components", "schemas", "ChatRequest"], chatRequestJsonSchema());
+  for (const [name, schema] of Object.entries(APP_SCHEMAS[app])) {
+    document.setIn(["components", "schemas", name], jsonSchema(schema));
   }
   document.setIn(["components", "schemas", "Error", "properties", "error", "properties", "code"], {
     type: "string",
@@ -113,7 +128,7 @@ export function updateOpenApi(text: string, app: OpenApiApp): string {
     },
     RetryAfter: {
       description:
-        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE and AUTH_UNAVAILABLE.",
+        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE and MODEL_UNAVAILABLE.",
       schema: { type: "integer", minimum: 1 },
     },
   });

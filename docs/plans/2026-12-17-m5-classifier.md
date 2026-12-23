@@ -98,8 +98,10 @@ A detector either matches or it does not, so "text a detector matches never reac
 
 ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence that restricted data never reaches a forbidden tier (now: text a detector matches), and what "cannot be determined" means (oversize, incomplete or failed screening; text that simply matches nothing gets the tenant's baseline). It extends ADR 0013 with the empty-fallback rule. ADR 0021 records D6 and D7, supersedes ADR 0003 for rule detectors (they run in the router; the classifier service remains, for models only) and notes that keyword lists are embedded in the router's Wasm file.
 
-- [ ] **Step 1:** Tests first: config accepts the example; refuses an unknown class, category or tenant, a duplicate detector, every pattern form D8 forbids (including `(a+)+`, `.*`, `a{2,}`, a lookahead), a pattern that is slow on the adversarial strings, more than 32 phrases under one first word, a detector with no effect or two, a fallback class with no tiers, the D2 and D4 combinations, and `sample_rate` outside 0 to 1; the schemas refuse unknown fields; the log allow-list accepts the new fields and drops anything else.
-- [ ] **Step 2:** Implement; write ADRs 0020 and 0021. Commit `feat(contracts): classifier contracts; ADRs 0020 and 0021`.
+- [x] **Step 1:** Tests first: config accepts the example; refuses an unknown class, category or tenant, a duplicate detector, every pattern form D8 forbids (including `(a+)+`, `.*`, `a{2,}`, a lookahead), a pattern that is slow on the adversarial strings, more than 32 phrases under one first word, a detector with no effect or two, a fallback class with no tiers, the D2 and D4 combinations, and `sample_rate` outside 0 to 1; the schemas refuse unknown fields; the log allow-list accepts the new fields and drops anything else.
+- [x] **Step 2:** Implement; write ADRs 0020 and 0021. Commit `feat(contracts): classifier contracts; ADRs 0020 and 0021`.
+
+**As built:** the pattern rule also refuses a quantifier on a group holding an alternation, and a pattern whose quantifiers allow more than 10,000 combinations (product of largest repeat + 1); both stop backtracking the plan's wording allowed (ADR 0021). The classifier's 503 is a new reason, `MODEL_UNAVAILABLE`, which the router never passes on. The `classifier` config section is optional; `gen-config` refuses the model check on without it, and a check that names an unknown class or category. Router tests that needed a fallback class with no tiers build that config without validation, to keep testing `decide`'s defence.
 
 ### Task 3: Detector library
 
@@ -141,6 +143,8 @@ ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence 
 
 ### Task 7: SLO, gates and release
 
+**Deferred (owner, 2026-12-23):** the test machine is not reachable while the owner is away, so Tasks 2 to 6 go ahead first and Task 7's load runs wait until it is. Risk: Tasks 3 to 6 are built against D6's targets without the final design measured; if Task 7 misses a target, code may need rework. `v0.5.0` is not tagged until Step 1's numbers exist.
+
 **Files:** `tests/load/router.k6.js` (prompt size as a setting; today it sends nine bytes), `tests/load/classifier.k6.js`, `scripts/bench.sh`, `packages/mock-provider/src/server.ts` (a configurable answer delay), `docs/results/m5-baseline.md`, READMEs, `CHANGELOG.md`, gate table.
 
 - [ ] **Step 1:** On the test machine with production settings and 64 detectors per tenant written to D8's rule, three runs each: router-added p95 for free and priced tiers at 1, 16 and 64 KiB of text against D6's targets (measured at 1 KiB); with the model on, the mock provider answering in 800 ms and a sample rate the model server can sustain: time to first byte unchanged, and the end-of-answer delay reported; the classifier against its SLO; headroom. Every published number is checked against its raw result file, kept with the run. If a target is missed, record it and stop for the owner.
@@ -173,6 +177,8 @@ Revision 4, after an independent review of revision 3:
 
 - The router cannot hand back an answer and keep working (no `waitUntil` in the runtime; settle already delays the end of an answer). "Never delays the client" is replaced by D10's bound on the end of the answer; the first byte is still never delayed. Owner approved.
 - Pattern work is bounded at build time: a strict pattern rule, a scanner and a timing check in `gen-config`. The keyword deadline is checked every 1,024 words.
+
+Amendment, 2026-12-23 (owner approved): Task 7's load runs deferred until the test machine is reachable; Tasks 2 to 6 proceed with that risk noted under Task 7.
 - Sampling moved to the router, so unsampled text never leaves it. The router accepts only configured flag names. Safety categories declared in config.
 - Model contract defined (`ModelRequest`, `ModelResponse`, check-to-flag mapping, timeout, text cap, 503 on failure). Model origin is a Spin variable, not build config.
 - Content scanned once, joined; `max_scan_bytes` counts all scanned strings. Case folding for keywords only. Bidi and other invisible characters folded.

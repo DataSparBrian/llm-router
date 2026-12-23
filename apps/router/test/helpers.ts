@@ -18,6 +18,12 @@ export function routerConfig(overrides: Record<string, unknown> = {}): RouterCon
   return parseRouterConfig(stringify({ router }));
 }
 
+// Config validation refuses a fallback class that allows no tier (ADR 0020), so this builds the
+// example with overrides and no validation, to test decide's NO_ALLOWED_TIER defence.
+export function unvalidatedRouterConfig(overrides: Partial<RouterConfig>): RouterConfig {
+  return { ...routerConfig(), ...overrides };
+}
+
 // A stand-in for the quota proxy: records every call, answers admissions with admitReply
 // (or throws it), and answers releases with 1.
 const int = (n: number): RedisResult => ({ tag: "int64", val: BigInt(n) });

@@ -1,6 +1,6 @@
 # ADR 0007: Fail closed for restricted data
 
-Status: Accepted
+Status: Accepted; what "cannot be determined" means, and the consequence for restricted data, superseded by ADR 0020
 Date: 2026-12-15
 
 ## Context

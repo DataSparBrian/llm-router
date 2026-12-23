@@ -62,23 +62,28 @@ paths:
               $ref: "#/components/headers/Reason"
         "403":
           description: >-
-            The token lacks the `chat` scope. `WWW-Authenticate: Bearer error="insufficient_scope"`.
-          x-reasons: [ INSUFFICIENT_SCOPE ]
+            The token lacks the `chat` scope (INSUFFICIENT_SCOPE, with `WWW-Authenticate: Bearer error="insufficient_scope"`), or a safety detector of a tenant whose safety action is `block` matched the request's text (SAFETY_BLOCKED, ADR 0020). The reply never says which detector matched.
+          x-reasons: [ INSUFFICIENT_SCOPE, SAFETY_BLOCKED ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
         "413":
-          description: Request body over MAX_REQUEST_BODY_BYTES (1 MiB).
-          x-reasons: [ BODY_TOO_LARGE ]
+          description: >-
+            Request body over MAX_REQUEST_BODY_BYTES (1 MiB) (BODY_TOO_LARGE), or, for a tenant whose safety action is `block`, text over the router's max_scan_bytes, which cannot be screened (TEXT_TOO_LARGE_TO_SCREEN).
+          x-reasons: [ BODY_TOO_LARGE, TEXT_TOO_LARGE_TO_SCREEN ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
         "402":
           description: >-
             The tenant's budget for this month is exhausted and its policy is to stop, or a downgraded request found nothing it could afford (BUDGET_EXHAUSTED). Only priced tiers reserve budget; no balance is disclosed.
@@ -129,8 +134,8 @@ paths:
               $ref: "#/components/headers/Lane"
         "503":
           description: >-
-            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
-          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE ]
+            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`), or, for a tenant whose safety action is `block`, screening did not finish (SCREENING_UNAVAILABLE, with `Retry-After: 2`). A data class that cannot be determined never refuses a request: it gets the fallback class (ADR 0020). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -200,7 +205,7 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE and AUTH_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE and MODEL_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
@@ -235,6 +240,9 @@ components:
                 - QUOTA_UNAVAILABLE
                 - BUDGET_EXHAUSTED
                 - BUDGET_UNAVAILABLE
+                - SAFETY_BLOCKED
+                - TEXT_TOO_LARGE_TO_SCREEN
+                - SCREENING_UNAVAILABLE
             message: { type: string }
             request_id: { type: string }
     ChatRequest:

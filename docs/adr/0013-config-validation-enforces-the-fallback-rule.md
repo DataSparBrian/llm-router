@@ -1,6 +1,6 @@
 # ADR 0013: Config validation enforces the fallback rule
 
-Status: Accepted
+Status: Accepted; extended by ADR 0020 (the fallback class must allow at least one tier)
 Date: 2026-12-15
 
 ## Context

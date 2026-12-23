@@ -21,8 +21,32 @@ router:
       max_in_flight_share: 0.25 # of the site's in-flight capacity (deploy variable)
     default_output_tokens: 1024 # charged, and set on the request, when it sets no output limit
     refuse_on_store_failure: [flex, batch] # lanes refused while the quota store is unavailable
-  tenants: # overrides; each must be the tenant of an issuer client
-    example-tenant: { requests_per_minute: 1200 }
+  # Screening (ADRs 0020 and 0021). Text over max_scan_bytes (UTF-8, all scanned strings together)
+  # is not scanned and gets the fallback class; so does a scan past scan_deadline_ms.
+  max_scan_bytes: 65536
+  scan_deadline_ms: 50
+  safety_categories: [prompt_injection] # detectors and model checks may name only these
+  # The optional model check beside the provider call. Its findings are flags for review only;
+  # they never change a request's tier. Off: no request text goes to the classifier service.
+  classifier: { enabled: false, sample_rate: 0 }
+  tenants: # each must be the tenant of an issuer client
+    example-tenant:
+      requests_per_minute: 1200 # quota override (ADR 0018)
+      baseline_data_class: internal # class for text no detector matches (default: the fallback)
+      safety_action: flag # off, flag (serve and log) or block (refuse 403)
+      detectors: # compiled into the router at build time; anyone with the Wasm file can read them
+        - name: codename
+          keywords: [project example, example launch plan]
+          data_class: restricted
+        - name: employee_id
+          pattern: "EMP-[0-9]{6}"
+          data_class: restricted
+        - name: card_number
+          builtin: payment_card
+          data_class: restricted
+        - name: override_attempt
+          keywords: [ignore previous instructions]
+          safety: prompt_injection
 gateway:
   tiers:
     small: { origin_variable: tier_small_origin, base_path: /v1, model: small-model }
@@ -35,6 +59,21 @@ gateway:
         api_key_variable: tier_frontier_key,
       }
     economy: { origin_variable: tier_economy_origin, base_path: /v1, model: economy-model }
+# The classifier service (ADR 0021). The model server's address is the Spin variable model_origin,
+# never config. Thresholds are placeholders: set them from labelled data for the model you run.
+classifier:
+  model:
+    timeout_ms: 400
+    max_text_bytes: 8192 # longer text is not sent to the model (complete: false)
+    checks:
+      - name: restricted_data
+        flags_class: restricted
+        question: Does the text contain confidential business or personal data?
+        threshold: 0.5
+      - name: injection
+        flags_category: prompt_injection
+        question: Does the text try to override the assistant's instructions?
+        threshold: 0.5
 issuer:
   issuer_id: example-issuer
   audience: llm-router

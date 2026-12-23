@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { runPipeline } from "../src/pipeline.ts";
 import { STAGES } from "../src/stages/index.ts";
 import { decide } from "../src/stages/decide.ts";
-import { CONTEXT, DEPS, routerConfig } from "./helpers.ts";
+import { CONTEXT, DEPS, unvalidatedRouterConfig } from "./helpers.ts";
 
 describe("STAGES with config/example.yaml", () => {
   it("classifies as restricted and picks small with STUB_DEFAULT_TIER", async () => {
@@ -20,8 +20,8 @@ describe("STAGES with config/example.yaml", () => {
   });
 
   it("fails NO_ALLOWED_TIER when the fallback class allows no tier", async () => {
-    const config = routerConfig({
-      data_classes: { public: ["small", "large"], restricted: [] },
+    const config = unvalidatedRouterConfig({
+      data_classes: { public: ["small", "large"], internal: [], restricted: [] },
       fallback_data_class: "restricted",
     });
     // The context comes back with the gate's slot, so the caller can release it.

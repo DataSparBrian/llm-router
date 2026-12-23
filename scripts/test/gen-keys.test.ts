@@ -6,6 +6,7 @@ import { JwkSchema } from "../../packages/contracts/src/auth.ts";
 import {
   CLIENTS,
   LEDGER_DB_ROLES,
+  classifierKeys,
   ledgerKeys,
   redisAcl,
   signingKey,
@@ -63,7 +64,9 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-load": "chat",
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
-  expect(parseRouterConfig(text).tenants).toEqual({
+  const tenants = parseRouterConfig(text).tenants;
+  expect(Object.keys(tenants)).toEqual(["dev-tenant-burst", "dev-tenant-load"]);
+  expect(tenants).toMatchObject({
     "dev-tenant-burst": { requests_per_minute: 5 },
     "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },
   });
@@ -95,4 +98,12 @@ test("ledger keys: two distinct keys of 32 bytes per audience, and one password 
     "ledger-admin-abc-2",
   ]);
   expect(Object.keys(ledger.db)).toEqual([...LEDGER_DB_ROLES]);
+});
+
+test("classifier keys: two distinct 32-byte keys whose kids name the audience", () => {
+  const keys = classifierKeys("abc");
+  expect(Object.keys(keys)).toEqual(["classifier-abc-1", "classifier-abc-2"]);
+  const values = Object.values(keys);
+  expect(new Set(values).size).toBe(2);
+  for (const key of values) expect(Buffer.from(key, "base64url")).toHaveLength(32);
 });

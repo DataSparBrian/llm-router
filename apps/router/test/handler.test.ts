@@ -25,6 +25,7 @@ import {
   LEDGER_ORIGIN,
   TOKEN,
   routerConfig,
+  unvalidatedRouterConfig,
   seededStore,
 } from "./helpers.ts";
 
@@ -226,7 +227,9 @@ describe("configuration", () => {
   });
 
   it("returns 503 NO_ALLOWED_TIER when the data class allows no tier", async () => {
-    const config = routerConfig({ data_classes: { public: ["small"], restricted: [] } });
+    const config = unvalidatedRouterConfig({
+      data_classes: { public: ["small"], internal: [], restricted: [] },
+    });
     const { deps, fetchStub } = setup({ config });
     await expectError(await handleRequest(chat(VALID), deps), 503, "NO_ALLOWED_TIER");
     expect(fetchStub).not.toHaveBeenCalled();
@@ -632,8 +635,8 @@ describe("quotas and lanes (gate)", () => {
   });
 
   it("releases the slot when a later stage refuses (NO_ALLOWED_TIER)", async () => {
-    const config = routerConfig({
-      data_classes: { public: ["small"], restricted: [] },
+    const config = unvalidatedRouterConfig({
+      data_classes: { public: ["small"], internal: [], restricted: [] },
       fallback_data_class: "restricted",
     });
     const { deps, redis, calls } = setup({ config });
@@ -713,7 +716,7 @@ describe("budgets: reserve, settle and refund (M4)", () => {
 
   it("a free tier makes no ledger call", async () => {
     const config = routerConfig({
-      data_classes: { public: ["economy"], restricted: ["economy"] },
+      data_classes: { public: ["economy"], internal: ["economy"], restricted: ["economy"] },
     });
     const s = setup({ config });
     const response = await handleRequest(chat(VALID), s.deps);
