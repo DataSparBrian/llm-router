@@ -4,6 +4,22 @@ import {
   type AssertionFailure,
   type AuthFailure,
 } from "./auth.ts";
+import {
+  COMPLEXITY_BANDS,
+  DATA_CLASS_SOURCES,
+  FLAG_NAME,
+  FLAG_SOURCES,
+  MAX_FLAGS,
+  MODEL_FAILURES,
+  SAFETY_VERDICTS,
+  SCREEN_FAILURES,
+  type ComplexityBand,
+  type DataClassSource,
+  type FlagSource,
+  type ModelFailure,
+  type SafetyVerdict,
+  type ScreenFailure,
+} from "./classifier.ts";
 import { isReasonCode, isValidRequestId, type ReasonCode } from "./codes.ts";
 import {
   BUDGET_OUTCOMES,
@@ -44,6 +60,14 @@ export const LOG_EVENTS = [
   "ledger_unavailable",
   "ledger_breaker_open",
   "ledger_breaker_closed",
+  // Screening (M5, ADRs 0020 and 0021).
+  "classified",
+  "safety_flagged",
+  "safety_blocked",
+  "model_flagged",
+  "model_unavailable",
+  "classifier_breaker_open",
+  "classifier_breaker_closed",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -75,6 +99,19 @@ export type LogFields = {
   ledgerFailure?: LedgerFailure;
   ledgerMs?: number; // the reserve call
   settleMs?: number; // the settle call
+  // Screening (M5). Labels only: never text, a matched fragment, an offset or a hash. The router
+  // passes only configured class and category names; the logger also checks their shape.
+  dataClasses?: string[];
+  dataClassSource?: DataClassSource;
+  safety?: SafetyVerdict;
+  safetyCategories?: string[];
+  complexity?: ComplexityBand;
+  complexityNear?: boolean;
+  screenFailure?: ScreenFailure;
+  scanMs?: number; // time spent by the detectors
+  flagSource?: FlagSource;
+  modelMs?: number; // the classifier call
+  modelFailure?: ModelFailure;
 };
 
 export type Logger = {
@@ -86,6 +123,22 @@ const TRACE_ID = /^[0-9a-f]{32}$/;
 const TIER = /^[a-z][a-z0-9_]*$/;
 const IDENTIFIER = /^[A-Za-z0-9._-]{1,64}$/;
 const IDENTIFIER_FIELDS = ["tenant", "sub", "kid", "jti"] as const;
+
+const isOneOf = (list: readonly string[], value: unknown): boolean =>
+  typeof value === "string" && list.includes(value);
+
+// A list of names: written only if every entry has the shape of a name, without duplicates, at
+// most MAX_FLAGS. Otherwise the field is written as "invalid", so a bad value is visible.
+function nameList(value: unknown): string[] | "invalid" {
+  if (!Array.isArray(value) || value.length > MAX_FLAGS) return "invalid";
+  const names: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || !FLAG_NAME.test(entry) || entry.length > 64) return "invalid";
+    if (names.includes(entry)) return "invalid";
+    names.push(entry);
+  }
+  return names;
+}
 
 const isEvent = (value: unknown): value is LogEvent =>
   typeof value === "string" && (LOG_EVENTS as readonly string[]).includes(value);
@@ -147,7 +200,22 @@ function safeLine(level: "info" | "error", fields: LogFields): Record<string, un
   if ((LEDGER_FAILURES as readonly unknown[]).includes(fields.ledgerFailure)) {
     line.ledgerFailure = fields.ledgerFailure;
   }
-  for (const field of ["quotaMs", "ledgerMs", "settleMs"] as const) {
+  for (const field of ["dataClasses", "safetyCategories"] as const) {
+    if (fields[field] !== undefined) line[field] = nameList(fields[field]);
+  }
+  const choices = [
+    ["dataClassSource", DATA_CLASS_SOURCES],
+    ["safety", SAFETY_VERDICTS],
+    ["complexity", COMPLEXITY_BANDS],
+    ["screenFailure", SCREEN_FAILURES],
+    ["flagSource", FLAG_SOURCES],
+    ["modelFailure", MODEL_FAILURES],
+  ] as const;
+  for (const [field, list] of choices) {
+    if (isOneOf(list, fields[field])) line[field] = fields[field];
+  }
+  if (typeof fields.complexityNear === "boolean") line.complexityNear = fields.complexityNear;
+  for (const field of ["quotaMs", "ledgerMs", "settleMs", "scanMs", "modelMs"] as const) {
     const value = fields[field];
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
       line[field] = Math.round(value * 100) / 100;

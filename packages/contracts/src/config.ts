@@ -10,6 +10,20 @@ import {
   worstCaseMicro,
 } from "./ledger.ts";
 import { LANES } from "./quota.ts";
+import {
+  DEFAULT_MAX_SCAN_BYTES,
+  DEFAULT_MODEL_MAX_TEXT_BYTES,
+  DEFAULT_MODEL_TIMEOUT_MS,
+  DEFAULT_SCAN_DEADLINE_MS,
+  SAFETY_ACTIONS,
+} from "./classifier.ts";
+import {
+  DetectorSchema,
+  MAX_DETECTORS_PER_TENANT,
+  MAX_PATTERNS_PER_TENANT,
+  MAX_PHRASES_PER_FIRST_WORD,
+  phraseWords,
+} from "./detectors.ts";
 
 export class ConfigError extends Error {
   readonly path: string;
@@ -66,10 +80,18 @@ export function largestInputTokens(overheadTokens: number): number {
   return MAX_REQUEST_BODY_BYTES + MAX_MESSAGES * TOKENS_PER_MESSAGE + overheadTokens;
 }
 
-const TenantLimitsSchema = z.strictObject({
+// Per-tenant settings: quota overrides (M3) and screening (M5, ADR 0020).
+const TenantSchema = z.strictObject({
   requests_per_minute: perMinute.optional(),
   tokens_per_minute: perMinute.optional(),
+  // The class for text no detector matches (plan D2). Not set: fallback_data_class.
+  baseline_data_class: name.optional(),
+  safety_action: z.enum(SAFETY_ACTIONS).default("flag"),
+  detectors: z.array(DetectorSchema).max(MAX_DETECTORS_PER_TENANT).default([]),
 });
+
+// Screening limits (plan D6, D10) and the optional model check (plan D7).
+const MAX_SCAN_BYTES_LIMIT = 1_048_576;
 
 export const RouterConfigSchema = z
   .strictObject({
@@ -79,7 +101,18 @@ export const RouterConfigSchema = z
     auth: AuthIdentitySchema,
     quotas: QuotasSchema,
     // Per-tenant overrides of quotas.default, looked up with Object.hasOwn.
-    tenants: z.record(identifier, TenantLimitsSchema).default({}),
+    tenants: z.record(identifier, TenantSchema).default({}),
+    // Text over this many UTF-8 bytes, all scanned strings together, is not scanned.
+    max_scan_bytes: z.int().min(1024).max(MAX_SCAN_BYTES_LIMIT).default(DEFAULT_MAX_SCAN_BYTES),
+    scan_deadline_ms: z.int().min(1).max(1000).default(DEFAULT_SCAN_DEADLINE_MS),
+    safety_categories: z.array(name).max(64).default([]),
+    classifier: z
+      .strictObject({
+        enabled: z.boolean().default(false),
+        // Share of requests sent to the model check, drawn per request.
+        sample_rate: z.number().min(0).max(1).default(0),
+      })
+      .default({ enabled: false, sample_rate: 0 }),
   })
   .superRefine((config, ctx) => {
     if (Object.keys(config.tiers).length === 0) {
@@ -113,6 +146,24 @@ export const RouterConfigSchema = z
         }
       });
     }
+    config.safety_categories.forEach((category, index) => {
+      if (config.safety_categories.indexOf(category) !== index) {
+        ctx.addIssue({
+          code: "custom",
+          message: `category "${category}" is listed twice`,
+          path: ["safety_categories", index],
+        });
+      }
+    });
+    for (const [tenant, settings] of Object.entries(config.tenants)) {
+      for (const issue of tenantIssues(settings, config)) {
+        ctx.addIssue({
+          code: "custom",
+          message: issue.message,
+          path: ["tenants", tenant, ...issue.path],
+        });
+      }
+    }
     if (!has(config.data_classes, config.fallback_data_class)) {
       ctx.addIssue({
         code: "custom",
@@ -124,6 +175,16 @@ export const RouterConfigSchema = z
     // ADR 0013: the fallback class must be the most restrictive. Every tier it allows
     // must also be allowed by every other data class.
     const fallbackTiers = config.data_classes[config.fallback_data_class] ?? [];
+    // ADR 0020: the fallback class must allow a tier, so a request whose class cannot be
+    // determined is still served (on the most restricted tiers).
+    if (fallbackTiers.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: "the fallback class must allow at least one tier",
+        path: ["data_classes", config.fallback_data_class],
+      });
+      return;
+    }
     for (const [dataClass, tiers] of Object.entries(config.data_classes)) {
       if (!fallbackTiers.every((tier) => tiers.includes(tier))) {
         ctx.addIssue({
@@ -135,6 +196,118 @@ export const RouterConfigSchema = z
       }
     }
   });
+
+type Issue = { message: string; path: (string | number)[] };
+
+// The rules for one tenant's screening settings (plan D2, D4, D8).
+function tenantIssues(
+  tenant: z.infer<typeof TenantSchema>,
+  config: {
+    data_classes: Record<string, string[]>;
+    safety_categories: string[];
+    fallback_data_class: string;
+  },
+): Issue[] {
+  const issues: Issue[] = [];
+  const names = new Set<string>();
+  const phrasesByFirstWord = new Map<string, number>();
+  let patterns = 0;
+  tenant.detectors.forEach((detector, index) => {
+    const path = ["detectors", index];
+    if (names.has(detector.name)) {
+      issues.push({
+        message: `detector "${detector.name}" is defined twice`,
+        path: [...path, "name"],
+      });
+    }
+    names.add(detector.name);
+    if (detector.data_class !== undefined && !has(config.data_classes, detector.data_class)) {
+      issues.push({
+        message: `unknown data class "${detector.data_class}"`,
+        path: [...path, "data_class"],
+      });
+    }
+    if (detector.safety !== undefined && !config.safety_categories.includes(detector.safety)) {
+      issues.push({
+        message: `unknown safety category "${detector.safety}"`,
+        path: [...path, "safety"],
+      });
+    }
+    if (detector.pattern !== undefined) patterns += 1;
+    for (const phrase of detector.keywords ?? []) {
+      const first = phraseWords(phrase)[0];
+      if (first === undefined) continue;
+      const count = (phrasesByFirstWord.get(first) ?? 0) + 1;
+      phrasesByFirstWord.set(first, count);
+      if (count === MAX_PHRASES_PER_FIRST_WORD + 1) {
+        issues.push({
+          message: `more than ${String(MAX_PHRASES_PER_FIRST_WORD)} phrases start with "${first}"`,
+          path: [...path, "keywords"],
+        });
+      }
+    }
+  });
+  if (patterns > MAX_PATTERNS_PER_TENANT) {
+    issues.push({
+      message: `at most ${String(MAX_PATTERNS_PER_TENANT)} patterns`,
+      path: ["detectors"],
+    });
+  }
+  const baseline = tenant.baseline_data_class;
+  if (baseline !== undefined) {
+    if (!has(config.data_classes, baseline)) {
+      issues.push({ message: `unknown data class "${baseline}"`, path: ["baseline_data_class"] });
+    } else if (
+      baseline !== config.fallback_data_class &&
+      !tenant.detectors.some((detector) => detector.data_class !== undefined)
+    ) {
+      issues.push({
+        message: "a baseline other than the fallback class needs at least one data-class detector",
+        path: ["baseline_data_class"],
+      });
+    }
+  }
+  if (tenant.safety_action === "block" && !tenant.detectors.some((d) => d.safety !== undefined)) {
+    issues.push({ message: "block needs at least one safety detector", path: ["safety_action"] });
+  }
+  return issues;
+}
+
+// The classifier service's own section (plan D7, D11). It holds no origin or key (ADR 0014):
+// the model server's address is the Spin variable model_origin.
+export const ClassifierConfigSchema = z.strictObject({
+  model: z.strictObject({
+    timeout_ms: z.int().min(1).max(10_000).default(DEFAULT_MODEL_TIMEOUT_MS),
+    max_text_bytes: z
+      .int()
+      .min(256)
+      .max(MAX_SCAN_BYTES_LIMIT)
+      .default(DEFAULT_MODEL_MAX_TEXT_BYTES),
+    checks: z
+      .array(
+        z
+          .strictObject({
+            name,
+            flags_class: name.optional(),
+            flags_category: name.optional(),
+            question: z.string().min(1).max(1000),
+            // The model's score at or above which the check raises its flag. Set from labelled
+            // data; a model's score is not a calibrated probability (plan D3).
+            threshold: z.number().gt(0).lte(1),
+          })
+          .refine(
+            (check) => (check.flags_class === undefined) !== (check.flags_category === undefined),
+            {
+              error: "needs exactly one of flags_class, flags_category",
+            },
+          ),
+      )
+      .max(16)
+      .refine((checks) => new Set(checks.map((c) => c.name)).size === checks.length, {
+        error: "check names must be unique",
+      }),
+  }),
+});
 
 export const GatewayConfigSchema = z.strictObject({
   tiers: z.record(
@@ -195,6 +368,7 @@ export const IssuerConfigSchema = z
 export type RouterConfig = z.infer<typeof RouterConfigSchema>;
 export type IssuerConfig = z.infer<typeof IssuerConfigSchema>;
 export type GatewayConfig = z.infer<typeof GatewayConfigSchema>;
+export type ClassifierConfig = z.infer<typeof ClassifierConfigSchema>;
 
 function formatPath(section: string, path: readonly PropertyKey[]): string {
   let text = section;
@@ -231,6 +405,10 @@ export function parseRouterConfig(yamlText: string): RouterConfig {
 
 export function parseGatewayConfig(yamlText: string): GatewayConfig {
   return parseSection(yamlText, "gateway", GatewayConfigSchema);
+}
+
+export function parseClassifierConfig(yamlText: string): ClassifierConfig {
+  return parseSection(yamlText, "classifier", ClassifierConfigSchema);
 }
 
 export function parseIssuerConfig(yamlText: string): IssuerConfig {

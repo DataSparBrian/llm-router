@@ -42,7 +42,7 @@ function expectedReasons(app: keyof typeof files): string[] {
 }
 
 describe("OpenAPI contracts", () => {
-  for (const app of ["router", "gateway", "ledger"] as const) {
+  for (const app of ["router", "gateway", "ledger", "classifier"] as const) {
     test(`${app}.yaml documents exactly the reasons the ${app} emits or passes through`, () => {
       const documented = [
         ...new Set(
@@ -93,7 +93,7 @@ describe("OpenAPI contracts", () => {
 
   test("chat responses from the gate onward declare the lane used", () => {
     const chat = load("router").paths["/v1/chat/completions"]?.post?.responses ?? {};
-    for (const status of ["200", "402", "429", "500", "502", "503"]) {
+    for (const status of ["200", "402", "403", "413", "429", "500", "502", "503"]) {
       expect(Object.keys(chat[status]?.headers ?? {}), status).toContain("x-llm-router-lane");
     }
     expect(Object.keys(chat["401"]?.headers ?? {})).not.toContain("x-llm-router-lane");
@@ -104,5 +104,24 @@ describe("OpenAPI contracts", () => {
     const lane = parameters.find((p) => p.name === "x-llm-router-lane");
     expect(lane?.in).toBe("header");
     expect(lane?.schema?.enum).toEqual([...LANES]);
+  });
+});
+
+describe("classifier OpenAPI (ADR 0021)", () => {
+  test("the classifier's schemas are generated from the zod contracts", () => {
+    const doc = parse(readFileSync(files.classifier, "utf8")) as {
+      components: { schemas: Record<string, { additionalProperties?: boolean }> };
+    };
+    expect(Object.keys(doc.components.schemas).sort()).toEqual([
+      "ClassifyRequest",
+      "ClassifyResponse",
+      "Error",
+    ]);
+    expect(doc.components.schemas.ClassifyResponse?.additionalProperties).toBe(false);
+  });
+
+  test("the router never passes MODEL_UNAVAILABLE to a client", () => {
+    expect(errorCodes("router")).not.toContain("MODEL_UNAVAILABLE");
+    expect(errorCodes("classifier")).toContain("MODEL_UNAVAILABLE");
   });
 });

@@ -12,7 +12,7 @@ export function isValidRequestId(value: string): boolean {
   return REQUEST_ID_PATTERN.test(value);
 }
 
-type App = "router" | "gateway" | "ledger";
+type App = "router" | "gateway" | "ledger" | "classifier";
 
 type ReasonRow = {
   status: number;
@@ -38,13 +38,13 @@ export const REASONS = {
   INVALID_REQUEST: {
     status: 400,
     message: "The request body is not valid JSON or does not match the schema.",
-    emittedBy: ["router", "gateway", "ledger"],
+    emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   NOT_FOUND: {
     status: 404,
     message: "No route matches this path.",
-    emittedBy: ["router", "gateway", "ledger"],
+    emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   UNKNOWN_TIER: {
@@ -56,25 +56,25 @@ export const REASONS = {
   METHOD_NOT_ALLOWED: {
     status: 405,
     message: "This method is not allowed on this path.",
-    emittedBy: ["router", "gateway", "ledger"],
+    emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   BODY_TOO_LARGE: {
     status: 413,
     message: "The request body exceeds the size limit.",
-    emittedBy: ["router", "gateway", "ledger"],
+    emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   CONFIG_INVALID: {
     status: 500,
     message: "The service configuration is missing or invalid.",
-    emittedBy: ["router", "gateway", "ledger"],
+    emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   INTERNAL_ERROR: {
     status: 500,
     message: "An unexpected error occurred.",
-    emittedBy: ["router", "gateway", "ledger"],
+    emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   UPSTREAM_ERROR: {
@@ -110,7 +110,7 @@ export const REASONS = {
   ASSERTION_INVALID: {
     status: 401,
     message: "The request is not signed with an accepted key.",
-    emittedBy: ["gateway", "ledger"],
+    emittedBy: ["gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   INSUFFICIENT_SCOPE: {
@@ -184,6 +184,34 @@ export const REASONS = {
     status: 503,
     message: "The ledger's database or the global ledger is unavailable.",
     emittedBy: ["ledger"],
+    passedThroughBy: [],
+  },
+  // Screening (M5, ADR 0020). Only for tenants whose safety action is block; no reply says which
+  // detector matched or what text it matched.
+  SAFETY_BLOCKED: {
+    status: 403,
+    message: "The request was refused by the tenant's safety policy.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  TEXT_TOO_LARGE_TO_SCREEN: {
+    status: 413,
+    message: "The request's text is too large to screen.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  SCREENING_UNAVAILABLE: {
+    status: 503,
+    message: "The request could not be screened. Retry after the given delay.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  // The classifier service's model server could not answer (ADR 0021). The router logs it as a
+  // modelFailure and never passes it to a client.
+  MODEL_UNAVAILABLE: {
+    status: 503,
+    message: "The model server could not be reached or did not answer correctly.",
+    emittedBy: ["classifier"],
     passedThroughBy: [],
   },
 } as const satisfies Record<string, ReasonRow>;

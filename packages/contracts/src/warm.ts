@@ -1,5 +1,11 @@
 import { TokenClaimsSchema, TokenHeaderSchema } from "./auth.ts";
 import { ChatRequestSchema } from "./chat.ts";
+import {
+  ClassifyRequestSchema,
+  ClassifyResponseSchema,
+  ModelRequestSchema,
+  ModelResponseSchema,
+} from "./classifier.ts";
 
 // One valid value per request-path schema, covering every field, so each check inside the schema
 // runs at least once.
@@ -50,6 +56,24 @@ const SAMPLES: [
       jti: "j",
     },
   ],
+  // The classifier path (M5): the router builds requests and reads responses; the classifier
+  // service reads requests, builds model requests and reads model responses.
+  [
+    "ClassifyRequestSchema",
+    ClassifyRequestSchema,
+    { tenant: "t", requestId: "req-12345678", texts: ["t"] },
+  ],
+  [
+    "ClassifyResponseSchema",
+    ClassifyResponseSchema,
+    { complete: true, flags: { dataClasses: ["a"], safetyCategories: ["b"] } },
+  ],
+  [
+    "ModelRequestSchema",
+    ModelRequestSchema,
+    { state: "s", questions: { q: { type: "noul", instructions: "i" } } },
+  ],
+  ["ModelResponseSchema", ModelResponseSchema, { answers: { q: { noul: 0.5 } } }],
 ];
 
 // Each app calls this in top-level code, next to its config parse (ADR 0014). zod builds a

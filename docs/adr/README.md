@@ -4,22 +4,24 @@
 |---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-typescript-on-spin-for-the-edge-router.md) | TypeScript on Spin for the edge router | Accepted |
-| [0003](0003-service-boundaries.md) | Separate services only where scaling, failure, secrets, state or ownership differ | Accepted; quota state superseded by 0018 |
+| [0003](0003-service-boundaries.md) | Separate services only where scaling, failure, secrets, state or ownership differ | Accepted; quota state superseded by 0018, rule detectors by 0021 |
 | [0004](0004-residency-by-key-placement.md) | Residency by key placement | Accepted |
 | [0005](0005-signed-short-lived-tokens-verified-locally.md) | Signed short-lived tokens, verified locally | Accepted |
 | [0006](0006-reserve-then-settle-budgets.md) | Reserve then settle budgets | Accepted; store chosen in 0019 |
-| [0007](0007-fail-closed-for-restricted-data.md) | Fail closed for restricted data | Accepted |
+| [0007](0007-fail-closed-for-restricted-data.md) | Fail closed for restricted data | Accepted; partly superseded by 0020 |
 | [0008](0008-retry-only-before-the-first-token.md) | Retry only before the first token | Accepted |
 | [0009](0009-no-tls-early-data-for-inference.md) | No TLS early data for inference | Accepted |
 | [0010](0010-no-semantic-response-cache.md) | No semantic response cache | Accepted |
 | [0011](0011-lanes-are-token-scoped-entitlements.md) | Lanes are token-scoped entitlements | Accepted |
 | [0012](0012-build-order-walking-skeleton-first.md) | Build order: walking skeleton first | Accepted |
-| [0013](0013-config-validation-enforces-the-fallback-rule.md) | Config validation enforces the fallback rule | Accepted |
+| [0013](0013-config-validation-enforces-the-fallback-rule.md) | Config validation enforces the fallback rule | Accepted; extended by 0020 |
 | [0014](0014-config-validated-at-build-time.md) | Config is validated at build time and embedded in each app | Accepted |
 | [0015](0015-token-profile-and-lifetime.md) | Token profile and lifetime | Accepted |
 | [0016](0016-router-to-gateway-hmac-assertion.md) | The router signs each request to the gateway with an HMAC assertion | Accepted |
 | [0017](0017-signing-keys-cached-in-key-value-store.md) | The issuer's public keys are cached in the Spin key-value store | Accepted |
 | [0018](0018-quota-state-in-regional-redis.md) | Quota state lives in one Redis per region, reached through a local proxy | Accepted |
 | [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted |
+| [0020](0020-data-class-from-tenant-detectors.md) | A request's data class comes from tenant detectors, before routing | Accepted |
+| [0021](0021-detectors-in-the-router-model-beside-the-call.md) | Detectors run in the router; an optional model runs beside the provider call | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

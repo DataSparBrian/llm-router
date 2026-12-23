@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { parse } from "yaml";
-import { parseGatewayConfig, parseRouterConfig } from "../../packages/contracts/src/config.ts";
-import { splitConfig } from "../gen-config.ts";
+import { parse, stringify } from "yaml";
+import {
+  parseClassifierConfig,
+  parseGatewayConfig,
+  parseRouterConfig,
+} from "../../packages/contracts/src/config.ts";
+import { checkPatternTimes, splitConfig } from "../gen-config.ts";
 
 const example = readFileSync(new URL("../../config/example.yaml", import.meta.url), "utf8");
 
@@ -53,10 +57,80 @@ test("the router must expect the issuer id and audience the issuer uses", () => 
 });
 
 test("a router tenant limit must name a tenant some issuer client belongs to", () => {
-  const typo = example.replace(
-    "example-tenant: { requests_per_minute",
-    "exmaple-tenant: { requests_per_minute",
-  );
+  const typo = example.replace("    example-tenant:\n", "    exmaple-tenant:\n");
   expect(typo).not.toBe(example);
   expect(() => splitConfig(typo)).toThrow("router.tenants.exmaple-tenant");
+});
+
+// The example with its router and classifier sections changed.
+function edit(
+  change: (document: { router: Record<string, unknown>; classifier?: unknown }) => void,
+) {
+  const document = parse(example) as { router: Record<string, unknown>; classifier?: unknown };
+  change(document);
+  return stringify(document);
+}
+
+const tenantWithPattern = (pattern: string) => ({
+  "example-tenant": {
+    detectors: [{ name: "p", pattern, data_class: "restricted" }],
+  },
+});
+
+test("the classifier section is written to its own file and parses", () => {
+  const { classifier } = splitConfig(example);
+  expect(Object.keys(parse(classifier ?? "") as object)).toEqual(["classifier"]);
+  expect(parseClassifierConfig(classifier ?? "").model.checks).toHaveLength(2);
+});
+
+test("without a classifier section nothing is written for it, unless the model check is on", () => {
+  const without = edit((d) => {
+    delete d.classifier;
+  });
+  expect(splitConfig(without).classifier).toBeUndefined();
+  const enabled = edit((d) => {
+    delete d.classifier;
+    d.router.classifier = { enabled: true, sample_rate: 0.1 };
+  });
+  expect(() => splitConfig(enabled)).toThrow("classifier: section is missing");
+});
+
+test("a model check must raise a class or category the router knows", () => {
+  const unknownClass = example.replace("flags_class: restricted", "flags_class: secret");
+  expect(() => splitConfig(unknownClass)).toThrow("classifier.model.checks[0].flags_class");
+  const unknownCategory = example.replace(
+    "flags_category: prompt_injection",
+    "flags_category: spam",
+  );
+  expect(() => splitConfig(unknownCategory)).toThrow("classifier.model.checks[1].flags_category");
+});
+
+test("the model check on needs at least one check", () => {
+  const none = edit((d) => {
+    d.router.classifier = { enabled: true, sample_rate: 1 };
+    d.classifier = { model: { checks: [] } };
+  });
+  expect(() => splitConfig(none)).toThrow("classifier.model.checks");
+});
+
+test("a pattern that is slow on the adversarial texts is refused (D8)", () => {
+  // Allowed by the static rule, but it reads 64 characters at every position: about 12 ms on a
+  // 64 KiB text on the development machine, six times the limit.
+  const slow = edit((d) => {
+    d.router.tenants = tenantWithPattern("[a-z0-9 ]{64}!");
+  });
+  expect(() => splitConfig(slow)).toThrow("router.tenants.example-tenant.detectors[0].pattern");
+});
+
+test("the example's patterns are well inside the time limit", () => {
+  expect(() => {
+    checkPatternTimes(parseRouterConfig(example), 0.5);
+  }).not.toThrow();
+});
+
+test("detector settings must name a tenant that has an issuer client", () => {
+  const typo = edit((d) => {
+    d.router.tenants = { "other-tenant": { detectors: [] } };
+  });
+  expect(() => splitConfig(typo)).toThrow("router.tenants.other-tenant");
 });

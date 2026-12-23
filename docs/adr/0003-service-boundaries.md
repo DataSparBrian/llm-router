@@ -1,6 +1,6 @@
 # ADR 0003: Separate services only where scaling, failure, secrets, state or ownership differ
 
-Status: Accepted; quota state superseded by ADR 0018 (quotas are still decided in the router, but their counters live in a regional Redis)
+Status: Accepted; quota state superseded by ADR 0018 (quotas are still decided in the router, but their counters live in a regional Redis); rule detectors superseded by ADR 0021 (they run in the router; the classifier service runs models only)
 Date: 2026-12-15
 
 ## Context

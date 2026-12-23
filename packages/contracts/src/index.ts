@@ -21,16 +21,68 @@ export {
 } from "./codes.ts";
 export type { ErrorReason, ReasonCode } from "./codes.ts";
 export {
+  CLASSIFIER_AUDIENCE,
+  COMPLEXITY_BANDS,
+  ClassifyRequestSchema,
+  ClassifyResponseSchema,
+  DATA_CLASS_SOURCES,
+  DEFAULT_MAX_SCAN_BYTES,
+  DEFAULT_MODEL_MAX_TEXT_BYTES,
+  DEFAULT_MODEL_TIMEOUT_MS,
+  DEFAULT_SCAN_DEADLINE_MS,
+  FLAG_NAME,
+  FLAG_SOURCES,
+  MAX_CLASSIFY_BODY_BYTES,
+  MAX_FLAGS,
+  MAX_SCANNED_TEXTS,
+  MODEL_FAILURES,
+  ModelRequestSchema,
+  ModelResponseSchema,
+  SAFETY_ACTIONS,
+  SAFETY_VERDICTS,
+  SCREEN_FAILURES,
+} from "./classifier.ts";
+export type {
+  ClassifyRequest,
+  ClassifyResponse,
+  ComplexityBand,
+  DataClassSource,
+  FlagSource,
+  ModelFailure,
+  ModelRequest,
+  ModelResponse,
+  SafetyAction,
+  SafetyVerdict,
+  ScreenFailure,
+} from "./classifier.ts";
+export {
+  BUILTIN_DETECTORS,
+  DetectorSchema,
+  MAX_DETECTORS_PER_TENANT,
+  MAX_PATTERNS_PER_TENANT,
+  MAX_PATTERN_LENGTH,
+  MAX_PHRASES_PER_DETECTOR,
+  MAX_PHRASES_PER_FIRST_WORD,
+  MAX_REPEAT,
+  MAX_WORDS_PER_PHRASE,
+  adversarialTexts,
+  patternProblem,
+  phraseWords,
+} from "./detectors.ts";
+export type { BuiltinDetector, Detector } from "./detectors.ts";
+export {
+  ClassifierConfigSchema,
   ConfigError,
   GatewayConfigSchema,
   RouterConfigSchema,
   largestInputTokens,
+  parseClassifierConfig,
   parseGatewayConfig,
   IssuerConfigSchema,
   parseIssuerConfig,
   parseRouterConfig,
 } from "./config.ts";
-export type { GatewayConfig, IssuerConfig, RouterConfig } from "./config.ts";
+export type { ClassifierConfig, GatewayConfig, IssuerConfig, RouterConfig } from "./config.ts";
 export {
   ASSERTION_FAILURES,
   ASSERTION_HEADER,

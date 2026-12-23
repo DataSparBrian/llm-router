@@ -239,3 +239,101 @@ test("key-cache events are allowed", () => {
   log.info({ requestId: "req-12345678", event: "key_cache_stale", kid: "key-1" });
   expect(parsed()[0]).toMatchObject({ event: "key_cache_stale", kid: "key-1" });
 });
+
+test("screening fields are written only in their allowed shapes", () => {
+  const { log, parsed } = capture();
+  log.info({
+    requestId: "req-12345678",
+    event: "classified",
+    dataClasses: ["internal", "restricted"],
+    dataClassSource: "detector",
+    safety: "flagged",
+    safetyCategories: ["prompt_injection"],
+    complexity: "high",
+    complexityNear: true,
+    screenFailure: "oversize",
+    scanMs: 1.234,
+    flagSource: "model",
+    modelMs: 42.567,
+    modelFailure: "timeout",
+  });
+  expect(parsed()[0]).toMatchObject({
+    dataClasses: ["internal", "restricted"],
+    dataClassSource: "detector",
+    safety: "flagged",
+    safetyCategories: ["prompt_injection"],
+    complexity: "high",
+    complexityNear: true,
+    screenFailure: "oversize",
+    scanMs: 1.23,
+    flagSource: "model",
+    modelMs: 42.57,
+    modelFailure: "timeout",
+  });
+
+  const marker = `SECRET-PROMPT-${randomUUID()}`;
+  const bad = {
+    requestId: "req-12345678",
+    event: "model_flagged",
+    dataClasses: [marker],
+    safetyCategories: Array.from({ length: 17 }, (_, i) => `c${String(i)}`),
+    dataClassSource: marker,
+    safety: "maybe",
+    complexity: "medium",
+    complexityNear: "yes",
+    screenFailure: marker,
+    scanMs: -1,
+    flagSource: "user",
+    modelMs: Number.NaN,
+    modelFailure: marker,
+  } as unknown as Parameters<typeof log.info>[0];
+  log.info(bad);
+  const line = parsed()[1] ?? {};
+  expect(JSON.stringify(line)).not.toContain(marker);
+  expect(line).toMatchObject({ dataClasses: "invalid", safetyCategories: "invalid" });
+  for (const field of [
+    "dataClassSource",
+    "safety",
+    "complexity",
+    "complexityNear",
+    "screenFailure",
+    "scanMs",
+    "flagSource",
+    "modelMs",
+    "modelFailure",
+  ]) {
+    expect(line, field).not.toHaveProperty(field);
+  }
+});
+
+test("a name list with a duplicate or a non-name is invalid as a whole", () => {
+  const { log, parsed } = capture();
+  for (const list of [["a", "a"], ["a", "B c"], ["a", 1], "a"]) {
+    log.info({
+      requestId: "req-12345678",
+      event: "classified",
+      dataClasses: list,
+    } as unknown as Parameters<typeof log.info>[0]);
+  }
+  expect(parsed().map((line) => line.dataClasses)).toEqual([
+    "invalid",
+    "invalid",
+    "invalid",
+    "invalid",
+  ]);
+});
+
+test("every screening event is allowed", () => {
+  const { log, parsed } = capture();
+  const events = [
+    "classified",
+    "safety_flagged",
+    "safety_blocked",
+    "model_flagged",
+    "model_unavailable",
+    "classifier_breaker_open",
+    "classifier_breaker_closed",
+  ] as const;
+  for (const event of events) log.info({ requestId: "req-12345678", event });
+  expect(parsed().map((line) => line.event)).toEqual([...events]);
+});

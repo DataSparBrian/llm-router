@@ -7,18 +7,107 @@ import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
 import {
   ConfigError,
+  parseClassifierConfig,
   parseGatewayConfig,
   parseIssuerConfig,
   parseRouterConfig,
+  type RouterConfig,
 } from "../packages/contracts/src/config.ts";
+import { adversarialTexts } from "../packages/contracts/src/detectors.ts";
+
+// A pattern may take at most this long on any adversarial text (M5 plan D8). Measured here, in
+// Node, as the best of three runs; the router's runtime differs, so this is a guard against
+// patterns that backtrack, not a latency figure (Task 7 measures the router).
+export const PATTERN_LIMIT_MS = 2;
+
+// The best of up to three runs; it stops at the first run within the limit, so a fast pattern
+// costs one run and a slow one is not timed more than it needs to be.
+function bestPatternMs(regex: RegExp, text: string, limitMs: number): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (let run = 0; run < 3 && best > limitMs; run += 1) {
+    const start = performance.now();
+    regex.test(text);
+    best = Math.min(best, performance.now() - start);
+  }
+  return best;
+}
+
+// Refuses any tenant pattern that is slow on the fixed adversarial texts.
+export function checkPatternTimes(config: RouterConfig, limitMs = PATTERN_LIMIT_MS): void {
+  const texts = adversarialTexts();
+  for (const [tenant, settings] of Object.entries(config.tenants)) {
+    settings.detectors.forEach((detector, index) => {
+      if (detector.pattern === undefined) return;
+      const regex = new RegExp(detector.pattern, detector.ignore_case === true ? "iu" : "u");
+      for (const text of texts) {
+        const ms = bestPatternMs(regex, text, limitMs);
+        if (ms <= limitMs) continue;
+        throw new ConfigError(
+          `router.tenants.${tenant}.detectors[${String(index)}].pattern`,
+          `takes ${ms.toFixed(1)} ms on a 64 KiB test text; the limit is ${String(limitMs)} ms`,
+        );
+      }
+    });
+  }
+}
+
+// The classifier section is optional; with the model check on, it must exist and every check must
+// raise a class or category the router knows (ADR 0021).
+function checkClassifier(
+  yamlText: string,
+  routerConfig: RouterConfig,
+  document: Record<string, unknown>,
+) {
+  if (!Object.hasOwn(document, "classifier")) {
+    if (routerConfig.classifier.enabled) {
+      throw new ConfigError(
+        "classifier",
+        "section is missing but router.classifier.enabled is true",
+      );
+    }
+    return undefined;
+  }
+  const classifierConfig = parseClassifierConfig(yamlText);
+  classifierConfig.model.checks.forEach((check, index) => {
+    const path = `classifier.model.checks[${String(index)}]`;
+    if (
+      check.flags_class !== undefined &&
+      !Object.hasOwn(routerConfig.data_classes, check.flags_class)
+    ) {
+      throw new ConfigError(`${path}.flags_class`, `unknown data class "${check.flags_class}"`);
+    }
+    if (
+      check.flags_category !== undefined &&
+      !routerConfig.safety_categories.includes(check.flags_category)
+    ) {
+      throw new ConfigError(
+        `${path}.flags_category`,
+        `unknown safety category "${check.flags_category}"`,
+      );
+    }
+  });
+  if (routerConfig.classifier.enabled && classifierConfig.model.checks.length === 0) {
+    throw new ConfigError(
+      "classifier.model.checks",
+      "router.classifier.enabled needs at least one check",
+    );
+  }
+  return stringify({ classifier: document.classifier });
+}
 
 const root = new URL("../", import.meta.url);
 
 // The apps load separate files, so this is where the cross-file rules are enforced: every tier
 // the router can choose must be one the gateway knows how to reach (ADR 0013), and the router
-// must expect the issuer and audience the issuer actually puts in its tokens, and a tenant limit
-// must name a tenant that exists (a typo would otherwise silently leave the default in force).
-export function splitConfig(yamlText: string): { router: string; gateway: string; issuer: string } {
+// must expect the issuer and audience the issuer actually puts in its tokens, a tenant's settings
+// must name a tenant that exists (a typo would otherwise silently leave the defaults in force),
+// tenant patterns must be fast on adversarial text, and model checks must raise known flags.
+export function splitConfig(yamlText: string): {
+  router: string;
+  gateway: string;
+  issuer: string;
+  classifier: string | undefined;
+} {
   const routerConfig = parseRouterConfig(yamlText);
   const gatewayConfig = parseGatewayConfig(yamlText);
   const issuerConfig = parseIssuerConfig(yamlText);
@@ -39,11 +128,14 @@ export function splitConfig(yamlText: string): { router: string; gateway: string
       throw new ConfigError(`gateway.tiers.${tier}`, "router tier is missing from the gateway");
     }
   }
+  checkPatternTimes(routerConfig);
   const document = parse(yamlText) as Record<string, unknown>;
+  const classifier = checkClassifier(yamlText, routerConfig, document);
   return {
     router: stringify({ router: document.router }),
     gateway: stringify({ gateway: document.gateway }),
     issuer: stringify({ issuer: document.issuer }),
+    classifier,
   };
 }
 
@@ -54,13 +146,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     (existsSync(local)
       ? fileURLToPath(local)
       : fileURLToPath(new URL("config/example.yaml", root)));
-  const { router, gateway, issuer } = splitConfig(readFileSync(source, "utf8"));
+  const { router, gateway, issuer, classifier } = splitConfig(readFileSync(source, "utf8"));
   const header = `# Generated from ${source.replace(fileURLToPath(root), "")} by scripts/gen-config.ts. Do not edit.\n`;
   for (const [file, text] of [
     ["apps/router/config/router.yaml", router],
     ["apps/gateway/config/gateway.yaml", gateway],
     ["apps/issuer/config/issuer.yaml", issuer],
+    ["apps/classifier/config/classifier.yaml", classifier],
   ] as const) {
+    if (text === undefined) continue;
     const target = fileURLToPath(new URL(file, root));
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, header + text);

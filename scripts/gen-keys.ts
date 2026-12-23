@@ -7,6 +7,8 @@
 //   .stack/keys/ledger.json     budget ledger (ADR 0019): two HMAC keys per assertion audience
 //                               { keys: { ledger, ledger-global, ledger-admin: { kid: base64url } },
 //                                 db: { <role>: password } } for the ledger databases' login roles
+//   .stack/keys/classifier.json router-to-classifier HMAC keys (ADR 0021), audience classifier:
+//                               { kid: base64url }, two so a rotation can be drilled
 //   .stack/redis/users.acl      Redis users for the local quota store (hashes only)
 //   .stack/proxy/proxy-password, redis-password
 //                               the proxy's two passwords (deploy/local/compose.yaml mounts
@@ -108,6 +110,14 @@ export function ledgerKeys(stamp: string) {
   };
 }
 
+// The classifier service's assertion keys (ADR 0021): two, so a rotation can be drilled.
+export function classifierKeys(stamp: string): Record<string, string> {
+  return {
+    [`classifier-${stamp}-1`]: secret(),
+    [`classifier-${stamp}-2`]: secret(),
+  };
+}
+
 export function stackConfig(
   exampleText: string,
   secrets: Record<string, string>,
@@ -171,6 +181,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   );
   const ledger = ledgerKeys(stamp);
   write(".stack/keys/ledger.json", ledger);
+  write(".stack/keys/classifier.json", classifierKeys(stamp));
   shared(".stack/postgres/superuser", secret());
   for (const [role, password] of Object.entries(ledger.db)) {
     shared(`.stack/postgres/${role}`, password);
