@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 export const ROOT = resolve(import.meta.dirname, "../..");
@@ -22,6 +23,17 @@ export async function freePort(): Promise<number> {
 }
 
 export type SpinApp = { url: string; logFile: string; stop(): Promise<void> };
+
+// Each instance gets its own key-value files in a new temporary directory. Shared files let one
+// test's state (an open breaker from a router whose classifier is unreachable) leak into another
+// router, and into the next run, so results depended on order and timing.
+function ownStores(runtimeConfig: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "llm-router-smoke-"));
+  const text = readFileSync(runtimeConfig, "utf8").replaceAll('path = ".spin/', `path = "${dir}/`);
+  const file = join(dir, "runtime-config.toml");
+  writeFileSync(file, text);
+  return file;
+}
 
 // Starts `spin up` for an already built app. Variables are passed as SPIN_VARIABLE_* so they
 // never appear on a command line. Output goes to .stack/logs/<name>.log.
@@ -48,7 +60,7 @@ export async function startSpinApp(
   }
   const runtimeConfig = join(appDir, "runtime-config.toml");
   const args = ["up", "--from", appDir, "--listen", `127.0.0.1:${String(port)}`];
-  if (existsSync(runtimeConfig)) args.push("--runtime-config-file", runtimeConfig);
+  if (existsSync(runtimeConfig)) args.push("--runtime-config-file", ownStores(runtimeConfig));
   const child: ChildProcess = spawn("spin", args, { env, stdio: ["ignore", output, output] });
   const url = `http://127.0.0.1:${String(port)}`;
   await waitForHealth(url, child);

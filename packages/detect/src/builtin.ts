@@ -24,33 +24,13 @@ export function luhnValid(digits: string): boolean {
 }
 
 // A payment card number: 13 to 19 digits, optionally separated by single spaces or dashes, not
-// part of a longer run of digits or letters, that passes the Luhn check.
+// part of a longer run of digits or letters, that passes the Luhn check. Candidates are found by
+// one native search (no nested quantifiers, so it cannot backtrack far); Luhn runs on each.
+const CARD_CANDIDATE = /(?<![A-Za-z0-9])[0-9](?:[ -]?[0-9]){12,18}(?![A-Za-z0-9])/gu;
+
 export function hasPaymentCard(text: string): boolean {
-  let index = 0;
-  while (index < text.length) {
-    const code = text.charCodeAt(index);
-    const before = index > 0 ? text.charCodeAt(index - 1) : 32;
-    if (!isDigit(code) || isAlnum(before)) {
-      index += 1;
-      continue;
-    }
-    let digits = "";
-    let end = index;
-    while (end < text.length) {
-      const current = text.charCodeAt(end);
-      if (isDigit(current)) {
-        digits += text[end] ?? "";
-        end += 1;
-      } else if ((current === 32 || current === 45) && isDigit(text.charCodeAt(end + 1))) {
-        end += 1;
-      } else break;
-      if (digits.length > 19) break;
-    }
-    const after = end < text.length ? text.charCodeAt(end) : 32;
-    if (digits.length >= 13 && digits.length <= 19 && !isAlnum(after) && luhnValid(digits)) {
-      return true;
-    }
-    index = Math.max(end, index + 1);
+  for (const match of text.matchAll(CARD_CANDIDATE)) {
+    if (luhnValid(match[0].replace(/[ -]/gu, ""))) return true;
   }
   return false;
 }

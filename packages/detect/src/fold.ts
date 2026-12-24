@@ -20,17 +20,28 @@ function isInvisible(code: number): boolean {
 
 const isFullWidth = (code: number) => code >= FULL_WIDTH_FIRST && code <= FULL_WIDTH_LAST;
 
+// The same set as a regular expression, so the common case (nothing to fold) is one native search.
+// Built from code points: a literal combining character in a class would be misread by readers.
+const range = (from: number, to: number) =>
+  `${String.fromCharCode(from)}-${String.fromCharCode(to)}`;
+const FOLDABLE = new RegExp(
+  `[${[
+    range(FULL_WIDTH_FIRST, FULL_WIDTH_LAST),
+    String.fromCharCode(0x00ad),
+    String.fromCharCode(0x034f),
+    range(0x200b, 0x200f),
+    range(0x202a, 0x202e),
+    range(0x2060, 0x2064),
+    range(0x2066, 0x2069),
+    String.fromCharCode(0xfeff),
+  ].join("")}]`,
+  "u",
+);
+
 // Full-width ASCII becomes ASCII; invisible and direction characters are removed. Case is kept:
 // keywords lower-case their own words, and patterns see the original case unless they use i.
 export function fold(text: string): string {
-  let first = -1;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (isFullWidth(code) || isInvisible(code)) {
-      first = index;
-      break;
-    }
-  }
+  const first = text.search(FOLDABLE);
   if (first === -1) return text;
   const parts: string[] = [text.slice(0, first)];
   for (let index = first; index < text.length; index += 1) {
