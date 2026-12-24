@@ -379,6 +379,21 @@ function formatPath(section: string, path: readonly PropertyKey[]): string {
 }
 
 // Each parser validates only its own top-level section and ignores the others.
+// The path of the first "__proto__" key in a parsed document, if any. Record schemas drop such a
+// key without an error, so a tenant named "__proto__" would silently lose its settings.
+function protoKeyPath(
+  value: unknown,
+  path: (string | number)[] = [],
+): (string | number)[] | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const key of Object.keys(value)) {
+    if (key === "__proto__") return [...path, key];
+    const found = protoKeyPath((value as Record<string, unknown>)[key], [...path, key]);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 function parseSection<T>(yamlText: string, section: string, schema: z.ZodType<T>): T {
   let document: unknown;
   try {
@@ -391,6 +406,10 @@ function parseSection<T>(yamlText: string, section: string, schema: z.ZodType<T>
       ? (document as Record<string, unknown>)[section]
       : undefined;
   if (value === undefined) throw new ConfigError(section, "section is missing");
+  const proto = protoKeyPath(value);
+  if (proto !== undefined) {
+    throw new ConfigError(formatPath(section, proto), "__proto__ cannot be used as a name");
+  }
   const result = schema.safeParse(value);
   if (!result.success) {
     const issue = result.error.issues[0];

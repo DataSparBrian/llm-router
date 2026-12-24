@@ -114,6 +114,7 @@ export const judge: Stage = (ctx, deps) => {
   if (next.screenFailure === undefined) log.info(fields);
   else log.error(fields);
   if (next.safety === "flagged") log.info({ ...fields, event: "safety_flagged" });
+  if (next.safety === "blocked") log.info({ ...fields, event: "safety_blocked" });
 
   return Promise.resolve(refusal(next, tenant) ?? { ok: true, ctx: next });
 };

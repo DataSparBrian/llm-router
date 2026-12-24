@@ -1056,6 +1056,23 @@ describe("the model check after the answer (M5 plan D7; ADR 0022)", () => {
     expect(settlesBefore).toBe(1);
   });
 
+  it("skips the check when the settle timed out, so two calls are never in flight (ADR 0022)", async () => {
+    const timedOut = setup({
+      config: on(),
+      settle: "timeout",
+      variables: {
+        gateway_origin: "http://gateway.test:3001",
+        ledger_settle_timeout_ms: "20",
+      },
+    });
+    await run(timedOut);
+    expect(timedOut.classifierCalls).toHaveLength(0);
+    // A settle that failed outright has no call left in flight: the check runs.
+    const refused = setup({ config: on(), settle: "unavailable" });
+    await run(refused);
+    expect(refused.classifierCalls).toHaveLength(1);
+  });
+
   it("off by default: no call, even when every draw would sample", async () => {
     const s = setup({ random: () => 0 });
     await run(s);

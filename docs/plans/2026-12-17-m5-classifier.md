@@ -52,7 +52,7 @@ A detector either matches or it does not, so "text a detector matches never reac
 - No text, matched fragment, offset or hash of text appears in a reply, log, trace or metric (tested with a marker string through every outcome, including the classifier service and errors).
 - Replies carry labels only. Clients are not told which detector matched.
 - The router logs only flags that name a configured class or category; anything else in a classifier reply is dropped and counted as `contract`.
-- Detector work is bounded: at `max_scan_bytes`, the largest allowed detector set finishes or stops within `scan_deadline_ms` plus one checkpoint interval (D10). Unit tests use an injected clock; wall-clock timing is measured in Task 7.
+- Detector work is bounded: at `max_scan_bytes`, the largest allowed detector set finishes or stops within `scan_deadline_ms` plus one checkpoint interval (D10). One checkpoint interval includes one whole pattern or builtin on one string, which cannot be interrupted; its time is bounded only by the build-time timing check (as-built note, 2026-12-24). Unit tests use an injected clock; wall-clock timing is measured in Task 7.
 - The classifier service's reply is not signed (as the ledger's is not); its integrity rests on the transport. Its findings never affect routing.
 - The judge stage runs after `gate`, so a refused request costs no classification.
 - New keys: audience `classifier`, its own key and kid, two keys accepted at once for rotation.
@@ -113,6 +113,8 @@ ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence 
 - [x] **Step 2:** Implement. Commit `feat(detect): tenant detectors and complexity score`.
 
 **As built:** the table and its synthetic fixtures are in `packages/detect/test/fixtures.ts`. Running it inside Spin moved to Task 4: a test-only Spin component would have meant a new app and build for one test, while the router, once it uses the library, shows each row's class in its tier header. Builtins are hand-written linear scans, not regular expressions. IBANs are matched in upper case only, tried at each group end so words after the number do not hide it. Complexity counts message text only. In Node, 64 detectors over 64 KiB took 2 to 8 ms; Task 7 measures the router.
+
+**Review fixes (2026-12-24):** an independent review found that the pattern rule allowed two quantifiers over the same character (`z{0,64}z{0,64}!`: 0.6 to 1.5 s on 64 KiB of `z`), which the fixed adversarial texts missed. `gen-config` now also times each pattern on 64 KiB runs of each of its own literal characters and of common ones (space, newline, digits, letters, punctuation). This is a guard, not a proof: a pattern test cannot be interrupted, so its time is not bounded by `scan_deadline_ms`. The card builtin now tries every stretch of whole groups (3 digits or more) within a digit run, so a card followed by its CVV or expiry, or after a lone digit, is found. The private-key builtin also accepts PGP's `PRIVATE KEY BLOCK`. Config refuses a `__proto__` key anywhere, which the record schemas would otherwise drop with its settings. The router skips the model check when its settle timed out, since that call may still be in flight (ADR 0022), and logs `safety_blocked` for a block.
 
 ### Task 4: Router — judge and decide
 

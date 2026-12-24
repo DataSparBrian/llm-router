@@ -13,7 +13,7 @@ import {
   parseRouterConfig,
   type RouterConfig,
 } from "../packages/contracts/src/config.ts";
-import { adversarialTexts } from "../packages/contracts/src/detectors.ts";
+import { adversarialTexts, patternTexts } from "../packages/contracts/src/detectors.ts";
 
 // A pattern may take at most this long on any adversarial text (M5 plan D8). Measured here, in
 // Node, as the best of three runs; the router's runtime differs, so this is a guard against
@@ -24,7 +24,8 @@ export const PATTERN_LIMIT_MS = 2;
 // costs one run and a slow one is not timed more than it needs to be.
 function bestPatternMs(regex: RegExp, text: string, limitMs: number): number {
   let best = Number.POSITIVE_INFINITY;
-  for (let run = 0; run < 3 && best > limitMs; run += 1) {
+  // A run more than ten times over the limit is not noise: stop there.
+  for (let run = 0; run < 3 && (run === 0 || (best > limitMs && best <= limitMs * 10)); run += 1) {
     const start = performance.now();
     regex.test(text);
     best = Math.min(best, performance.now() - start);
@@ -39,7 +40,7 @@ export function checkPatternTimes(config: RouterConfig, limitMs = PATTERN_LIMIT_
     settings.detectors.forEach((detector, index) => {
       if (detector.pattern === undefined) return;
       const regex = new RegExp(detector.pattern, detector.ignore_case === true ? "iu" : "u");
-      for (const text of texts) {
+      for (const text of [...texts, ...patternTexts(detector.pattern)]) {
         const ms = bestPatternMs(regex, text, limitMs);
         if (ms <= limitMs) continue;
         throw new ConfigError(

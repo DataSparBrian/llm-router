@@ -134,3 +134,19 @@ test("detector settings must name a tenant that has an issuer client", () => {
   });
   expect(() => splitConfig(typo)).toThrow("router.tenants.other-tenant");
 });
+
+test("patterns with two quantifiers over the same character are refused (M5 review)", () => {
+  for (const pattern of [
+    "z{0,64}z{0,64}!",
+    "\\s{0,64}\\s{0,64}!",
+    "#{0,64}#{0,64}!",
+    `${"z?".repeat(13)}!`,
+  ]) {
+    const slow = edit((d) => {
+      d.router.tenants = tenantWithPattern(pattern);
+    });
+    expect(() => splitConfig(slow), pattern).toThrow(
+      "router.tenants.example-tenant.detectors[0].pattern",
+    );
+  }
+}, 30_000);

@@ -29,6 +29,23 @@ describe("payment cards", () => {
     expect(hasPaymentCard(withLuhnDigit("4".repeat(18)))).toBe(true); // 19
     expect(hasPaymentCard(withLuhnDigit("4".repeat(19)))).toBe(false); // 20
   });
+
+  test("found with a CVV or expiry after it, or a lone digit before it", () => {
+    const { valid } = cardNumbers();
+    const spaced = valid.replace(/(\d{4})(?=\d)/gu, "$1 ");
+    const dashed = valid.replace(/(\d{4})(?=\d)/gu, "$1-");
+    for (const text of [
+      `${spaced} 123`,
+      `${spaced} 12/29`,
+      `${dashed}-123`,
+      `qty 2 ${spaced}`,
+      `${valid} 123`,
+    ]) {
+      expect(hasPaymentCard(text), text).toBe(true);
+    }
+    const { invalid } = cardNumbers();
+    expect(hasPaymentCard(`${invalid.replace(/(\d{4})(?=\d)/gu, "$1 ")} 12/29`)).toBe(false);
+  });
 });
 
 describe("IBAN", () => {
@@ -52,6 +69,9 @@ describe("private key and email", () => {
   test("a PEM private-key header with up to three words before PRIVATE KEY", () => {
     expect(hasPrivateKey(privateKeyHeader())).toBe(true);
     expect(hasPrivateKey(privateKeyHeader("OPENSSH"))).toBe(true);
+    expect(hasPrivateKey(["-----", "BEGIN PGP ", "PRIVATE", " KEY BLOCK", "-----"].join(""))).toBe(
+      true,
+    );
     expect(hasPrivateKey(privateKeyHeader("A B C D"))).toBe(false);
     expect(hasPrivateKey("-----BEGIN PUBLIC KEY-----")).toBe(false);
   });

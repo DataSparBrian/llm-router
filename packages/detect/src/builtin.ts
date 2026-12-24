@@ -23,14 +23,27 @@ export function luhnValid(digits: string): boolean {
   return sum % 10 === 0;
 }
 
-// A payment card number: 13 to 19 digits, optionally separated by single spaces or dashes, not
-// part of a longer run of digits or letters, that passes the Luhn check. Candidates are found by
-// one native search (no nested quantifiers, so it cannot backtrack far); Luhn runs on each.
-const CARD_CANDIDATE = /(?<![A-Za-z0-9])[0-9](?:[ -]?[0-9]){12,18}(?![A-Za-z0-9])/gu;
+// A payment card number: 13 to 19 digits that pass the Luhn check, written together or in groups
+// separated by single spaces or dashes, not touching a letter or another digit. A run of groups is
+// found by one native search; then every stretch of whole groups of 3 or more digits that holds 13
+// to 19 digits is tried, so a card followed by its CVV or expiry, or after a lone digit, is found.
+// Groups shorter than 3 digits never start or join a stretch, which keeps "1 2 3 4 …" cheap.
+const DIGIT_RUN = /(?<![A-Za-z0-9])[0-9]+(?:[ -][0-9]+)*(?![A-Za-z0-9])/gu;
+const SEPARATOR = /[ -]/u;
 
 export function hasPaymentCard(text: string): boolean {
-  for (const match of text.matchAll(CARD_CANDIDATE)) {
-    if (luhnValid(match[0].replace(/[ -]/gu, ""))) return true;
+  for (const match of text.matchAll(DIGIT_RUN)) {
+    const groups = match[0].split(SEPARATOR);
+    for (let first = 0; first < groups.length; first += 1) {
+      let digits = "";
+      for (let last = first; last < groups.length; last += 1) {
+        const group = groups[last] ?? "";
+        if (group.length < 3 && groups.length > 1) break;
+        digits += group;
+        if (digits.length > 19) break;
+        if (digits.length >= 13 && luhnValid(digits)) return true;
+      }
+    }
   }
   return false;
 }
@@ -79,11 +92,12 @@ export function hasIban(text: string): boolean {
   return false;
 }
 
-// A PEM private-key header: "-----BEGIN ", up to three upper-case words, "PRIVATE KEY-----".
-const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY-----/u;
+// A PEM or PGP private-key header: "-----BEGIN ", up to three upper-case words, "PRIVATE KEY",
+// and " BLOCK" for PGP, then "-----".
+const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----/u;
 
 export function hasPrivateKey(text: string): boolean {
-  return text.includes("PRIVATE KEY-----") && PRIVATE_KEY.test(text);
+  return text.includes("PRIVATE KEY") && PRIVATE_KEY.test(text);
 }
 
 const isLocalChar = (code: number) =>
