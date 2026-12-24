@@ -110,21 +110,19 @@ describe("M5 exit proof: detected restricted text never reaches a forbidden tier
   });
 
   it("budget downgrade: restricted text is refused rather than moved to the free tier", async () => {
-    ledgerAdmin("budget", "dev-tenant-open", "0", "downgrade");
-    try {
-      const detected = await modelsDuring(async () => {
-        const sent = await send("dev-client-open", bodies(restricted())["user message"] ?? {});
-        expect(sent).toMatchObject({ status: 402, reason: "BUDGET_EXHAUSTED" });
-      });
-      expect(detected).toEqual({});
-      const control = await modelsDuring(async () => {
-        const sent = await send("dev-client-open", bodies("REF-12")["user message"] ?? {});
-        expect(sent).toMatchObject({ status: 200, tier: "economy", reason: "BUDGET_DOWNGRADED" });
-      });
-      expect(control).toEqual({ "economy-model": 1 });
-    } finally {
-      ledgerAdmin("budget", "dev-tenant-open", "1000000000000", "stop");
-    }
+    // dev-tenant-thrifty (baseline open) has budget 0 before its first request, so its region
+    // never holds a slice: small does not fit, and economy, which would, is forbidden.
+    ledgerAdmin("budget", "dev-tenant-thrifty", "0", "downgrade");
+    const detected = await modelsDuring(async () => {
+      const sent = await send("dev-client-thrifty", bodies(restricted())["user message"] ?? {});
+      expect(sent).toMatchObject({ status: 402, reason: "BUDGET_EXHAUSTED" });
+    });
+    expect(detected).toEqual({});
+    const control = await modelsDuring(async () => {
+      const sent = await send("dev-client-thrifty", bodies("REF-12")["user message"] ?? {});
+      expect(sent).toMatchObject({ status: 200, tier: "economy", reason: "BUDGET_DOWNGRADED" });
+    });
+    expect(control).toEqual({ "economy-model": 1 });
   });
 
   it("oversize: text too large to scan gets the fallback class (small), not the baseline", async () => {

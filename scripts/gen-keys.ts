@@ -54,6 +54,7 @@ export const CLIENTS = {
   "dev-client-open": { tenant: "dev-tenant-open", region: "region-a", scopes: ["chat"] },
   "dev-client-free": { tenant: "dev-tenant-free", region: "region-a", scopes: ["chat"] },
   "dev-client-internal": { tenant: "dev-tenant-internal", region: "region-a", scopes: ["chat"] },
+  "dev-client-thrifty": { tenant: "dev-tenant-thrifty", region: "region-a", scopes: ["chat"] },
 } as const;
 
 // A low limit so the end-to-end tests can reach it in a few requests, and limits the load tests
@@ -159,6 +160,8 @@ const restrictedDetector = {
 export const SCREENED_TENANTS = {
   "dev-tenant-open": { baseline_data_class: "open", detectors: [restrictedDetector] },
   "dev-tenant-free": { baseline_data_class: "free_first", detectors: [restrictedDetector] },
+  // The exit proof's downgrade route: budget 0 from its first request, so it never holds a slice.
+  "dev-tenant-thrifty": { baseline_data_class: "open", detectors: [restrictedDetector] },
   // For M4's downgrade test, which needs the free tier the fallback no longer allows (D2).
   "dev-tenant-internal": { baseline_data_class: "internal", detectors: [restrictedDetector] },
 };

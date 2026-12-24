@@ -16,11 +16,19 @@ wrong_key_marker="$STACK_DIR/run/$name.wrong-key"
 healthy() { curl --silent --fail --max-time 1 --output /dev/null "http://127.0.0.1:$CLASSIFIER_A_PORT/healthz"; }
 pid() { [[ -f "$pidfile" ]] && cat "$pidfile"; }
 
+# `spin up` serves from a child process (`spin trigger http`), so a pause signals the whole tree.
+tree() {
+  local p="$1" child
+  echo "$p"
+  for child in $(pgrep -P "$p"); do tree "$child"; done
+}
+signal_tree() { kill "-$1" $(tree "$(pid)"); }
+
 stop_it() {
   local p
   p="$(pid)" || return 0
   if kill -0 "$p" 2>/dev/null; then
-    kill -CONT "$p" 2>/dev/null || true
+    kill -CONT $(tree "$p") 2>/dev/null || true
     kill "$p"
     for _ in $(seq 1 50); do
       kill -0 "$p" 2>/dev/null || break
@@ -48,8 +56,8 @@ start_it() {
 case "${1:-}" in
   stop) stop_it ;;
   start) start_it ;;
-  pause) kill -STOP "$(pid)" ;;
-  resume) kill -CONT "$(pid)" ;;
+  pause) signal_tree STOP ;;
+  resume) signal_tree CONT ;;
   wrong-key)
     key="$(node -p 'require("node:crypto").randomBytes(32).toString("base64url")')"
     command="$(sed -E "s/SPIN_VARIABLE_ASSERTION_KEYS=[^ ]+/SPIN_VARIABLE_ASSERTION_KEYS=wrong-1:$key/" \
@@ -62,7 +70,7 @@ case "${1:-}" in
     start_it
     ;;
   repair)
-    p="$(pid)" && kill -CONT "$p" 2>/dev/null || true
+    if p="$(pid)"; then kill -CONT $(tree "$p") 2>/dev/null || true; fi
     if [[ -f "$wrong_key_marker" ]]; then
       rm -f "$wrong_key_marker"
       start_it
