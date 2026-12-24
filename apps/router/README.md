@@ -1,6 +1,6 @@
 # Edge router
 
-Spin app (TypeScript) that receives `POST /v1/chat/completions`, validates the request, runs it through the routing pipeline and relays the answer from the provider gateway. It holds no provider credentials and can reach only the gateway, the issuer's key endpoint, the local quota proxy and its region's ledger (`allowed_outbound_hosts`).
+Spin app (TypeScript) that receives `POST /v1/chat/completions`, validates the request, runs it through the routing pipeline and relays the answer from the provider gateway. It holds no provider credentials and can reach only the gateway, the issuer's key endpoint, the local quota proxy, its region's ledger and its region's classifier (`allowed_outbound_hosts`).
 
 ## Pipeline
 
@@ -9,7 +9,7 @@ flowchart LR
   A[gate<br/>admission] --> B[lookups<br/>tenant] --> C[judge<br/>data class] --> D[decide<br/>tier] --> F[budget<br/>reserve] --> E[serve<br/>call gateway, settle]
 ```
 
-`gate` admits or refuses each request by its lane and quotas (M3, below); `budget` reserves the chosen tier's worst-case cost in the region's ledger (M4, below). The other phases are still stubs: `lookups` passes every request, `judge` assigns the configured fallback data class (the most restrictive, ADRs 0007 and 0013), and `decide` picks the first tier that class allows (`STUB_DEFAULT_TIER`) or refuses with 503 `NO_ALLOWED_TIER`. Later milestones replace one stub each (ADR 0012).
+`gate` admits or refuses each request by its lane and quotas (M3, below); `judge` screens its text with the tenant's detectors (M5, below); `decide` keeps the tiers every one of the request's classes allows and, until M6, picks the first (`STUB_DEFAULT_TIER`), or refuses with 503 `NO_ALLOWED_TIER`, which config validation makes unreachable; `budget` reserves the chosen tier's worst-case cost in the region's ledger (M4, below). `lookups` is still a stub that passes every request (ADR 0012).
 
 ## Settings
 
@@ -37,6 +37,11 @@ flowchart LR
 | `ledger_kid` | required | Its key id |
 | `ledger_timeout_ms` | 300 | Wait this long for a reserve; then 503 `BUDGET_UNAVAILABLE` |
 | `ledger_settle_timeout_ms` | 300 | Wait this long for a settle or cancel before the response ends |
+| `classifier_origin` | placeholder | `scheme://host:port` of this region's classifier (ADR 0021); read only when `router.classifier.enabled` |
+| `classifier_audience` | classifier | The classifier's audience, signed into each classifier request |
+| `classifier_key` | none, secret | HMAC key that signs each classifier request; with the check on and no key, 500 `CONFIG_INVALID` |
+| `classifier_kid` | none | Its key id |
+| `classifier_timeout_ms` | 500 | The most a model check may add to the end of an answer (ADR 0022) |
 
 Each router timeout must stay above the gateway's matching one, so the gateway reports provider failures before the router gives up on the gateway. Routing configuration (tiers, data classes, fallback class) is generated into `config/router.yaml` by `npm run gen:config`, then validated and embedded when the app is built (ADR 0014); an invalid config fails the build.
 
@@ -51,6 +56,20 @@ After the token and the body are checked, the `gate` resolves the lane (`x-llm-r
 ## Budgets
 
 After `decide`, the `budget` stage prices the request on the chosen tier (`router.tiers.<tier>.price_in` and `price_out`, micro-units per million tokens): input is the UTF-8 bytes of the messages + 8 per message + `reserve_overhead_tokens`, output the request's cap. A free tier (both prices 0) makes no ledger call. Otherwise it reserves that worst case under a fresh key: `exhausted` with policy `stop`, or no budget, is 402 `BUDGET_EXHAUSTED`; with policy `downgrade` the request moves to the costliest allowed tier that still fits (reason `BUDGET_DOWNGRADED`); a ledger that does not answer within `ledger_timeout_ms` is 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2`, and three such failures open the `ledger` breaker for 5 s. Before the response ends (a stream: after its last event, before it closes) the reservation is settled at the provider's reported usage; a stream always asks the provider for usage and removes that chunk unless the client asked for it. Without usage the reserved amount is charged (`usage_missing`); a request the gateway never forwarded costs 0. The end-of-request quota call gives back the tokens admission charged but the request did not use.
+
+## Screening
+
+`judge` scans every string a client sends that is forwarded: the message contents joined by newlines, `user` and each `stop` string (not `model`, which the gateway replaces). It first folds full-width ASCII to ASCII and removes invisible and direction characters. The tenant's detectors (`router.tenants.<tenant>.detectors`: keyword phrases, patterns to a strict rule, and the builtins `payment_card`, `iban`, `private_key`, `email`) are compiled when the router is built (ADR 0021), so changing one means rebuilding and redeploying the router; anyone who can read the Wasm file can read them. The request's classes are the tenant's baseline (`baseline_data_class`, default the fallback class) plus each class a detector matched; `decide` keeps the baseline's tiers, in its order, that every class allows (ADR 0020).
+
+What this does and does not do:
+
+- **Text a detector matches never reaches a tier its class forbids**, on any route (first choice, budget downgrade). Data no detector describes, or that is encoded, misspelled or paraphrased, is not recognised: detectors find what they describe. In the M5 spike, rules found about 31% of a synthetic private-data set and about 5% of harmful messages in public sets (`docs/results/m5-spike.md`).
+- Text over `router.max_scan_bytes` (64 KiB, UTF-8, all scanned strings together), a scan past `router.scan_deadline_ms` (50 ms), or an error gets the fallback class's tiers. A tenant whose safety action is `flag` is served and logged then, so **oversized text evades its safety detectors**; a tenant that needs a hard stop sets `safety_action: block`, which refuses that text 413 `TEXT_TOO_LARGE_TO_SCREEN` (or 503 `SCREENING_UNAVAILABLE`, `Retry-After: 2`). A match of a safety detector is 403 `SAFETY_BLOCKED` for a `block` tenant and a logged flag for a `flag` tenant; `off` runs no safety detectors.
+- The scan is bounded by the deadline, checked every 1,024 words and before each pattern and builtin. One pattern on one string cannot be interrupted; the build refuses any pattern slower than 2 ms on 64 KiB test texts, but that is a guard measured in Node, not a bound in Spin.
+- Scan time per KiB of text: measured in Task 7 (`docs/results/m5-baseline.md`).
+- Complexity is recorded (`low` or `high`) for M6; it does not route yet.
+
+The optional model check (`router.classifier`, off by default) sends a sampled request's scanned texts to the region's classifier after the answer and the settle, before the stream closes, so it never delays the first byte and adds at most `classifier_timeout_ms` to the end (ADR 0022). Its flags are logged (`model_flagged`) for review and never change a tier or refuse a request. Three failures to connect, time out or get an answer open the `classifier` breaker for 5 s.
 
 ## Latency target
 

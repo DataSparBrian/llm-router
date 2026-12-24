@@ -2,6 +2,28 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0, any release may change the API.
 
+## [Unreleased]
+
+Draft for 0.5.0 (M5, classifier). Measured figures are added after the load runs (plan Task 7).
+
+### Added
+
+- Tenant detectors in the router's `judge` stage (ADRs 0020 and 0021): keyword phrases, patterns to a strict rule checked and timed at build, and builtins for payment cards (Luhn), IBANs (checksum), private-key headers and email addresses. Each request's data classes are the tenant's baseline plus every class a detector matched; `decide` keeps only the tiers all of them allow. Text over 64 KiB, a scan past 50 ms, or an error gets the fallback class.
+- Safety actions per tenant: `off`, `flag` (serve and log) or `block` (403 `SAFETY_BLOCKED`; 413 `TEXT_TOO_LARGE_TO_SCREEN` or 503 `SCREENING_UNAVAILABLE` when the text cannot be screened).
+- A complexity band (`low`, `high`) on each request, for M6.
+- `apps/classifier`, the optional model check: after a sampled request's answer, the router sends its text to its region's classifier, which asks a self-hosted model yes/no questions and returns flags for review. Off by default; never changes routing; adds at most `classifier_timeout_ms` (500 ms) to the end of a sampled answer, never to the first byte (ADR 0022).
+- Log events `classified`, `safety_flagged`, `safety_blocked`, `model_checked`, `model_flagged`, `model_unavailable`, `classifier_breaker_open`, `classifier_breaker_closed`; metric labels `safety`, `screenFailure`, `modelFailure`; histograms `llm_router_scan_duration_milliseconds` and `llm_router_model_call_duration_milliseconds`.
+- The M5 exit proof and drills end to end, `scripts/classifier.sh`, `scripts/bench-m5.sh`, and runbook sections.
+
+### Changed
+
+- A data class that cannot be determined no longer means "never reaches a forbidden tier": it means screening failed, and the request gets the fallback class's tiers (ADR 0020, superseding part of ADR 0007). The fallback class must now allow at least one tier.
+
+### Known limits
+
+- Detectors find only what they describe (about 31% of a synthetic private-data set and 5% of harmful messages in the M5 spike). A `flag` tenant can be evaded with text over the scan limit.
+- Detectors are compiled into the router's Wasm file: changing one means a rebuild, anyone who can read the file can read them, and each tenant with the maximum detector set adds about 25 MB to the file.
+
 ## [0.4.1] - 2026-12-17
 
 Tests only; no change to behaviour.

@@ -38,6 +38,7 @@ metric() { # summary file, metric, stat
 issuer=(-e ISSUER_URL="http://127.0.0.1:$ISSUER_PORT")
 shape=(-e RATE="$RATE" -e DURATION="$DURATION")
 status=0
+started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '%-7s %-6s %10s %10s %8s %8s %12s\n' tier bytes base_p95 router_p95 added target end_delay_p95
 for tier in priced free; do
   if [[ "$tier" == priced ]]; then client=dev-client-load target=35; else client=dev-client-load-free target=25; fi
@@ -63,6 +64,7 @@ for tier in priced free; do
     printf '%-7s %-6s %10s %10s %8s %8s %12s\n' "$tier" "$bytes" "$base" "$routed" "$added" "$shown_target" "$end_delay"
   done
 done
+node scripts/classifier-slo.ts "$STACK_DIR/logs/classifier-a.log" "$started"
 echo "end_delay_p95: the router's added time to the end of the answer minus its added time to the first"
 echo "byte, from p95s (an estimate, not a p95 of the difference). Summaries: $STACK_DIR/bench-m5-$LABEL-*.json"
 exit "$status"
