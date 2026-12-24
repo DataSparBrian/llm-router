@@ -21,12 +21,12 @@ router:
       max_in_flight_share: 0.25 # of the site's in-flight capacity (deploy variable)
     default_output_tokens: 1024 # charged, and set on the request, when it sets no output limit
     refuse_on_store_failure: [flex, batch] # lanes refused while the quota store is unavailable
-  # Screening (ADRs 0020 and 0021). Text over max_scan_bytes (UTF-8, all scanned strings together)
+  # Screening (ADRs 0020 to 0022). Text over max_scan_bytes (UTF-8, all scanned strings together)
   # is not scanned and gets the fallback class; so does a scan past scan_deadline_ms.
   max_scan_bytes: 65536
   scan_deadline_ms: 50
   safety_categories: [prompt_injection] # detectors and model checks may name only these
-  # The optional model check beside the provider call. Its findings are flags for review only;
+  # The optional model check, after the answer (ADR 0022). Its findings are flags for review only;
   # they never change a request's tier. Off: no request text goes to the classifier service.
   classifier: { enabled: false, sample_rate: 0 }
   tenants: # each must be the tenant of an issuer client

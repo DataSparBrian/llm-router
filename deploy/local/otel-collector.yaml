@@ -1,11 +1,14 @@
 # OpenTelemetry Collector for the local stack and CI (plan D6). Spin sends its traces, metrics and
 # every log line here over OTLP/HTTP; the Collector forwards traces to Jaeger and serves metrics
 # for Prometheus on :8889/metrics. No metrics code lives in the apps.
-#   llm_router_log_events_total{event,reason,lane,quotaFailure,budgetOutcome,ledgerFailure}
+#   llm_router_log_events_total{event,reason,lane,quotaFailure,budgetOutcome,ledgerFailure,
+#                               safety,screenFailure,modelFailure}
 #                                                   one per log line; "none" when a field is absent
 #   llm_router_quota_call_duration_milliseconds     the quota store call, from the quotaMs field
 #   llm_router_ledger_call_duration_milliseconds    the router's reserve call(s), from ledgerMs
 #   llm_router_settle_call_duration_milliseconds    the router's settle call, from settleMs
+#   llm_router_scan_duration_milliseconds           the router's detectors, from scanMs (M5)
+#   llm_router_model_call_duration_milliseconds     the router's model check, from modelMs (M5)
 #   traces_span_metrics_*                           request durations from Spin's spans
 #   spin_*                                          Spin's own metrics (request counts, memory)
 extensions:
@@ -37,7 +40,7 @@ connectors:
   count:
     logs:
       llm_router.log_events:
-        description: Log lines of every app, by event, reason, lane, quota failure, budget outcome and ledger failure.
+        description: Log lines of every app, by event, reason, lane, quota failure, budget outcome, ledger failure, safety verdict, screening failure and model failure.
         attributes:
           - key: event
             default_value: none
@@ -50,6 +53,12 @@ connectors:
           - key: budgetOutcome
             default_value: none
           - key: ledgerFailure
+            default_value: none
+          - key: safety
+            default_value: none
+          - key: screenFailure
+            default_value: none
+          - key: modelFailure
             default_value: none
   signal_to_metrics:
     logs:
@@ -79,6 +88,23 @@ connectors:
         histogram:
           buckets: [1, 2, 5, 10, 13, 20, 30, 50, 100, 300, 600]
           value: Double(log.attributes["settleMs"])
+      - name: llm_router.scan.duration
+        description: Time the router's detectors took on one request (ADR 0021).
+        unit: ms
+        conditions:
+          - log.attributes["scanMs"] != nil and log.attributes["event"] == "classified"
+        histogram:
+          buckets: [0.5, 1, 2, 5, 10, 15, 25, 35, 50, 100]
+          value: Double(log.attributes["scanMs"])
+      # Once per model check: the router's line for its outcome carries the call's time.
+      - name: llm_router.model_call.duration
+        description: Time the router's model check took, from the start of its classifier call (ADR 0022).
+        unit: ms
+        conditions:
+          - log.attributes["modelMs"] != nil and (log.attributes["event"] == "model_checked" or log.attributes["event"] == "model_flagged" or log.attributes["event"] == "model_unavailable")
+        histogram:
+          buckets: [5, 10, 25, 50, 100, 200, 300, 400, 500, 750, 1000]
+          value: Double(log.attributes["modelMs"])
   span_metrics:
     histogram:
       unit: ms

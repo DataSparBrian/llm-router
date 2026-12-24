@@ -329,6 +329,7 @@ test("every screening event is allowed", () => {
     "classified",
     "safety_flagged",
     "safety_blocked",
+    "model_checked",
     "model_flagged",
     "model_unavailable",
     "classifier_breaker_open",

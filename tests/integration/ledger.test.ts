@@ -116,7 +116,11 @@ describe("budgets end to end (M4 exit proof)", () => {
   });
 
   it("downgrade: moved to the free tier with BUDGET_DOWNGRADED", async () => {
-    const { a } = await tenantWith(["0", "downgrade"]);
+    // The stack's fallback class allows only small (M5), so this uses the configured tenant whose
+    // baseline (internal) keeps the free tier. Its budget is reset to 0 here.
+    const tenant = "dev-tenant-internal";
+    ledgerAdmin("budget", tenant, "0", "downgrade");
+    const a = await signedToken(signingKeyFile("signing.json"), { tenant, region: "region-a" });
     expect(await send(ROUTER, a)).toMatchObject({
       status: 200,
       tier: "economy",

@@ -278,7 +278,7 @@ describe("control endpoint", () => {
     await arm("before-first-token");
     await chat(true);
     await (await chat(false)).text();
-    expect(await stats()).toEqual({
+    expect(await stats()).toMatchObject({
       chat_requests: 2,
       decision_requests: 0,
       faults_fired: 1,
@@ -288,6 +288,7 @@ describe("control endpoint", () => {
     expect(await stats()).toEqual({
       chat_requests: 0,
       decision_requests: 0,
+      by_model: {},
       faults_fired: 0,
       armed: null,
     });
@@ -364,4 +365,23 @@ describe("fake decision endpoint (M5)", () => {
       await mock.close();
     }
   });
+});
+
+test("counts chat requests by the model name in the body", async () => {
+  const mock = await startMockProvider({ port: 0, host: "127.0.0.1" });
+  try {
+    for (const model of ["small-model", "small-model", "large-model"]) {
+      const response = await fetch(`${mock.url}/v1/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model, messages: [{ role: "user", content: "x" }] }),
+      });
+      await response.text();
+    }
+    const stats = (await (await fetch(`${mock.url}/__control/stats`)).json()) as {
+      by_model: Record<string, number>;
+    };
+    expect(stats.by_model).toEqual({ "small-model": 2, "large-model": 1 });
+  } finally {
+    await mock.close();
+  }
 });

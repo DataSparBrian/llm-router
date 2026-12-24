@@ -1,5 +1,6 @@
 // Metrics through the OpenTelemetry Collector (plan D6, M3 Task 5): the router's log lines become
 // counts by event, reason and lane, and its quota call time becomes a histogram.
+import { DECISION_YES_MARKER } from "@llm-router/mock-provider";
 import { describe, expect, it } from "vitest";
 import { PROMPT_MARKER, ROUTER, eventually, metricValue, requestToken } from "./stack.ts";
 
@@ -41,6 +42,43 @@ describe("metrics", () => {
     );
     expect(
       await metricValue("llm_router_log_events_total", { event: "request_received", lane: "none" }),
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe("M5 metrics", () => {
+  it("counts screening and model-check events and records both histograms", async () => {
+    const token = await requestToken("dev-client-a");
+    const flaggedBefore = await metricValue("llm_router_log_events_total", {
+      event: "model_flagged",
+    });
+    // The mock's decision endpoint answers yes to every check for text with this marker.
+    const response = await fetch(`${ROUTER}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        messages: [{ role: "user", content: `${PROMPT_MARKER} ${DECISION_YES_MARKER}` }],
+      }),
+    });
+    await response.text();
+    expect(response.status).toBe(200);
+    const counted = await eventually(
+      async () =>
+        (await metricValue("llm_router_log_events_total", { event: "model_flagged" })) >
+        flaggedBefore,
+      20_000,
+    );
+    expect(counted).toBe(true);
+    expect(
+      await metricValue("llm_router_log_events_total", { event: "classified", safety: "clear" }),
+    ).toBeGreaterThan(0);
+    expect(
+      await metricValue("llm_router_scan_duration_milliseconds_count", { job: "llm-router-edge" }),
+    ).toBeGreaterThan(0);
+    expect(
+      await metricValue("llm_router_model_call_duration_milliseconds_count", {
+        job: "llm-router-edge",
+      }),
     ).toBeGreaterThan(0);
   });
 });
