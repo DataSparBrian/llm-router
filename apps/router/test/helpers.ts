@@ -155,7 +155,15 @@ export const QUOTA_PASSWORD = `SECRET-proxy/${randomBytes(6).toString("hex")}+wo
 export const LEDGER_RAW = new Uint8Array(randomBytes(32));
 export const LEDGER_ORIGIN = "http://ledger.test:3006";
 
+// The router's classifier signing key (ADR 0021). Read only when the model check is on.
+export const CLASSIFIER_RAW = new Uint8Array(randomBytes(32));
+export const CLASSIFIER_ORIGIN = "http://classifier.test:3012";
+
 export const AUTH_VARIABLES = {
+  classifier_origin: CLASSIFIER_ORIGIN,
+  classifier_audience: "classifier",
+  classifier_kid: "classifier-test-1",
+  classifier_key: Buffer.from(CLASSIFIER_RAW).toString("base64url"),
   ledger_origin: LEDGER_ORIGIN,
   ledger_audience: "ledger",
   ledger_kid: "ledger-test-1",

@@ -7,6 +7,8 @@
 #   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
 #   router-no-ledger      (ROUTER_NO_LEDGER_PORT)   region-a ledger unreachable
 #   router-b              (ROUTER_B_PORT)           region-b: gateway-b (GATEWAY_B_PORT), ledger-b
+# a classifier service per region (ADR 0021): classifier-a and classifier-b (CLASSIFIER_*_PORT),
+# whose model server is the mock provider's decision endpoint,
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
 # ledger-upkeep, which gives every dev tenant a budget and runs the expiry sweep every 30 s.
 # Needs: npm run gen:dev (keys and config), npm run build, spin on PATH, and the containers in
@@ -84,6 +86,7 @@ start_router() {
   local issuer_origin="${5:-$issuer}" auth_keys="${6:-$PWD/apps/router/.spin/auth-keys.db}"
   local region="${ROUTER_REGION:-$REGION}"
   local ledger="${ROUTER_LEDGER:-http://127.0.0.1:$LEDGER_A_PORT}"
+  local classifier="${ROUTER_CLASSIFIER:-http://127.0.0.1:$CLASSIFIER_A_PORT}"
   local config
   config="$(runtime_config "$name" "$auth_keys")"
   otel_env "$collector"
@@ -102,6 +105,10 @@ start_router() {
     SPIN_VARIABLE_LEDGER_ORIGIN="$ledger" \
     SPIN_VARIABLE_LEDGER_KID="$(ledger_signing ledger kid)" \
     SPIN_VARIABLE_LEDGER_KEY="$(ledger_signing ledger key)" \
+    SPIN_VARIABLE_CLASSIFIER_ORIGIN="$classifier" \
+    SPIN_VARIABLE_CLASSIFIER_KID="$(read_classifier kid)" \
+    SPIN_VARIABLE_CLASSIFIER_KEY="$(read_classifier key)" \
+    SPIN_VARIABLE_CLASSIFIER_AUDIENCE=classifier \
     OTEL_SERVICE_NAME=llm-router-edge \
     "${otel[@]}" \
     SPIN_VARIABLE_GATEWAY_ORIGIN="$gateway" \
@@ -128,6 +135,13 @@ read_assertion() {
 assertion_keys="$(read_assertion all)"
 assertion_kid="$(read_assertion kid)"
 assertion_key="$(read_assertion key)"
+# Router-to-classifier HMAC keys (ADR 0021), the same shape as assertion.json.
+read_classifier() {
+  node -e 'const keys = Object.entries(require(process.argv[1]));
+    const pick = { all: () => keys.map(([kid, key]) => `${kid}:${key}`).join(","),
+      kid: () => keys[0][0], key: () => keys[0][1] };
+    process.stdout.write(pick[process.argv[2]]());' "$PWD/$keys/classifier.json" "$1"
+}
 quota_password="$(node -p 'require(process.argv[1]).proxy' "$PWD/$keys/quota.json")"
 
 # Budget ledger keys (ADR 0016 assertions, one key pair per audience) and database passwords.
@@ -205,6 +219,22 @@ start_ledger ledger-b "$LEDGER_B_PORT" regional region-b ledger_region_b ledger
 rm -f "$STACK_DIR/ledger-seeded"
 start ledger-upkeep scripts/ledger-upkeep.sh
 
+start_classifier() {
+  local name="$1" port="$2" region="$3"
+  otel_env "$otlp"
+  start "$name" env \
+    OTEL_SERVICE_NAME=llm-router-classifier \
+    "${otel[@]}" \
+    SPIN_VARIABLE_MODEL_ORIGIN="$mock" \
+    SPIN_VARIABLE_MODEL_PATH=/v1/decide \
+    SPIN_VARIABLE_ASSERTION_KEYS="$(read_classifier all)" \
+    SPIN_VARIABLE_REGION="$region" \
+    spin up --from apps/classifier --listen "127.0.0.1:$port"
+}
+start_classifier classifier-a "$CLASSIFIER_A_PORT" "$REGION"
+wait_healthy classifier-a "$CLASSIFIER_A_PORT"
+start_classifier classifier-b "$CLASSIFIER_B_PORT" region-b
+
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
 wait_healthy router "$ROUTER_PORT"
 start_router router-no-gateway "$ROUTER_NO_GATEWAY_PORT" "http://127.0.0.1:$UNUSED_PORT" "$otlp"
@@ -214,4 +244,5 @@ start_router router-no-issuer "$ROUTER_NO_ISSUER_PORT" "$gateway" "$otlp" \
 ROUTER_LEDGER="http://127.0.0.1:$UNUSED_PORT" \
   start_router router-no-ledger "$ROUTER_NO_LEDGER_PORT" "$gateway" "$otlp"
 ROUTER_REGION=region-b ROUTER_LEDGER="http://127.0.0.1:$LEDGER_B_PORT" \
+  ROUTER_CLASSIFIER="http://127.0.0.1:$CLASSIFIER_B_PORT" \
   start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp"

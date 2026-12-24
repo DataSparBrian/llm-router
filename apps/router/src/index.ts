@@ -8,6 +8,7 @@ import * as Redis from "@spinframework/spin-redis";
 import * as Variables from "@spinframework/spin-variables";
 import { z } from "zod";
 import configText from "../config/router.yaml";
+import { randomUnit } from "./classifier.ts";
 import { handleRequest } from "./handler.ts";
 import { STORE_LABEL } from "./keys.ts";
 
@@ -50,5 +51,6 @@ onFetch((request) =>
     openBreakerStore: () => keyStore(BREAKER_STORE),
     openRedis: (address) => Redis.open(address),
     monotonicMs: () => performance.now(),
+    random: randomUnit,
   }),
 );

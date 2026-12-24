@@ -1,0 +1,36 @@
+spin_manifest_version = 2
+
+[application]
+name = "llm-router-classifier"
+version = "0.1.0"
+description = "Classifier service: the optional model check beside the provider call (ADR 0021)."
+
+[variables]
+# The self-hosted model server (scheme://host:port, no path) and the path of its decision API.
+# The only outbound host. The runbook requires it on an internal network with request logging off.
+model_origin = { required = true }
+model_path = { required = true }
+# Router-to-classifier assertion (ADR 0016): accepted HMAC keys as kid:base64url,kid:base64url
+# (two during a rotation), the audience, and the region signed into each one.
+assertion_keys = { required = true, secret = true }
+classifier_audience = { default = "classifier" }
+region = { required = true }
+
+[[trigger.http]]
+route = "/..."
+component = "classifier"
+
+[component.classifier]
+source = "dist/classifier.wasm"
+allowed_outbound_hosts = ["{{ model_origin }}"]
+
+[component.classifier.variables]
+model_origin = "{{ model_origin }}"
+model_path = "{{ model_path }}"
+assertion_keys = "{{ assertion_keys }}"
+classifier_audience = "{{ classifier_audience }}"
+region = "{{ region }}"
+
+[component.classifier.build]
+command = "npm run build"
+watch = ["src/**/*.ts"]

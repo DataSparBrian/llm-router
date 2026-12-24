@@ -28,6 +28,8 @@ import { runPipeline, type RequestContext } from "./pipeline.ts";
 import { serve, type AssertionSigning, type RequestEnd, type Timeouts } from "./serve.ts";
 import { actualCostFor } from "./stages/budget.ts";
 import { STAGES } from "./stages/index.ts";
+import { isSampled, startModelCheck, type ClassifierSettings } from "./classifier.ts";
+import { scannedTexts } from "@llm-router/detect/texts";
 import type { CompiledDetectors } from "@llm-router/detect/detectors";
 
 export type HandlerDeps = {
@@ -42,6 +44,7 @@ export type HandlerDeps = {
   openBreakerStore: () => KeyStore; // the breaker key-value store (ADR 0018)
   openRedis: (address: string) => RedisConn; // a connection to the local quota proxy
   monotonicMs: () => number; // for durations (performance.now in Spin)
+  random: () => number; // a uniform draw in [0, 1), for sampling the model check
 };
 
 const CHAT_PATH = "/v1/chat/completions";
@@ -71,6 +74,7 @@ type Settings = {
   assertion: AssertionSettings;
   quota: QuotaSettings;
   ledger: LedgerSettings;
+  classifier?: ClassifierSettings; // only when router.classifier.enabled (ADR 0021)
 };
 
 // The quota store is reached only through the proxy on this machine (plan D9).
@@ -81,6 +85,8 @@ const COUNT = /^[1-9][0-9]{0,6}$/;
 export const BREAKER = { name: "quota", failureThreshold: 3, openMs: 5_000, probeMs: 2_000 };
 // The circuit breaker on the ledger: the same settings (M4 plan D9).
 export const LEDGER_BREAKER = { ...BREAKER, name: "ledger" };
+// The circuit breaker on the classifier service: the same settings (M5 plan D10).
+export const CLASSIFIER_BREAKER = { ...BREAKER, name: "classifier" };
 // A request that is not a stream holds its reservation for the total timeout plus this grace.
 const COMPLETE_HOLD_GRACE_MS = 60_000;
 
@@ -116,6 +122,23 @@ function ledgerSettings(getVariable: (name: string) => string | null): LedgerSet
     settleTimeoutMs: readMilliseconds(getVariable, "ledger_settle_timeout_ms", 300),
   };
 }
+// The classifier service, read only when the model check is on (ADR 0021). Its key is the router's
+// own, for audience classifier.
+async function classifierSettings(
+  getVariable: (name: string) => string | null,
+  region: string,
+): Promise<ClassifierSettings | undefined> {
+  const origin = parseOrigin(getVariable("classifier_origin"));
+  const key = parseAssertionKey(getVariable("classifier_kid"), getVariable("classifier_key"));
+  const audience = getVariable("classifier_audience") ?? "";
+  if (origin === undefined || key === undefined || !NAME.test(audience)) return undefined;
+  return {
+    origin,
+    signer: { kid: key.kid, key: await importHmacKey(key.raw, "sign"), audience, region },
+    timeoutMs: readMilliseconds(getVariable, "classifier_timeout_ms", 500),
+  };
+}
+
 const BEARER = /^Bearer ([A-Za-z0-9._-]+)$/i;
 const CHALLENGE = 'Bearer realm="llm-router"';
 
@@ -149,7 +172,7 @@ function reject(
 // A missing or invalid gateway origin or timeout variable is CONFIG_INVALID; any other failure
 // (for example the host failing a variable lookup) propagates as INTERNAL_ERROR. The routing
 // config itself cannot be invalid here: it is validated when the component is built.
-function loadSettings(deps: HandlerDeps): Settings | undefined {
+async function loadSettings(deps: HandlerDeps): Promise<Settings | undefined> {
   try {
     const gatewayOrigin = parseOrigin(deps.getVariable("gateway_origin"));
     if (gatewayOrigin === undefined) return undefined;
@@ -180,7 +203,13 @@ function loadSettings(deps: HandlerDeps): Settings | undefined {
     if (quota === undefined) return undefined;
     const ledger = ledgerSettings(deps.getVariable);
     if (ledger === undefined) return undefined;
+    let classifier: ClassifierSettings | undefined;
+    if (deps.config.classifier.enabled) {
+      classifier = await classifierSettings(deps.getVariable, region);
+      if (classifier === undefined) return undefined;
+    }
     return {
+      ...(classifier === undefined ? {} : { classifier }),
       config: deps.config,
       gatewayOrigin,
       timeouts,
@@ -299,7 +328,7 @@ async function handleChat(
   deps: HandlerDeps,
 ): Promise<Response> {
   deps.log.info({ ...logBase(scope), event: "request_received" });
-  const settings = loadSettings(deps);
+  const settings = await loadSettings(deps);
   if (settings === undefined) return reject(scope, deps, "CONFIG_INVALID");
   const { kid, raw, audience } = settings.assertion;
   const signing: AssertionSigning = {
@@ -432,6 +461,31 @@ async function handleChat(
     });
   };
 
+  // The model check (ADR 0022): a sampled request whose text reached a provider has its scanned
+  // texts checked after the answer and the settle, before the stream closes. One outbound call at a
+  // time: in this runtime a call that fails to connect while another is in flight ends the request.
+  // Text that was too large to scan is not sent.
+  const runModelCheck = (end: RequestEnd): Promise<void> => {
+    const classifier = settings.classifier;
+    if (classifier === undefined || !end.forwarded || ctx.screenFailure === "oversize") {
+      return Promise.resolve();
+    }
+    if (!isSampled(settings.config, deps.random)) return Promise.resolve();
+    return startModelCheck(
+      { tenant: ctx.tenantId, requestId: scope.requestId, texts: scannedTexts(ctx.body).texts },
+      { ...logBase(scope), tenant: ctx.tenantId },
+      {
+        settings: classifier,
+        config: settings.config,
+        breaker: () => createBreaker(deps.openBreakerStore(), CLASSIFIER_BREAKER, deps.now),
+        fetch: deps.fetch,
+        nowMs: deps.now,
+        monotonicMs: deps.monotonicMs,
+        log: deps.log,
+      },
+    );
+  };
+
   // Everything after admission ends exactly once: a later refusal, an error, or the end of the
   // answer (for a stream, after its last event and before the stream closes).
   let finished = false;
@@ -439,6 +493,7 @@ async function handleChat(
     if (finished) return;
     finished = true;
     await settle(end);
+    await runModelCheck(end);
     releaseSlot(end);
   };
   const notForwarded: RequestEnd = { forwarded: false, completed: false };

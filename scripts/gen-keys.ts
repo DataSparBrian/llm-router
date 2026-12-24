@@ -160,6 +160,8 @@ export function stackConfig(
       document.getIn(["router", "safety_categories"]) as { toJSON(): string[] } | undefined
     )?.toJSON() ?? [];
   document.setIn(["router", "safety_categories"], [...categories, TABLE_CATEGORY]);
+  // The model check on for every request, so the smoke and end-to-end tests exercise it (M5 Task 5).
+  document.setIn(["router", "classifier"], { enabled: true, sample_rate: 1 });
   document.setIn(["issuer", "previous_public_keys"], previousPublicKeys);
   return document.toString();
 }
