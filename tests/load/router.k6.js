@@ -18,6 +18,9 @@
 // streams do not end with [DONE] (an error event inside a 200 counts as a failure), or if k6
 // could not keep the arrival rate (dropped iterations). k6 then exits non-zero.
 // With -e SUMMARY_FILE=<path>, the end-of-test summary is also written there as JSON.
+// -e PROMPT_BYTES=<n> sends a prompt of n bytes of ordinary prose instead of "load test" (M5: the
+// router scans it). The summary also prints the time to the end of the answer (http_req_duration),
+// which the model check can delay (ADR 0022).
 import http from "k6/http";
 import encoding from "k6/encoding";
 import { check } from "k6";
@@ -54,8 +57,19 @@ export const options = {
   summaryTrendStats: ["med", "p(90)", "p(95)", "p(99)", "max"],
 };
 
+// Ordinary prose with numbers and punctuation, so detectors see realistic words, none of which
+// match the load tenants' detectors (scripts/gen-keys.ts).
+const PROSE =
+  "The quarterly review covers revenue, hiring and the plan for next year in some detail. " +
+  "Teams reported 14 launches, 3 delays and steady growth across 9 regions. ";
+function prompt() {
+  const bytes = Number(__ENV.PROMPT_BYTES ?? "0");
+  if (!(bytes > 0)) return "load test";
+  return PROSE.repeat(Math.ceil(bytes / PROSE.length)).slice(0, bytes);
+}
+
 const body = JSON.stringify({
-  messages: [{ role: "user", content: "load test" }],
+  messages: [{ role: "user", content: prompt() }],
   stream: true,
 });
 
@@ -91,10 +105,12 @@ export default function (data) {
 
 export function handleSummary(data) {
   const ttfb = data.metrics.http_req_waiting.values;
+  const total = data.metrics.http_req_duration.values;
   const failed = data.metrics.http_req_failed.values.rate;
   const lines = [
     `requests: ${String(data.metrics.http_reqs.values.count)}`,
     `time to first byte ms: median ${ttfb.med.toFixed(2)}, p95 ${ttfb["p(95)"].toFixed(2)}, p99 ${ttfb["p(99)"].toFixed(2)}, max ${ttfb.max.toFixed(2)}`,
+    `to the end of the answer ms: median ${total.med.toFixed(2)}, p95 ${total["p(95)"].toFixed(2)}`,
     `failed: ${(failed * 100).toFixed(2)}%`,
     `checks passed: ${(data.metrics.checks.values.rate * 100).toFixed(2)}%`,
     `dropped iterations: ${String(data.metrics.dropped_iterations?.values.count ?? 0)}`,

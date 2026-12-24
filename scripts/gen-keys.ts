@@ -55,14 +55,49 @@ export const CLIENTS = {
   "dev-client-free": { tenant: "dev-tenant-free", region: "region-a", scopes: ["chat"] },
   "dev-client-internal": { tenant: "dev-tenant-internal", region: "region-a", scopes: ["chat"] },
   "dev-client-thrifty": { tenant: "dev-tenant-thrifty", region: "region-a", scopes: ["chat"] },
+  // Load tests on a free tier (M5 Task 7): baseline free_first, otherwise like dev-client-load.
+  "dev-client-load-free": { tenant: "dev-tenant-load-free", region: "region-a", scopes: ["chat"] },
 } as const;
 
 // A low limit so the end-to-end tests can reach it in a few requests, and limits the load tests
 // never reach, so they measure what admission costs rather than refusals.
+const LOAD_LIMITS = { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 };
 export const TENANT_LIMITS = {
   "dev-tenant-burst": { requests_per_minute: 5 },
-  "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },
+  "dev-tenant-load": LOAD_LIMITS,
 };
+
+// The load tenants carry the most detectors a tenant may have (M5 Task 7: "64 detectors per
+// tenant written to D8's rule"): 52 keyword detectors of 256 two-word phrases, at most 32 under one
+// first word; 8 patterns; the 4 builtins. Fixed words, so every run scans the same set.
+const LOAD_WORDS = Array.from({ length: 64 }, (_, i) => `term${String(i)}`);
+export function loadDetectors(): Record<string, unknown>[] {
+  const detectors: Record<string, unknown>[] = [];
+  for (let d = 0; d < 52; d += 1) {
+    const keywords = Array.from(
+      { length: 256 },
+      (_, i) => `code${String(d)}w${String(Math.floor(i / 32))} ${LOAD_WORDS[i % 64] ?? ""}`,
+    );
+    detectors.push({ name: `keywords_${String(d)}`, keywords, data_class: "restricted" });
+  }
+  const patterns = [
+    "EMP-[0-9]{6}",
+    "ACCT[ _-]?[0-9]{8,12}",
+    "[A-Z]{2}[0-9]{6}[A-Z]",
+    "case ref [a-z]{3}-[0-9]{4}",
+    "badge [0-9]{5}",
+    "INV-[0-9]{4}-[0-9]{6}",
+    "proj(?:ect)? [a-z]{4,12} phase [0-9]",
+    "ssn [0-9]{3}-[0-9]{2}-[0-9]{4}",
+  ];
+  patterns.forEach((pattern, index) => {
+    detectors.push({ name: `pattern_${String(index)}`, pattern, data_class: "restricted" });
+  });
+  for (const builtin of ["payment_card", "iban", "private_key", "email"]) {
+    detectors.push({ name: `builtin_${builtin}`, builtin, data_class: "restricted" });
+  }
+  return detectors;
+}
 
 // Commands the router's Redis user may run: EVAL, and what the admission and release scripts call
 // (packages/quota/src/script.ts). Inside a script, Redis checks each command against the same ACL.
@@ -187,6 +222,16 @@ export function stackConfig(
     ...TENANT_LIMITS,
     "dev-tenant-table": TABLE_TENANT_SETTINGS,
     ...SCREENED_TENANTS,
+    "dev-tenant-load": {
+      ...LOAD_LIMITS,
+      baseline_data_class: "internal",
+      detectors: loadDetectors(),
+    },
+    "dev-tenant-load-free": {
+      ...LOAD_LIMITS,
+      baseline_data_class: "free_first",
+      detectors: loadDetectors(),
+    },
   });
   document.setIn(["router", "data_classes"], STACK_DATA_CLASSES);
   const categories =
@@ -195,7 +240,9 @@ export function stackConfig(
     )?.toJSON() ?? [];
   document.setIn(["router", "safety_categories"], [...categories, TABLE_CATEGORY]);
   // The model check on for every request, so the smoke and end-to-end tests exercise it (M5 Task 5).
-  document.setIn(["router", "classifier"], { enabled: true, sample_rate: 1 });
+  // MODEL_SAMPLE_RATE overrides it (0 to 1) for load runs with the check off or sampled (Task 7).
+  const rate = Number(process.env.MODEL_SAMPLE_RATE ?? "1");
+  document.setIn(["router", "classifier"], { enabled: rate > 0, sample_rate: rate });
   document.setIn(["issuer", "previous_public_keys"], previousPublicKeys);
   return document.toString();
 }

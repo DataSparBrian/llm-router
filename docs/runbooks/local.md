@@ -325,4 +325,10 @@ scripts/bench.sh            # mock baseline, router, burst, issuer; exit 0 = thr
 
 In this stack the routers reach the proxy through a port Docker publishes, which passes through Docker's own port proxy; every Redis call opens a new connection through it, and under sustained load quota calls fail in bursts, most likely because ports run short (seen from about 35 s into a 400-a-second run; `docs/results/m3-baseline.md`). In production the proxy listens on the router machine's loopback.
 
+### Screening load runs (M5)
+
+`scripts/bench-m5.sh` runs the same router test at 1, 16 and 64 KiB prompts of ordinary prose, for a priced tier (`dev-client-load`) and a free one (`dev-client-load-free`), each tenant with 64 detectors (52 keyword lists of 256 phrases, 8 patterns, the 4 builtins). It prints, per run, the router-added p95 time to first byte (targets at 1 KiB: 35 ms priced, 25 ms free) and the extra delay to the end of the answer, which the model check adds (ADR 0022). The model setting is part of the build: `MODEL_SAMPLE_RATE=0 npm run gen:dev && npm run build` for the check off, any rate up to 1 for it on (default 1), then restart the stack. `LABEL` names the summary files so runs with the check off and on are kept apart.
+
+Two more 64-detector tenants make the router's Wasm file about 25 MB larger per tenant (23 MB to 60–70 MB in the dev stack): the compiled detectors are part of the file. Time to first byte did not change in a local check; memory and start-up time with many such tenants are for Task 7 to measure.
+
 CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a second for 10 s against the CI stack, with added p95 under 50 ms. Until 2026-12-23 a miss is a warning; from then on it fails the job.
