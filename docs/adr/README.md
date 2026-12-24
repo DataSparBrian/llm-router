@@ -22,6 +22,7 @@
 | [0018](0018-quota-state-in-regional-redis.md) | Quota state lives in one Redis per region, reached through a local proxy | Accepted |
 | [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted |
 | [0020](0020-data-class-from-tenant-detectors.md) | A request's data class comes from tenant detectors, before routing | Accepted |
-| [0021](0021-detectors-in-the-router-model-beside-the-call.md) | Detectors run in the router; an optional model runs beside the provider call | Accepted |
+| [0021](0021-detectors-in-the-router-model-beside-the-call.md) | Detectors run in the router; an optional model runs beside the provider call | Accepted; timing superseded by 0022 |
+| [0022](0022-model-check-after-the-answer.md) | The model check runs after the answer, one outbound call at a time | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

@@ -1,6 +1,6 @@
 # ADR 0021: Detectors run in the router; an optional model runs beside the provider call
 
-Status: Accepted
+Status: Accepted; decision 3 (when the model check runs) superseded by ADR 0022
 Date: 2026-12-23
 Supersedes: ADR 0003 for rule detectors (the classifier service remains, for models only).
 

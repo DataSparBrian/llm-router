@@ -24,6 +24,8 @@ let gateway: SpinApp;
 let router: SpinApp;
 let issuer: SpinApp;
 let noLedger: SpinApp;
+let noGateway: SpinApp;
+let noClassifier: SpinApp;
 let ledger: Awaited<ReturnType<typeof startFakeLedger>>;
 let classifier: Awaited<ReturnType<typeof startFakeClassifier>>;
 let token: string;
@@ -57,12 +59,27 @@ beforeAll(async () => {
     { ...routerVariables, ...ledgerVariables("http://127.0.0.1:1") },
     "router-no-ledger",
   );
+  // Nothing listens on port 1: the gateway call fails to connect while the model check is in
+  // flight (found in M5 Task 5: the runtime then ended the request without an answer).
+  noGateway = await startSpinApp(
+    "router",
+    { ...routerVariables, gateway_origin: "http://127.0.0.1:1", ...ledgerVariables(ledger.url) },
+    "router-no-gateway",
+  );
+  // Nothing listens on port 1: every model check fails to connect.
+  noClassifier = await startSpinApp(
+    "router",
+    { ...routerVariables, classifier_origin: "http://127.0.0.1:1", ...ledgerVariables(ledger.url) },
+    "router-no-classifier",
+  );
   token = await devToken(issuer.url);
 }, 120_000);
 
 afterAll(async () => {
   await router.stop();
   await noLedger.stop();
+  await noGateway.stop();
+  await noClassifier.stop();
   await ledger.close();
   await classifier.close();
   await issuer.stop();
@@ -199,11 +216,12 @@ describe("router in front of the gateway under Spin", () => {
     }
   });
 
-  // M5 Task 5, Step 1: the classifier call starts with the provider call and is still in flight
-  // while the router relays the answer. The first byte is not delayed; the end waits for the
-  // check, at most classifier_timeout_ms from its start (plan D10).
+  // M5 Task 5 (ADR 0022): the check runs after the answer and the settle, before the stream
+  // closes. The first byte is not delayed; the end waits for the check, at most
+  // classifier_timeout_ms from its start. Step 1 found that two calls in flight at once fail
+  // whenever one cannot connect; the next two tests keep that from coming back.
   for (const stream of [true, false]) {
-    it(`keeps the model check in flight while relaying (stream: ${String(stream)})`, async () => {
+    it(`runs the model check before the answer ends (stream: ${String(stream)})`, async () => {
       classifier.set({ delayMs: 300, dataClasses: ["internal"] });
       const before = classifier.calls.length;
       const started = Date.now();
@@ -221,13 +239,51 @@ describe("router in front of the gateway under Spin", () => {
       const call = classifier.calls[before];
       expect(call?.receivedAt).toBeDefined();
       expect(call?.body.texts).toEqual([PROMPT_MARKER]);
-      // The check was in flight while the answer was relayed: its reply came after the headers
-      // (stream) and the end of the answer came after its reply.
+      // The headers came before the check's reply (stream), and the end of the answer after it.
       if (stream) expect(headersAt).toBeLessThan(call?.answeredAt ?? 0);
       expect(endedAt).toBeGreaterThanOrEqual(call?.answeredAt ?? Infinity);
       expect(endedAt - started).toBeLessThan(CLASSIFIER_TIMEOUT_MS + 1_000);
     });
   }
+
+  it("answers 502 GATEWAY_UNAVAILABLE when the gateway is unreachable with the check on", async () => {
+    for (const delayMs of [0, 300]) {
+      classifier.set({ delayMs });
+      for (const stream of [true, false]) {
+        const response = await chat({ stream }, noGateway.url);
+        expect(response.status, `delay ${String(delayMs)}, stream ${String(stream)}`).toBe(502);
+        expect(response.headers.get("x-llm-router-reason")).toBe("GATEWAY_UNAVAILABLE");
+      }
+    }
+    classifier.set({ delayMs: 0 });
+  });
+
+  it("ends a stream the provider breaks mid-way with the SSE error while the check is in flight", async () => {
+    for (const mode of ["mid-stream", "before-first-token"]) {
+      classifier.set({ delayMs: 300 });
+      await fetch(`${mock.url}/__control/next-fault`, {
+        method: "POST",
+        body: JSON.stringify({ mode }),
+      });
+      const response = await chat({ stream: true });
+      const text = await response.text();
+      if (mode === "mid-stream") {
+        expect(response.status).toBe(200);
+        expect(text).toContain('"code":"UPSTREAM_ERROR"');
+      } else {
+        expect(response.status).toBe(502);
+      }
+    }
+    classifier.set({ delayMs: 0 });
+  });
+
+  it("serves the answer when the classifier cannot be reached", async () => {
+    for (const stream of [true, false]) {
+      const response = await chat({ stream }, noClassifier.url);
+      expect(response.status, `stream ${String(stream)}`).toBe(200);
+      expect(await response.text()).toContain("mock-4");
+    }
+  });
 
   it("ends the answer at classifier_timeout_ms when the check is slower", async () => {
     classifier.set({ delayMs: 3_000, dataClasses: [] });

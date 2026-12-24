@@ -461,14 +461,17 @@ async function handleChat(
     });
   };
 
-  // The model check (plan D7, D10): a sampled request's scanned texts go to the classifier service
-  // with the provider call. Text that was too large to scan is not sent.
-  let modelCheck: Promise<void> = Promise.resolve();
-  const startCheck = () => {
+  // The model check (ADR 0022): a sampled request whose text reached a provider has its scanned
+  // texts checked after the answer and the settle, before the stream closes. One outbound call at a
+  // time: in this runtime a call that fails to connect while another is in flight ends the request.
+  // Text that was too large to scan is not sent.
+  const runModelCheck = (end: RequestEnd): Promise<void> => {
     const classifier = settings.classifier;
-    if (classifier === undefined || ctx.screenFailure === "oversize") return;
-    if (!isSampled(settings.config, deps.random)) return;
-    modelCheck = startModelCheck(
+    if (classifier === undefined || !end.forwarded || ctx.screenFailure === "oversize") {
+      return Promise.resolve();
+    }
+    if (!isSampled(settings.config, deps.random)) return Promise.resolve();
+    return startModelCheck(
       { tenant: ctx.tenantId, requestId: scope.requestId, texts: scannedTexts(ctx.body).texts },
       { ...logBase(scope), tenant: ctx.tenantId },
       {
@@ -489,9 +492,8 @@ async function handleChat(
   const finish = async (end: RequestEnd): Promise<void> => {
     if (finished) return;
     finished = true;
-    // The settle and the rest of the model check run together, so the end of the answer waits
-    // for the longer of the two, never their sum.
-    await Promise.all([settle(end), modelCheck]);
+    await settle(end);
+    await runModelCheck(end);
     releaseSlot(end);
   };
   const notForwarded: RequestEnd = { forwarded: false, completed: false };
@@ -512,7 +514,6 @@ async function handleChat(
       return withLane(reject(scope, deps, "INTERNAL_ERROR", {}, fields));
     }
 
-    startCheck();
     deps.log.info({
       ...logBase(scope),
       ...fields,

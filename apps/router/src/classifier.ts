@@ -1,7 +1,7 @@
-// The optional model check (M5 plan D3, D7, D10; ADR 0021). For a sampled request the router sends
-// the scanned texts to its region's classifier service at the same time as the provider call. The
-// answer never changes routing: its flags are logged for review. The call is bounded from its
-// start, so waiting for it when the answer ends delays the end by at most what is left.
+// The optional model check (M5 plan D3, D7; ADRs 0021 and 0022). For a sampled request the router
+// sends the scanned texts to its region's classifier service after the answer, before the stream
+// closes. The answer never changes routing: its flags are logged for review. The call is bounded
+// by classifier_timeout_ms from its start, so it delays the end of the answer by at most that.
 import {
   ClassifyResponseSchema,
   type ClassifyRequest,

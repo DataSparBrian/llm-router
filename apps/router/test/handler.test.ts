@@ -1016,7 +1016,7 @@ describe("screening (M5, ADRs 0020 and 0021)", () => {
   });
 });
 
-describe("the model check beside the call (M5 plan D7, D10)", () => {
+describe("the model check after the answer (M5 plan D7; ADR 0022)", () => {
   const on = (rate = 1, extra: Record<string, unknown> = {}) =>
     routerConfig({ classifier: { enabled: true, sample_rate: rate }, ...extra });
   const flags = (dataClasses: string[], safetyCategories: string[] = [], complete = true) =>
@@ -1027,6 +1027,34 @@ describe("the model check beside the call (M5 plan D7, D10)", () => {
     return { response, text };
   };
   const eventNames = (s: ReturnType<typeof setup>) => s.events().map((e) => e.event);
+
+  it("an unreachable gateway is 502 GATEWAY_UNAVAILABLE, and text that reached no provider is not checked", async () => {
+    const s = setup({
+      config: on(),
+      respond: () => Promise.reject(new TypeError("connection refused")),
+    });
+    const response = await handleRequest(chat(VALID), s.deps);
+    await expectError(response, 502, "GATEWAY_UNAVAILABLE");
+    expect(s.classifierCalls).toHaveLength(0);
+  });
+
+  it("starts only after the provider's answer and the settle: one outbound call at a time", async () => {
+    let settlesBefore = -1;
+    let gatewayBefore = -1;
+    const s = setup({
+      config: on(),
+      classify: () => {
+        settlesBefore = s.settles().length;
+        gatewayBefore = s.calls.length;
+        return Promise.resolve(
+          Response.json({ complete: true, flags: { dataClasses: [], safetyCategories: [] } }),
+        );
+      },
+    });
+    await run(s);
+    expect(gatewayBefore).toBe(1);
+    expect(settlesBefore).toBe(1);
+  });
 
   it("off by default: no call, even when every draw would sample", async () => {
     const s = setup({ random: () => 0 });
