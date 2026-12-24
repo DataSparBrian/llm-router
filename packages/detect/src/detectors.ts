@@ -79,7 +79,7 @@ export type JudgeResult =
   | { complete: true; matchedClasses: string[]; safetyCategories: string[] }
   | { complete: false; failure: "incomplete" };
 
-const WORD = /[\p{L}\p{N}]+/gu;
+const NOT_WORD = /[^\p{L}\p{N}]+/u;
 
 class PastDeadline extends Error {}
 
@@ -132,14 +132,13 @@ function scanKeywords(
   record: (effect: Effect) => void,
   checkDeadline: () => void,
 ): void {
-  const words: string[] = [];
-  for (const match of text.matchAll(WORD)) {
-    words.push(match[0].toLowerCase());
-    if (words.length % WORDS_PER_CHECK === 0) checkDeadline();
-  }
+  // One native split; empty strings (text that starts or ends with a separator) are skipped below.
+  const words = text.toLowerCase().split(NOT_WORD);
   for (let index = 0; index < words.length; index += 1) {
     if (index % WORDS_PER_CHECK === 0) checkDeadline();
-    const filed = phrases.get(words[index] ?? "");
+    const word = words[index] ?? "";
+    if (word === "") continue;
+    const filed = phrases.get(word);
     if (filed === undefined) continue;
     for (const phrase of filed) {
       if (phraseAt(words, index, phrase.words)) record(phrase.effect);

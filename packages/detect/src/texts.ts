@@ -16,24 +16,11 @@ export const UNSCANNED_FIELDS = [
   "top_p",
 ] as const;
 
-// UTF-8 length without encoding the string.
+// UTF-8 length. TextEncoder is native in every runtime we use; a character loop in JavaScript was
+// the largest cost of screening a 60 KiB request under Spin (M5, before Task 7).
+const encoder = new TextEncoder();
 export function utf8Bytes(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index += 1;
-      } else {
-        bytes += 3;
-      }
-    } else bytes += 3;
-  }
-  return bytes;
+  return encoder.encode(text).length;
 }
 
 export type ScannedTexts = { texts: string[]; bytes: number };
