@@ -22,7 +22,7 @@ Draft for 0.5.0 (M5, classifier). Measured figures are added after the load runs
 ### Known limits
 
 - Detectors find only what they describe (about 31% of a synthetic private-data set and 5% of harmful messages in the M5 spike). A `flag` tenant can be evaded with text over the scan limit.
-- Detectors are compiled into the router's Wasm file: changing one means a rebuild, anyone who can read the file can read them, and each tenant with the maximum detector set adds about 25 MB to the file.
+- Detectors are compiled into the router's Wasm file: changing one means a rebuild, anyone who can read the file can read them, and each tenant with the maximum detector set adds about 20 to 25 MB to the file (measured in the dev stack).
 
 ## [0.4.1] - 2026-12-17
 
