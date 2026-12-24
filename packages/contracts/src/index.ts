@@ -67,6 +67,7 @@ export {
   MAX_WORDS_PER_PHRASE,
   adversarialTexts,
   patternProblem,
+  patternTexts,
   phraseWords,
 } from "./detectors.ts";
 export type { BuiltinDetector, Detector } from "./detectors.ts";

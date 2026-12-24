@@ -412,10 +412,12 @@ async function handleChat(
 
   // Settles the reservation at the actual cost (plan D6): the provider's usage; 0 when the gateway
   // never forwarded the request; otherwise the reserved amount (the provider may have billed).
-  const settle = async (end: RequestEnd): Promise<void> => {
+  // Returns false when the settle timed out: its call may still be in flight, so no other outbound
+  // call may start for this request (ADR 0022).
+  const settle = async (end: RequestEnd): Promise<boolean> => {
     const reservation = ctx.reservation;
     const tier = ctx.decision?.tier;
-    if (reservation === undefined || tier === undefined) return;
+    if (reservation === undefined || tier === undefined) return true;
     const fromUsage =
       end.usage === undefined ? undefined : actualCostFor(settings.config, tier, end.usage);
     let actual = reservation.reservedMicro;
@@ -439,12 +441,13 @@ async function handleChat(
         event: "ledger_unavailable",
         ledgerFailure: settled.failure,
       });
-      return;
+      return settled.failure !== "timeout";
     }
     deps.log.info({ ...logBudget, ...amounts, event: "reservation_settled" });
     if (actual > reservation.reservedMicro) {
       deps.log.error({ ...logBudget, ...amounts, event: "settle_above_reservation" });
     }
+    return true;
   };
 
   // Releases the slot and refunds the tokens admission charged but the request did not use.
@@ -492,8 +495,8 @@ async function handleChat(
   const finish = async (end: RequestEnd): Promise<void> => {
     if (finished) return;
     finished = true;
-    await settle(end);
-    await runModelCheck(end);
+    const idle = await settle(end);
+    if (idle) await runModelCheck(end);
     releaseSlot(end);
   };
   const notForwarded: RequestEnd = { forwarded: false, completed: false };

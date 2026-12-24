@@ -1,6 +1,6 @@
 # ADR 0021: Detectors run in the router; an optional model runs beside the provider call
 
-Status: Accepted; decision 3 (when the model check runs) superseded by ADR 0022
+Status: Accepted; decision 3 (when the model check runs) superseded by ADR 0022. Decision 2's timing check also runs on 64 KiB runs of each pattern's own characters, and is a guard, not a proof (plan D8 as-built note, 2026-12-24)
 Date: 2026-12-23
 Supersedes: ADR 0003 for rule detectors (the classifier service remains, for models only).
 

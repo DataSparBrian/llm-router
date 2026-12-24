@@ -240,3 +240,17 @@ export function adversarialTexts(): string[] {
     fill("x@x."),
   ];
 }
+
+// Characters a pattern may repeat over, to build texts from: every literal character in its source
+// and a set of common ones (space, tab, newline, a digit, letters, punctuation). Two quantifiers
+// over the same character ("z{0,64}z{0,64}!") stay within the rule above but try every split of a
+// long run of it at every position; a 64 KiB run of that character shows it (M5 review).
+const COMMON_CHARS = [" ", "\t", "\n", "0", "a", "A", "z", "_", "-", ".", "#", "@", "/", ":"];
+const META = new Set(Array.from("\\^$.|?*+()[]{}"));
+
+export function patternTexts(pattern: string): string[] {
+  const size = 65_536;
+  const chars = new Set(COMMON_CHARS);
+  for (const char of Array.from(pattern)) if (!META.has(char)) chars.add(char);
+  return [...chars].slice(0, 64).map((char) => char.repeat(size));
+}

@@ -534,3 +534,11 @@ describe("classifier config", () => {
     }
   });
 });
+
+describe("record keys", () => {
+  test("refuses a tenant named __proto__ rather than dropping its settings", () => {
+    const text = example.replace("    example-tenant:\n", "    __proto__:\n");
+    expect(text).toContain("__proto__:");
+    expect(() => parseRouterConfig(text)).toThrow(ConfigError);
+  });
+});

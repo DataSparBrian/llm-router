@@ -204,6 +204,7 @@ describe("judge: safety actions (D4)", () => {
     const blocked = await judged(blockTenant, injection);
     expect(blocked.outcome).toMatchObject({ ok: false, reason: "SAFETY_BLOCKED" });
     expect(blocked.ctx.safety).toBe("blocked");
+    expect(blocked.events().map((e) => e.event)).toEqual(["classified", "safety_blocked"]);
     const clear = await judged(blockTenant, "a plain question");
     expect(clear.outcome.ok).toBe(true);
     expect(clear.ctx.safety).toBe("clear");
