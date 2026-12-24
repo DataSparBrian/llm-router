@@ -85,20 +85,34 @@ describe("tokens at the router", () => {
 describe("issuer outage and key rotation", () => {
   it("keeps verifying from the cached keys while the issuer is down, and logs key_cache_stale", async () => {
     const cached = await requestToken();
-    expect((await chat(ROUTER, {}, bearer(cached))).status).toBe(200);
+    // The router refreshes its key copy at most every 30 s, and the stack serves a stale copy for
+    // 30 s, so how old the copy is depends on what ran before. Wait for a refresh first, so the
+    // copy is new when the issuer stops.
+    const since = logLines("router").length;
+    const refreshed = await eventually(async () => {
+      expect((await chat(ROUTER, {}, bearer(cached))).status).toBe(200);
+      return logLines("router")
+        .slice(since)
+        .some((line) => line.event === "key_cache_refreshed");
+    }, 40_000);
+    expect(refreshed).toBe(true);
     issuer("stop");
-    const before = logLines("router").length;
-    await sleep(KEY_CACHE_FRESH_S * 1000 + 1000);
+    try {
+      const before = logLines("router").length;
+      await sleep(KEY_CACHE_FRESH_S * 1000 + 1000);
 
-    const response = await chat(ROUTER, { stream: false }, bearer(cached));
-    expect(response.status).toBe(200);
-    await response.body?.cancel();
-    const events = logLines("router")
-      .slice(before)
-      .map((line) => line.event);
-    expect(events).toContain("key_cache_stale");
-    issuer("start", "current");
-  }, 30_000);
+      const response = await chat(ROUTER, { stream: false }, bearer(cached));
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+      const events = logLines("router")
+        .slice(before)
+        .map((line) => line.event);
+      expect(events).toContain("key_cache_stale");
+    } finally {
+      // Restarted even when the test fails, so the files after it are not refused.
+      issuer("start", "current");
+    }
+  }, 75_000);
 
   it("rotates: publish the next key, wait for the routers to cache it, then sign with it", async () => {
     const current = signingKeyFile("signing.json");
