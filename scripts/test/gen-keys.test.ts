@@ -34,6 +34,7 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-free",
     "dev-client-internal",
     "dev-client-thrifty",
+    "dev-client-load-free",
   ]);
   expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
   expect(issuer.clients["dev-client-b"]).toMatchObject({
@@ -73,6 +74,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-free": "chat",
     "dev-client-internal": "chat",
     "dev-client-thrifty": "chat",
+    "dev-client-load-free": "chat",
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
   const tenants = parseRouterConfig(text).tenants;
@@ -84,6 +86,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-tenant-free",
     "dev-tenant-thrifty",
     "dev-tenant-internal",
+    "dev-tenant-load-free",
   ]);
   expect(tenants).toMatchObject({
     "dev-tenant-burst": { requests_per_minute: 5 },
@@ -146,4 +149,12 @@ test("the stack's classes make a restricted request avoid an open tenant's first
   expect(config.data_classes.open).toContain("economy");
   expect(config.tenants["dev-tenant-open"]?.baseline_data_class).toBe("open");
   expect(config.tenants["dev-tenant-free"]?.baseline_data_class).toBe("free_first");
+});
+
+test("the load tenants carry 64 detectors within D8's limits", () => {
+  const config = parseRouterConfig(stackConfig(example, {}));
+  for (const tenant of ["dev-tenant-load", "dev-tenant-load-free"]) {
+    expect(config.tenants[tenant]?.detectors).toHaveLength(64);
+  }
+  expect(config.tenants["dev-tenant-load-free"]?.baseline_data_class).toBe("free_first");
 });
