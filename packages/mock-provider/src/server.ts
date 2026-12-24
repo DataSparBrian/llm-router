@@ -145,6 +145,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   // A text containing DECISION_YES_MARKER scores 1, so a test can flag one request.
   let decision = { noul: 0, delayMs: 0, status: 200 };
   let decisionRequests = 0;
+  // Chat requests by the model name the gateway set, which differs per tier (M5 exit proof).
+  let byModel: Record<string, number> = {};
 
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -160,6 +162,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       json(response, 200, {
         chat_requests: chatRequests,
         decision_requests: decisionRequests,
+        by_model: byModel,
         faults_fired: faultsFired,
         armed: armed ?? null,
       });
@@ -171,6 +174,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       faultsFired = 0;
       decision = { noul: 0, delayMs: 0, status: 200 };
       decisionRequests = 0;
+      byModel = {};
       response.writeHead(204).end();
       return;
     }
@@ -230,6 +234,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
 
   async function handleChat(request: IncomingMessage, response: ServerResponse) {
     type Body = {
+      model?: unknown;
       stream?: unknown;
       stream_options?: { include_usage?: unknown };
       messages?: unknown;
@@ -247,6 +252,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     );
     const includeUsage = body.stream_options?.include_usage === true;
     chatRequests += 1;
+    const model = typeof body.model === "string" ? body.model.slice(0, 64) : "none";
+    byModel = { ...byModel, [model]: (byModel[model] ?? 0) + 1 };
 
     let fault: FaultMode | undefined;
     if (armed !== undefined) {

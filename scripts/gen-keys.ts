@@ -50,6 +50,10 @@ export const CLIENTS = {
   "dev-client-burst": { tenant: "dev-tenant-burst", region: "region-a", scopes: ["chat"] },
   "dev-client-load": { tenant: "dev-tenant-load", region: "region-a", scopes: ["chat"] },
   "dev-client-table": { tenant: "dev-tenant-table", region: "region-a", scopes: ["chat"] },
+  // M5 exit proof and drills (plan Task 6): baselines open, free_first and internal.
+  "dev-client-open": { tenant: "dev-tenant-open", region: "region-a", scopes: ["chat"] },
+  "dev-client-free": { tenant: "dev-tenant-free", region: "region-a", scopes: ["chat"] },
+  "dev-client-internal": { tenant: "dev-tenant-internal", region: "region-a", scopes: ["chat"] },
 } as const;
 
 // A low limit so the end-to-end tests can reach it in a few requests, and limits the load tests
@@ -134,6 +138,31 @@ export const TABLE_TENANT_SETTINGS = {
   }),
 };
 
+// The stack's classes (M5 plan, Task 6). With the example's classes the exit proof could not fail:
+// every class starts with small and contains economy. Here a restricted request must avoid both an
+// open tenant's first choice (large) and the free tier a downgrade would pick (economy). The
+// fallback (restricted) stays within every class (ADR 0013).
+export const STACK_DATA_CLASSES = {
+  public: ["small", "large", "frontier", "economy"],
+  internal: ["small", "large", "economy"],
+  restricted: ["small"],
+  open: ["large", "economy", "small"],
+  free_first: ["economy", "small"],
+};
+// Text containing this pattern is restricted for the M5 tenants below.
+export const RESTRICTED_PATTERN = "RSTR-[0-9]{6}";
+const restrictedDetector = {
+  name: "case_ref",
+  pattern: RESTRICTED_PATTERN,
+  data_class: "restricted",
+};
+export const SCREENED_TENANTS = {
+  "dev-tenant-open": { baseline_data_class: "open", detectors: [restrictedDetector] },
+  "dev-tenant-free": { baseline_data_class: "free_first", detectors: [restrictedDetector] },
+  // For M4's downgrade test, which needs the free tier the fallback no longer allows (D2).
+  "dev-tenant-internal": { baseline_data_class: "internal", detectors: [restrictedDetector] },
+};
+
 export function stackConfig(
   exampleText: string,
   secrets: Record<string, string>,
@@ -154,7 +183,9 @@ export function stackConfig(
   document.setIn(["router", "tenants"], {
     ...TENANT_LIMITS,
     "dev-tenant-table": TABLE_TENANT_SETTINGS,
+    ...SCREENED_TENANTS,
   });
+  document.setIn(["router", "data_classes"], STACK_DATA_CLASSES);
   const categories =
     (
       document.getIn(["router", "safety_categories"]) as { toJSON(): string[] } | undefined

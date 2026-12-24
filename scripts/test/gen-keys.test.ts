@@ -30,6 +30,9 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-burst",
     "dev-client-load",
     "dev-client-table",
+    "dev-client-open",
+    "dev-client-free",
+    "dev-client-internal",
   ]);
   expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
   expect(issuer.clients["dev-client-b"]).toMatchObject({
@@ -65,10 +68,20 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-burst": "chat",
     "dev-client-load": "chat",
     "dev-client-table": "chat",
+    "dev-client-open": "chat",
+    "dev-client-free": "chat",
+    "dev-client-internal": "chat",
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
   const tenants = parseRouterConfig(text).tenants;
-  expect(Object.keys(tenants)).toEqual(["dev-tenant-burst", "dev-tenant-load", "dev-tenant-table"]);
+  expect(Object.keys(tenants)).toEqual([
+    "dev-tenant-burst",
+    "dev-tenant-load",
+    "dev-tenant-table",
+    "dev-tenant-open",
+    "dev-tenant-free",
+    "dev-tenant-internal",
+  ]);
   expect(tenants).toMatchObject({
     "dev-tenant-burst": { requests_per_minute: 5 },
     "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },
@@ -121,4 +134,13 @@ test("the table tenant blocks on every table detector, each raising the table ca
     expect(detector.safety).toBe("table_hit");
     expect(detector.data_class).toBeUndefined();
   }
+});
+
+test("the stack's classes make a restricted request avoid an open tenant's first choice and free tier", () => {
+  const config = parseRouterConfig(stackConfig(example, {}));
+  expect(config.data_classes.restricted).toEqual(["small"]);
+  expect(config.data_classes.open?.[0]).toBe("large");
+  expect(config.data_classes.open).toContain("economy");
+  expect(config.tenants["dev-tenant-open"]?.baseline_data_class).toBe("open");
+  expect(config.tenants["dev-tenant-free"]?.baseline_data_class).toBe("free_first");
 });

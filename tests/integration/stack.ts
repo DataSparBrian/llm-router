@@ -211,3 +211,16 @@ export async function metricValue(name: string, labels: Record<string, string> =
   }
   return total;
 }
+
+// Drills on region-a's classifier service (scripts/classifier.sh).
+export function classifierDrill(...args: string[]): void {
+  execFileSync(join(ROOT, "scripts", "classifier.sh"), args, { cwd: ROOT, stdio: "pipe" });
+}
+
+// The mock provider's chat requests by model name, which the gateway sets per tier.
+export async function requestsByModel(): Promise<Record<string, number>> {
+  const stats = (await (await fetch(`${MOCK}/__control/stats`)).json()) as {
+    by_model: Record<string, number>;
+  };
+  return stats.by_model;
+}

@@ -120,9 +120,13 @@ export function startModelCheck(
       deps.config.safety_categories.includes(name),
     );
     if (classes.length < dataClasses.length || categories.length < safetyCategories.length) {
-      deps.log.error({ ...fields, event: "model_unavailable", modelFailure: "contract" });
+      // No modelMs here: the call's time is on the line below, once per call.
+      deps.log.error({ ...base, event: "model_unavailable", modelFailure: "contract" });
     }
-    if (classes.length + categories.length === 0) return;
+    if (classes.length + categories.length === 0) {
+      deps.log.info({ ...fields, event: "model_checked" });
+      return;
+    }
     deps.log.info({
       ...fields,
       event: "model_flagged",

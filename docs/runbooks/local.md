@@ -278,6 +278,39 @@ Regions keep serving from the slices they already hold. A reservation that needs
 
 Every ledger accepts two keys per caller audience (`caller_keys`, `admin_keys`, as `kid:key,kid:key`), so a key is rotated without refusing anyone: add the new key to the ledger's accepted keys and redeploy it, move the callers (the routers' `ledger_kid` and `ledger_key`, the regional ledgers' `global_kid` and `global_key`, the operator's `LEDGER_ADMIN_KID` and `LEDGER_ADMIN_KEY`) to the new key, then remove the old one. A caller signing with a key the ledger does not accept is refused 401: the router logs `ledgerFailure` `auth` on every paid request, which fail closed, and the breaker does not open, so the failure stays loud (`scripts/ledger.sh wrong-key` and `right-key` rehearse it).
 
+## Screening
+
+Each router decides a request's data classes and safety verdict before it chooses a tier, from its tenant's detectors (ADR 0020, ADR 0021). The detectors are compiled into the router when it is built. The optional model check runs after the answer and sends only flags for review (ADR 0022). `tests/integration/classifier.test.ts` runs the exit proof and every drill below on each CI run. The dev stack's classes differ from the example's: `restricted` allows only `small`, and `dev-tenant-open` (baseline `open`: large, economy, small) has a detector for `RSTR-` followed by six digits.
+
+### Add or change a detector
+
+Edit `router.tenants.<tenant>.detectors` in the config, then `npm run gen:config` and rebuild and redeploy the router. `gen-config` refuses a pattern outside the rule in ADR 0021, and any pattern slower than 2 ms on its 64 KiB test texts. Keyword lists and patterns end up in the router's Wasm file: anyone who can read that file can read them. A tenant's baseline other than the fallback needs at least one data-class detector; `safety_action: block` needs at least one safety detector.
+
+### Turn the model check on
+
+1. Run a model server that answers the decision request (`ModelRequest` in `packages/contracts/src/classifier.ts`) on your own network, with request logging off: it receives request text.
+2. Deploy a classifier per region with `model_origin`, `model_path`, `assertion_keys` and `region`. Set `classifier.model.checks` (name, the class or category it flags, question, threshold) from labelled data for that model; the example's thresholds are placeholders, and a model's score is not a calibrated probability.
+3. Give each router `classifier_origin`, `classifier_kid` and `classifier_key`. Set `router.classifier: { enabled: true, sample_rate: <0 to 1> }` and rebuild the router. With the check on and no key, the router answers `CONFIG_INVALID`.
+
+Each sampled answer ends later by the check's time, at most `classifier_timeout_ms` (500 ms); the first byte is not delayed. Start with a low sample rate and watch `llm_router_model_call_duration_milliseconds`.
+
+### What the flags mean
+
+`model_flagged` lines carry the classes and safety categories the model raised, with `flagSource: model`. They are for review only: the request was already routed by its detectors, and a flag never changes a tier or refuses a request. A flag says the model's score passed a threshold, not that the text holds that data. `model_checked` is a check that raised nothing. Only configured names are logged; anything else in a reply is dropped and logged as `modelFailure: contract`.
+
+### Classifier down
+
+Requests are served on the same tiers. A classifier that cannot be reached is logged `model_unavailable` with `modelFailure` `connect`; one that does not answer within `classifier_timeout_ms`, `timeout`, and each such answer ends that much late. After three, the router's `classifier` breaker opens (`classifier_breaker_open`): no calls for 5 s, then a probe every 2 s; the first success logs `classifier_breaker_closed`. Rehearse:
+
+```sh
+scripts/classifier.sh stop      # or pause
+scripts/classifier.sh repair
+```
+
+### Rotate the classifier key
+
+The classifier accepts two keys (`assertion_keys`, `kid:key,kid:key`). Add the new key and redeploy it, move every router's `classifier_kid` and `classifier_key` to it, then remove the old one. A router signing with a key the classifier does not accept is logged `modelFailure` `auth` on every sampled request; the breaker does not open (`scripts/classifier.sh wrong-key` and `right-key` rehearse it).
+
 ## Load test
 
 Needs k6 v2.4.0 on `PATH` (`scripts/install-k6.sh <dir>` installs it on Linux after checking its SHA-256). Start the stack with production timeouts, so slow answers are measured rather than cut off:

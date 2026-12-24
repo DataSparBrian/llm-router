@@ -64,6 +64,7 @@ export const LOG_EVENTS = [
   "classified",
   "safety_flagged",
   "safety_blocked",
+  "model_checked", // a model check that raised no flag
   "model_flagged",
   "model_unavailable",
   "classifier_breaker_open",
