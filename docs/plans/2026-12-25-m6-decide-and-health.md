@@ -1,0 +1,61 @@
+# M6: decide and health — implementation plan
+
+Revision 1, 2026-12-25, draft. Owner decisions D3, D5, D6 and D8 are open; the others are proposed by the implementer (the owner asked for technical sub-decisions to be made, not asked). Not approved: no code before approval.
+
+For implementers: work task by task, in order; each step is a checkbox. Do not start a task until the previous one is merged. Every task's requirements include the Global constraints below and the M1 to M5 plans' global constraints, which still apply.
+
+**Goal:** `decide` chooses the tier. Starting from the tiers the request's classes allow (M5), it removes tiers that are down or full, ranks what is left by the tenant's tier policy and the request's complexity, honours a session pin, and records why every tier was kept or removed. A tier that fails is taken out of rotation within seconds and put back automatically when it recovers.
+
+**Architecture:** a funnel inside the router's `decide` stage. Each step only removes tiers and records a reason; the last step ranks what remains and picks one. Health is a per-tier circuit breaker in each router node, fed by the outcome of real calls; capacity is a per-tier in-flight count in the regional quota store, admitted in the same Redis script as the site's load band (ADR 0018). `budget` (M4) stays after `decide` and may still downgrade, within a cap.
+
+```mermaid
+flowchart LR
+  A[allowed by class<br/>M5] --> H[remove unhealthy<br/>tier breakers]
+  H --> C[remove full<br/>tier capacity, by lane]
+  C --> P{session pin<br/>still a candidate?}
+  P -- yes --> T[pinned tier]
+  P -- no --> R[rank by policy<br/>and complexity]
+  R --> T2[chosen tier]
+  T --> B[budget: reserve,<br/>downgrade within cap]
+  T2 --> B
+```
+
+**Tech stack:** as M5. No new packages.
+
+**Spec:** `docs/roadmap.md` (M6 row and the seven gates); ADRs 0006, 0011 (and its M3 addendum: capacity set aside for Reserved and fair share within a lane come with M6), 0012, 0018, 0019, 0020; the decisions below. Task 2 records them in ADRs 0023 (funnel, health, capacity, explanation) and 0024 (policy, pins, downgrade cap).
+
+## Decisions
+
+| # | Decision | Proposed | Owner |
+|---|---|---|---|
+| D1 | Funnel order | class (M5) → health → capacity → pin → policy rank → budget (M4). Each step removes tiers with a reason code; none adds one. | proposed |
+| D2 | Tier health | One breaker per tier per router node, in the node-local `breaker` store, using `createBreaker` (M3). Counts only failures that say the tier is unwell, before the first byte: gateway cannot be reached, `UPSTREAM_ERROR`, `GATEWAY_ERROR`, no first byte within the tier's timeout. Never counts 4xx, a client that went away, or a stream that broke after its first byte (M7 handles those). Open after 3 failures; half-open after 10 s; then one real request at a time is the probe, every 2 s, and its success closes the breaker. No synthetic probes: a probe request costs money and needs a prompt. If every allowed tier is open, the request is refused 503 `NO_HEALTHY_TIER` with `Retry-After`. | proposed |
+| D3 | **Priority when Small is full** (roadmap open decision) | Options: (a) Priority and Reserved spill to the next tier the policy would rank, at that tier's price; (b) each tier keeps a share of its capacity that only Reserved and Priority may use; (c) Priority is refused like any lane. Recommendation: (b), with spill (a) for Reserved only. | **open** |
+| D4 | Tier capacity | Each site states per-tier capacity in a Spin variable `tier_max_in_flight` (`small:40,large:20`; a tier not listed is unbounded). The in-flight count per tier lives with the site's count in the regional quota store, taken in the same admission script so the two can never disagree. A full tier is removed for lanes not entitled to its remaining capacity (D3). | proposed |
+| D5 | **Tier policy** | How the remaining tiers are ranked. Proposed: each tier gets a `capability` rank in config; low complexity picks the cheapest remaining tier, high complexity the most capable, ties by price; a tenant may set `prefer: cheapest \| capable \| <ordered tiers>` to override. M5's "near the threshold counts as high" stands. | **open** |
+| D6 | **Session pin rules** (roadmap open decision) | A client sends `x-llm-router-session` (opaque, ≤ 64 characters, hashed with the tenant before storage, never logged raw). The first request's tier is pinned in the regional quota store with a sliding TTL. A pin is kept only while its tier is still a candidate after class, health and capacity; a stricter class, an open breaker or a full tier breaks it, and the new tier is pinned. Open: TTL (proposed 30 min), whether a budget downgrade moves the pin (proposed: no, the pin stays and that one request is downgraded), and whether pins are per tenant only (proposed) or per token. | **open** |
+| D7 | Explanation | Every routed request logs one `route_decided` line listing each configured tier with its outcome: `chosen`, `class`, `unhealthy`, `full`, `ranked_lower`, `pin`, `budget`; the response carries the existing `x-llm-router-reason` with a new value per outcome (`POLICY_CHEAPEST`, `POLICY_CAPABLE`, `SESSION_PIN`, `BUDGET_DOWNGRADED`). No text, only tier names and reason codes. | proposed |
+| D8 | **Downgrade cap** (roadmap open decision) | How far below the policy's choice a budget downgrade may move. Options: no cap (M4 today); at most N capability steps; never below a tier the tenant names. Recommendation: a per-tenant `min_tier` (default none), refused 402 below it. | **open** |
+| D9 | Fair share within a lane (ADR 0011) | Proposed: defer. In-flight caps per tenant (M3) already stop one tenant filling a lane; weighted fair queuing needs a queue the router does not have. Recorded in ADR 0023 as deferred, with the measurement that would bring it back. | proposed |
+
+## Global constraints
+
+- `decide` makes no network call except the admission script it already shares with `gate`; health is read from the node-local store (under 1 ms, ADR 0017).
+- A tier removed for any reason is never called for that request; the exit proof checks the mock's per-model counts (M5 Task 6).
+- The explanation names tiers and reason codes only: no text, no session identifier, no token claims beyond the tenant.
+- No reply ever names a tier the request was not routed to.
+- A probe is a real request; at most one at a time per tier per node.
+
+## Tasks (outline; detailed steps after the owner decisions)
+
+1. **Contracts, ADRs 0023 and 0024, config:** tier `capability`, tenant `prefer` and `min_tier` (D5, D8), `tier_max_in_flight`, reasons `NO_HEALTHY_TIER` and the policy reasons, log fields for the explanation, session header in the OpenAPI.
+2. **Tier health:** breaker per tier fed from `serve`'s outcome; half-open probe; unit tests with an injected clock; Spin smoke with a tier whose gateway is down.
+3. **Tier capacity:** admission script counts per tier; lane rules from D3; release on every end.
+4. **Policy, pins, explanation:** ranking, session pins in the quota store, `route_decided`.
+5. **Downgrade cap:** `budget` honours D8.
+6. **Metrics and end-to-end exit proof:** a tier killed (mock fault armed for one model) is removed after 3 failures and restored after recovery, with no request sent to it while open; every decision's `route_decided` line accounts for every tier; pins survive and break as D6 says.
+7. **SLO, gates and release:** decide's added time under load on the test machine; `v0.6.0`.
+
+## Changes
+
+- Revision 1: first draft.
