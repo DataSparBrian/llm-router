@@ -13,11 +13,13 @@ test("each call writes one JSON line with the given fields", () => {
   const { lines, log, parsed } = capture();
   log.info({ requestId: "req-12345678", event: "route_decided", tier: "small" });
   log.error({ requestId: "req-12345678", event: "request_failed", reason: "UPSTREAM_ERROR" });
+  log.warn({ requestId: "req-12345678", event: "classified" });
 
-  expect(lines).toHaveLength(2);
+  expect(lines).toHaveLength(3);
   expect(lines.every((line) => !line.includes("\n"))).toBe(true);
   expect(parsed()[0]).toMatchObject({ level: "info", requestId: "req-12345678", tier: "small" });
   expect(parsed()[1]).toMatchObject({ level: "error", reason: "UPSTREAM_ERROR" });
+  expect(parsed()[2]).toMatchObject({ level: "warn", event: "classified" });
 });
 
 test("only allow-listed fields are written; extra runtime fields are dropped", () => {
