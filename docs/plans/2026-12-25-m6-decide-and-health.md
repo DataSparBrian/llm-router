@@ -1,6 +1,6 @@
 # M6: decide and health — implementation plan
 
-Revision 4, 2026-12-25, draft for approval. Owner decisions D3, D5, D6 and D8 are settled; on 2026-12-25 the owner also accepted every recommendation of an independent review of the owner decisions of M3 to M6, which this revision applies (see "Changes"). D3's rule for a full tier was settled on 2026-12-26: no lane moves. Not approved: no code before approval.
+Revision 4, 2026-12-25. Approved by the owner on 2026-12-28. Owner decisions D3, D5, D6 and D8 are settled; on 2026-12-25 the owner also accepted every recommendation of an independent review of the owner decisions of M3 to M6, which this revision applies (see "Changes"). D3's rule for a full tier was settled on 2026-12-26: no lane moves.
 
 For implementers: work task by task, in order; each step is a checkbox. Do not start a task until the previous one is merged. Every task's requirements include the Global constraints below and the M1 to M5 plans' global constraints, which still apply.
 
@@ -64,7 +64,7 @@ These apply review findings to code that already shipped. Each is test first.
 - [ ] **0b, ledger "nothing left" memory** (`apps/ledger/src/regional.ts`): when the global ledger has nothing left for a tenant this month, the regional ledger remembers that for 5 s (and never past the month's end) and refuses a reserve without calling the global ledger. Test: during the 5 s one global call, not one per request; after it, the global ledger is asked again. Bench note for M4's 61.65 ms downgrade p95, rerun in M6 Task 7.
 - [ ] **0c, router size ceiling** (`scripts/gen-config.ts`): the build refuses a config whose detector tables would take the router's Wasm file past a ceiling (`max_router_wasm_mb`, default 150, placeholder until M5 Task 7 measures start-up time against tenant count). The runbook names the trigger for moving detectors out of the router (a new ADR superseding ADR 0021's decision 2): the ceiling is reached, or start-up p95 passes the target M5 Task 7 sets.
 - [ ] **0d, 64 KiB screening limit** (docs and log level): the router README's API section states it as a product limit (larger requests are routed on the fallback class, or refused 413 for `block` tenants); the log line drops from error to warning. Raising it waits for M5 Task 7's 256 KiB measurement.
-- [ ] **0e, documented defaults** (router README API section): a request without an output limit is capped at 1,024 tokens; the M5 baseline guard (one token detector) and that ADR 0007's fail-closed default is a tenant opt-out are stated where tenants read them.
+- [ ] **0e, documented defaults** (router README API section): a request without an output limit is capped at 1,024 tokens; 503 `LOAD_SHED` and `NO_HEALTHY_TIER` carry `Retry-After` and are safe to retry (a client that honours `Retry-After` waits that long instead of its own backoff, whatever the status code); the M5 baseline guard (one token detector) and that ADR 0007's fail-closed default is a tenant opt-out are stated where tenants read them.
 - [ ] **0f, CI load check** (`scripts/ci-load.sh`): three runs, the check uses their median p95. Stays blocking.
 
 ### Task 1: Contracts, ADRs 0023 and 0024, config
