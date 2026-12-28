@@ -331,4 +331,8 @@ In this stack the routers reach the proxy through a port Docker publishes, which
 
 Two more 64-detector tenants make the router's Wasm file about 20 to 25 MB larger per tenant (23 MB to 60–70 MB in the dev stack): the compiled detectors are part of the file. Time to first byte did not change in a local check; memory and start-up time with many such tenants are for Task 7 to measure.
 
+### Detectors and the router's size
+
+The router build refuses a Wasm file larger than `router.max_wasm_mb` (default 150, a placeholder until M5 Task 7 measures start-up time against tenant count) and names the size. Detectors move out of the router, in a new ADR superseding ADR 0021's decision 1, when either holds: the limit is reached with the detectors tenants need, or start-up p95 passes the target M5 Task 7 sets.
+
 CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a second for 10 s against the CI stack, with added p95 under 50 ms. Until 2026-12-23 a miss is a warning; from then on it fails the job.

@@ -105,6 +105,9 @@ export const RouterConfigSchema = z
     // Text over this many UTF-8 bytes, all scanned strings together, is not scanned.
     max_scan_bytes: z.int().min(1024).max(MAX_SCAN_BYTES_LIMIT).default(DEFAULT_MAX_SCAN_BYTES),
     scan_deadline_ms: z.int().min(1).max(1000).default(DEFAULT_SCAN_DEADLINE_MS),
+    // The router build refuses a Wasm file larger than this, in MiB: detector tables are compiled
+    // into it (M6 plan Task 0c). 150 is a placeholder until M5 Task 7 measures start-up time.
+    max_wasm_mb: z.int().min(1).max(1000).default(150),
     safety_categories: z.array(name).max(64).default([]),
     classifier: z
       .strictObject({
