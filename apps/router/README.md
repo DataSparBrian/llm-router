@@ -77,6 +77,18 @@ Reserved's own share is small (2 of 20 slots at the default) and every Reserved 
 
 The pin and the slot take one call to the quota store, made only when the request names a session or the first tier has a stated capacity. If the store cannot answer, `capacity_skipped` is logged, no pin is used, and Flex and Batch are refused 503 `LOAD_SHED` on a tier with a stated capacity; every other request is served uncounted. A budget downgrade moves the slot to the new tier, or is refused `LOAD_SHED` when that tier is full.
 
+Every request that reaches `decide` logs one `route_decided` line. Its `tiers` field gives each configured tier one outcome:
+
+| Outcome | Meaning |
+|---|---|
+| `chosen` | The tier the request was routed to |
+| `class`, `below_min`, `unhealthy` | Removed by step 1, 2 or 4 |
+| `ranked_lower` | Usable, but another tier was chosen |
+| `full` | Checked, and had no room for the request's lane (or could not be counted because the quota store was down) |
+| `downgraded_from`, `downgraded_to` | The two ends of a budget downgrade |
+
+A refused request logs the line too, with the refusal as its `reason`, just before `request_failed`.
+
 By default a simple request therefore goes to a free tier when its class allows one. A tenant that wants a better answer sets `min_tier` or `prefer`.
 
 ## Budgets

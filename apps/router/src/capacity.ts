@@ -85,27 +85,31 @@ export type PlaceRequest = {
   ctx: RequestContext;
   best: RankedTier; // the first candidate
   candidates: readonly RankedTier[]; // ranked, best first
-  removed: () => { tier: string; why: PinBreak }[]; // needed only to say why a pin broke
+  removed: readonly { tier: string; why: PinBreak }[]; // to say why a pin broke
   pinKey: string | undefined;
   whenFull: WhenFullPolicy;
 };
-export type Placed = { ok: true; tier: string; ctx: RequestContext };
+// full: the tiers found without room, for the decision log.
+export type Placed = { ok: true; tier: string; ctx: RequestContext; full: string[] };
+export type NotPlaced = StageFailure & { full: string[] };
 
 // decide's one call to the store. The returned context records the tier whose slot is held, if
 // any, and what happened to the pin. When the store cannot answer, or could not at the gate, the
 // first tier is used without a slot, except for the lanes that must not run uncounted.
-export function placeRequest(quota: QuotaDeps, request: PlaceRequest): Placed | StageFailure {
+export function placeRequest(quota: QuotaDeps, request: PlaceRequest): Placed | NotPlaced {
   const { ctx, best: first, candidates } = request;
   const lane = laneOf(ctx);
 
-  const withoutStore = (current: RequestContext, failure?: QuotaFailure): Placed | StageFailure => {
+  const withoutStore = (current: RequestContext, failure?: QuotaFailure): Placed | NotPlaced => {
     logCall(quota, ctx, first.tier).skipped(failure);
     const next: RequestContext = {
       ...current,
       ...(request.pinKey === undefined ? {} : { pin: "error" as const }),
     };
-    if (refusedUncounted(quota, first.tier, lane)) return loadShed(quota, next);
-    return { ok: true, tier: first.tier, ctx: next };
+    if (refusedUncounted(quota, first.tier, lane)) {
+      return { ...loadShed(quota, next), full: [first.tier] };
+    }
+    return { ok: true, tier: first.tier, ctx: next, full: [] };
   };
   if (ctx.slot === undefined) return withoutStore(ctx);
 
@@ -126,7 +130,7 @@ export function placeRequest(quota: QuotaDeps, request: PlaceRequest): Placed | 
     }),
     ...(request.pinKey === undefined
       ? { removed: [] }
-      : { removed: request.removed(), pinKey: request.pinKey }),
+      : { removed: request.removed, pinKey: request.pinKey }),
     whenFull: request.whenFull,
     holdMs: quota.holdMs,
   });
@@ -141,12 +145,14 @@ export function placeRequest(quota: QuotaDeps, request: PlaceRequest): Placed | 
   if (result.pinBroken !== undefined) logCall(quota, ctx, result.tier).pinBroken(result.pinBroken);
   if (!result.ok) {
     const { cheaperHadRoom } = result;
-    return loadShed(quota, { ...next, whenFull: "refused", cheaperHadRoom });
+    const shed = loadShed(quota, { ...next, whenFull: "refused", cheaperHadRoom });
+    return { ...shed, full: result.full };
   }
   const counted = capacityOf(quota, result.tier) !== undefined;
   return {
     ok: true,
     tier: result.tier,
+    full: result.full,
     ctx: {
       ...next,
       ...(counted ? { tierSlot: result.tier } : {}),

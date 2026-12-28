@@ -1418,7 +1418,7 @@ describe("tier capacity and session pins (M6 plan D3, D4, D6; ADRs 0023 and 0024
 
   it("a full tier is 503 LOAD_SHED with Retry-After, logged, with no slot of a tier to release", async () => {
     const redis = new FakeRedis();
-    redis.placeReply = [3, 1, 0, 0, 0, 1];
+    redis.placeReply = [3, 1, 0, 0, 0, 1, 0];
     const { deps, calls, events, reserves } = setup({ variables, redis, random: () => 0.5 });
     const response = await handleRequest(chat(VALID), deps);
     expect(response.headers.get("retry-after")).toBe("6");
@@ -1452,7 +1452,7 @@ describe("tier capacity and session pins (M6 plan D3, D4, D6; ADRs 0023 and 0024
 
   it("a session is pinned by a hash; its value reaches no log, reply, store or gateway", async () => {
     const redis = new FakeRedis();
-    redis.placeReply = [1, 1, 1, 1, 0, 0];
+    redis.placeReply = [1, 1, 1, 1, 0, 0, 0];
     const { deps, lines, calls, events } = setup({ redis, variables });
     const session = { "x-llm-router-session": "SECRET-session-9c1d" };
     const response = await handleRequest(chat(VALID, session), deps);
@@ -1469,5 +1469,63 @@ describe("tier capacity and session pins (M6 plan D3, D4, D6; ADRs 0023 and 0024
       reason: "SESSION_PIN",
       pin: "used",
     });
+  });
+});
+
+describe("the decision log (M6 plan D7)", () => {
+  const TIERS = ["economy", "frontier", "large", "small"]; // every tier the example configures
+  const decisions = (events: () => Record<string, unknown>[]) =>
+    events().filter((line) => line.event === "route_decided");
+
+  it("a served request logs one line naming every tier, with the score and no text", async () => {
+    const { deps, lines, events } = setup();
+    await readText((await handleRequest(chat(VALID), deps)).body);
+    const [line, ...more] = decisions(events);
+    expect(more).toHaveLength(0);
+    expect(Object.keys(line?.tiers as object).sort()).toEqual(TIERS);
+    expect(line).toMatchObject({ tier: "small", complexityScore: 0, tiers: { small: "chosen" } });
+    expect(lines.join()).not.toContain(PROMPT);
+  });
+
+  it("a request refused in decide or budget logs one too, before request_failed", async () => {
+    const GATEWAY = { gateway_origin: "http://gateway.test:3001" };
+    const full = new FakeRedis();
+    full.placeReply = [3, 1, 0, 0, 0, 1, 1];
+    const cases = [
+      {
+        reason: "LOAD_SHED",
+        redis: full,
+        variables: { ...GATEWAY, tier_max_in_flight: "small:1" },
+      },
+      { reason: "BUDGET_UNAVAILABLE", reserve: ["unavailable" as const] },
+      {
+        reason: "BUDGET_EXHAUSTED",
+        reserve: [{ outcome: "exhausted", policy: "stop", availableMicro: 0 }],
+      },
+      {
+        reason: "NO_ALLOWED_TIER",
+        config: unvalidatedRouterConfig({
+          data_classes: { public: ["small"], internal: [], restricted: [] },
+        }),
+      },
+    ];
+    for (const { reason, ...options } of cases) {
+      const { deps, events } = setup(options);
+      await readText((await handleRequest(chat(VALID), deps)).body);
+      const [line, ...more] = decisions(events);
+      expect(more, reason).toHaveLength(0);
+      expect(line?.reason, reason).toBe(reason);
+      expect(Object.keys(line?.tiers as object).sort(), reason).toEqual(TIERS);
+      expect(line, reason).not.toHaveProperty("ledgerMs"); // counted from request_failed
+      expect(events().at(-1), reason).toMatchObject({ event: "request_failed", reason });
+    }
+  });
+
+  it("a request refused before decide logs none", async () => {
+    const redis = new FakeRedis();
+    redis.admitReply = [2, 5, 0];
+    const { deps, events } = setup({ redis });
+    expect((await handleRequest(chat(VALID), deps)).status).toBe(429);
+    expect(decisions(events)).toHaveLength(0);
   });
 });

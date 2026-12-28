@@ -597,6 +597,19 @@ async function handleChat(
   try {
     if (!result.ok) {
       await finish(notForwarded);
+      // A request refused by decide or after it explains its decision too (M6 plan D7). The times
+      // stay on the request_failed line, so the metrics count each once.
+      if (ctx.tierOutcomes !== undefined) {
+        const lane = ctx.lane === undefined ? {} : { lane: ctx.lane };
+        deps.log.info({
+          ...logBase(scope),
+          ...who,
+          ...lane,
+          ...decisionFields(ctx),
+          event: "route_decided",
+          reason: result.reason,
+        });
+      }
       const retry = result.retryAfterS === undefined ? {} : { retryAfterS: result.retryAfterS };
       return withLane(reject(scope, deps, result.reason, retry, fields));
     }
@@ -609,6 +622,7 @@ async function handleChat(
     deps.log.info({
       ...logBase(scope),
       ...fields,
+      ...decisionFields(ctx),
       event: "route_decided",
       tier: decision.tier,
       reason: decision.reason,
@@ -639,6 +653,7 @@ async function handleChat(
 
 function laneFields(ctx: RequestContext): Partial<LogFields> {
   return {
+    ...(ctx.capacityMs === undefined ? {} : { capacityMs: ctx.capacityMs }),
     ...(ctx.lane === undefined ? {} : { lane: ctx.lane }),
     ...(ctx.laneRequested === undefined ? {} : { laneRequested: ctx.laneRequested }),
     ...(ctx.inFlight === undefined ? {} : { inFlight: ctx.inFlight }),
@@ -655,7 +670,15 @@ function placementFields(ctx: RequestContext): Partial<LogFields> {
     ...(ctx.pinBroken === undefined ? {} : { pinBroken: ctx.pinBroken }),
     ...(ctx.whenFull === undefined ? {} : { whenFull: ctx.whenFull }),
     ...(ctx.cheaperHadRoom === undefined ? {} : { cheaperHadRoom: ctx.cheaperHadRoom }),
-    ...(ctx.capacityMs === undefined ? {} : { capacityMs: ctx.capacityMs }),
+  };
+}
+
+// Why the tier was chosen or refused: every configured tier with its outcome (M6 plan D7).
+function decisionFields(ctx: RequestContext): Partial<LogFields> {
+  return {
+    ...placementFields(ctx),
+    ...(ctx.tierOutcomes === undefined ? {} : { tiers: ctx.tierOutcomes }),
+    ...(ctx.complexity?.score === undefined ? {} : { complexityScore: ctx.complexity.score }),
   };
 }
 

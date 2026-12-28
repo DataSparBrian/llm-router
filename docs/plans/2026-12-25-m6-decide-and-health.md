@@ -115,8 +115,10 @@ As built: the scripts are `PLACE_SCRIPT` and `MOVE_SCRIPT` in `packages/quota/sr
 
 Files: `apps/router/src/{explain,handler}.ts`, `apps/router/src/stages/*.ts`, tests.
 
-- [ ] **Step 1:** Tests: every request that reaches `decide` logs one `route_decided` line naming every configured tier with one outcome, refusals included (`NO_HEALTHY_TIER`, `NO_TIER_AT_MIN`, `LOAD_SHED`, `BUDGET_EXHAUSTED`, `BUDGET_UNAVAILABLE`); downgrades show `downgraded_from` and `downgraded_to`.
-- [ ] **Step 2:** Implement. Commit `feat(router): decision log for every tier`.
+- [x] **Step 1:** Tests: every request that reaches `decide` logs one `route_decided` line naming every configured tier with one outcome, refusals included (`NO_HEALTHY_TIER`, `NO_TIER_AT_MIN`, `LOAD_SHED`, `BUDGET_EXHAUSTED`, `BUDGET_UNAVAILABLE`); downgrades show `downgraded_from` and `downgraded_to`.
+- [x] **Step 2:** Implement. Commit `feat(router): decision log for every tier`.
+
+As built: `apps/router/src/explain.ts` builds the map; `decide` sets it and a downgrade updates it. The placement script returns one more number, a bit per tier it checked and found full, because a pinned tier can be full while the request is placed elsewhere. A refused request's `route_decided` line leaves out the call times, which stay on `request_failed`, so the metrics count each once.
 
 ### Task 6: Metrics and end-to-end exit proof
 

@@ -144,9 +144,10 @@ export function releaseKeys(tenant: string, site: string): [string, string, stri
 //       6 pin TTL ms  then four per candidate: the lane's limit, Flex's limit (both -1: no stated
 //       capacity), the request's cost there, 1 if a pin on it must give way to the first tier;
 //       then m names: the candidates, then the tiers decide removed.
-// Returns { code, tier, pin, pinned, moved, cheaper_had_room }. code 1 placed, 3 LOAD_SHED; tier:
+// Returns { code, tier, pin, pinned, moved, cheaper_had_room, full }. code 1 placed, 3 LOAD_SHED; tier:
 // the candidate placed on, or the full one; pinned: the named tier the pin held, 0 for one not
-// named. A pin is a hash, so the store's user needs no command beyond admission's.
+// named; full: one bit per candidate (1 for the first) that was checked and had no room, for the
+// decision log. A pin is a hash, so the store's user needs no command beyond admission's.
 export const PIN_NONE = 0;
 export const PIN_USED = 1;
 export const PIN_SET = 2;
@@ -162,14 +163,19 @@ local function place(now)
   local function flex_limit(i) return field(i, 2) end
   local function cost(i) return field(i, 3) end
 
-  local counts = {}
+  local counts, no_room, full = {}, {}, 0
   local function room(i, limit)
     if limit < 0 then return true end
     if counts[i] == nil then
       redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now)
       counts[i] = redis.call('ZCARD', KEYS[i])
     end
-    return counts[i] < limit
+    if counts[i] < limit then return true end
+    if not no_room[i] then
+      no_room[i] = true
+      full = full + 2 ^ (i - 1)
+    end
+    return false
   end
 
   local pin_key = KEYS[n + 1]
@@ -203,7 +209,7 @@ local function place(now)
     for i = 1, n do
       if i ~= chosen and cost(i) <= cost(chosen) and room(i, lane_limit(i)) then had_room = 1 end
     end
-    return { ${String(LOAD_SHED)}, chosen, pin, pinned, 0, had_room }
+    return { ${String(LOAD_SHED)}, chosen, pin, pinned, 0, had_room, full }
   end
 
   if lane_limit(placed) >= 0 then hold(KEYS[placed], slot, now + hold_ms, hold_ms + 1000) end
@@ -215,7 +221,7 @@ local function place(now)
     redis.call('HSET', pin_key, 'tier', ARGV[6 + 4 * n + placed])
     redis.call('PEXPIRE', pin_key, pin_ttl)
   end
-  return { ${String(ADMITTED)}, placed, pin, pinned, moved, 0 }
+  return { ${String(ADMITTED)}, placed, pin, pinned, moved, 0, full }
 end
 `;
 

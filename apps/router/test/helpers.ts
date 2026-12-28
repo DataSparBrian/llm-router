@@ -53,8 +53,8 @@ export class FakeRedis {
   places: string[][] = [];
   moves: string[][] = [];
   admitReply: number[] | Error = [1, 0, 1];
-  // { code, tier, pin, pinned, moved, cheaper had room }: placed on the first candidate, no pin.
-  placeReply: number[] | Error = [1, 1, 0, 0, 0, 0];
+  // { code, tier, pin, pinned, moved, cheaper had room, full }: placed on the first candidate, no pin.
+  placeReply: number[] | Error = [1, 1, 0, 0, 0, 0, 0];
   moveReply: number[] | Error = [1];
   openError: Error | undefined;
 

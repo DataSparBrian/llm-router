@@ -8,7 +8,8 @@ const TWO_POINT_BYTES = 8192;
 const MANY_MESSAGES = 6;
 const FENCE = "```";
 
-export type Complexity = { band: ComplexityBand; near: boolean };
+// score: absent when it could not be worked out.
+export type Complexity = { band: ComplexityBand; near: boolean; score?: number };
 
 // One point each: message text of 2 KiB or more, 8 KiB or more, six messages or more, a fenced
 // code block. 0 is low, 2 or more high; 1 is near the threshold and ranks as low until an outcome
@@ -30,7 +31,7 @@ export function complexityScore(body: ChatRequest): number {
 
 export function complexity(body: ChatRequest): Complexity {
   const score = complexityScore(body);
-  return { band: score >= 2 ? "high" : "low", near: score === 1 };
+  return { band: score >= 2 ? "high" : "low", near: score === 1, score };
 }
 
 // What judge records when the score could not be worked out.
