@@ -16,6 +16,12 @@ paths:
           description: >-
             Lane to run in (ADR 0011). Exact lowercase name. Every lane except standard needs the token scope `lane:<name>`. A missing, repeated, unknown or unentitled value runs in standard; it is never refused. The x-llm-router-lane response header shows the lane used.
           schema: { type: string, enum: [ reserved, priority, standard, flex, batch ] }
+        - name: x-llm-router-session
+          in: header
+          required: false
+          description: >-
+            Session id (ADR 0024): requests with the same value are kept on the same tier for 30 minutes after the last one, unless the request's class, the tenant's min_tier or the tier's health removes it, or a complex request ranks a more capable tier first. Opaque to the router, which stores only a hash and never echoes or logs it. A value that is not 1 to 64 characters of letters, digits, dot, underscore or dash is ignored, never refused.
+          schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
       requestBody:
         required: true
         content:
@@ -26,7 +32,7 @@ paths:
         "200":
           description: >-
             Streamed (text/event-stream) or complete (application/json) answer. A stream that fails after it starts ends with one SSE error event, `data: {"error":{...}}`, instead of `data: [DONE]`: UPSTREAM_ERROR when the provider failed, GATEWAY_UNAVAILABLE when the gateway stream broke or went idle. BUDGET_DOWNGRADED when the tenant's budget was exhausted and its policy moved the request to a cheaper tier, named in x-llm-router-tier.
-          x-reasons: [ STUB_DEFAULT_TIER, BUDGET_DOWNGRADED ]
+          x-reasons: [ STUB_DEFAULT_TIER, POLICY_CHEAPEST, POLICY_CAPABLE, POLICY_TENANT_ORDER, SESSION_PIN, BUDGET_DOWNGRADED ]
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
@@ -134,8 +140,8 @@ paths:
               $ref: "#/components/headers/Lane"
         "503":
           description: >-
-            The request's data class allows no tier (NO_ALLOWED_TIER), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site is too loaded to admit this lane (LOAD_SHED, with `Retry-After: 5`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`), or, for a tenant whose safety action is `block`, screening did not finish (SCREENING_UNAVAILABLE, with `Retry-After: 2`). A data class that cannot be determined never refuses a request: it gets the fallback class (ADR 0020). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
-          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE ]
+            The request's data class allows no tier (NO_ALLOWED_TIER), or none at or above the tenant's min_tier (NO_TIER_AT_MIN), or no suitable tier is healthy (NO_HEALTHY_TIER, with `Retry-After: 5`: a down tier's traffic moves only to a healthy tier no costlier, or in the tenant's own `prefer` order), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site, or the chosen tier, is too loaded to admit this lane (LOAD_SHED, with `Retry-After`; for a full tier from 3 to 8 seconds; a request never moves to another tier because one is full unless its tenant set `when_full: cheaper`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`), or, for a tenant whose safety action is `block`, screening did not finish (SCREENING_UNAVAILABLE, with `Retry-After: 2`). A data class that cannot be determined never refuses a request: it gets the fallback class (ADR 0020). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, NO_TIER_AT_MIN, NO_HEALTHY_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -205,7 +211,7 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE and MODEL_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER and MODEL_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
@@ -235,6 +241,8 @@ components:
                 - INSUFFICIENT_SCOPE
                 - AUTH_UNAVAILABLE
                 - NO_ALLOWED_TIER
+                - NO_TIER_AT_MIN
+                - NO_HEALTHY_TIER
                 - RATE_LIMITED
                 - LOAD_SHED
                 - QUOTA_UNAVAILABLE

@@ -340,3 +340,77 @@ test("every screening event is allowed", () => {
   for (const event of events) log.info({ requestId: "req-12345678", event });
   expect(parsed().map((line) => line.event)).toEqual([...events]);
 });
+
+describe("decide fields (M6 plan D2, D6, D7)", () => {
+  test("a decision names every tier with its outcome, and the pin and full-tier outcomes", () => {
+    const { log, parsed } = capture();
+    log.info({
+      requestId: "req-12345678",
+      event: "route_decided",
+      tier: "small",
+      reason: "POLICY_CHEAPEST",
+      tiers: { small: "chosen", large: "ranked_lower", frontier: "class", economy: "full" },
+      complexityScore: 1,
+      pin: "set",
+      pinBroken: "upgraded",
+      whenFull: "moved",
+      cheaperHadRoom: true,
+      upstreamClass: "rate",
+    });
+    expect(parsed()[0]).toMatchObject({
+      tiers: { small: "chosen", large: "ranked_lower", frontier: "class", economy: "full" },
+      complexityScore: 1,
+      pin: "set",
+      pinBroken: "upgraded",
+      whenFull: "moved",
+      cheaperHadRoom: true,
+      upstreamClass: "rate",
+    });
+  });
+
+  test("a tier map of the wrong shape is written as invalid; bad values are dropped", () => {
+    const { log, parsed } = capture();
+    const many = Object.fromEntries(
+      Array.from({ length: 33 }, (_, i) => [`tier_${String(i)}`, "chosen"]),
+    );
+    for (const tiers of [
+      { small: "SECRET-PROMPT-7f3a" },
+      { "Bad Tier": "chosen" },
+      many,
+      ["small"],
+      "small",
+    ]) {
+      log.info({
+        requestId: "req-12345678",
+        event: "route_decided",
+        tiers,
+        complexityScore: 9,
+        pin: "sticky",
+        upstreamClass: "SECRET",
+      } as unknown as Parameters<typeof log.info>[0]);
+    }
+    for (const line of parsed()) {
+      expect(line.tiers).toBe("invalid");
+      expect(JSON.stringify(line)).not.toContain("SECRET");
+      expect(line).not.toHaveProperty("complexityScore");
+      expect(line).not.toHaveProperty("pin");
+      expect(line).not.toHaveProperty("upstreamClass");
+    }
+  });
+
+  test("the M6 events are named events", () => {
+    const { log, parsed } = capture();
+    for (const event of [
+      "tier_breaker_open",
+      "tier_breaker_closed",
+      "gateway_breaker_open",
+      "gateway_breaker_closed",
+      "pin_broken",
+      "session_ignored",
+      "capacity_skipped",
+    ] as const) {
+      log.info({ requestId: "req-12345678", event });
+    }
+    expect(parsed().map((line) => line.event)).not.toContain("invalid");
+  });
+});

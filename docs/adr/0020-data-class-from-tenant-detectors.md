@@ -1,6 +1,6 @@
 # ADR 0020: A request's data class comes from tenant detectors, before routing
 
-Status: Accepted
+Status: Accepted; decision 7's "near counts as high" superseded by ADR 0024
 Date: 2026-12-23
 Supersedes: two statements of ADR 0007 (below). Extends: ADR 0013.
 

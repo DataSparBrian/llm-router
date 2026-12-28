@@ -22,6 +22,19 @@ import {
 } from "./classifier.ts";
 import { isReasonCode, isValidRequestId, type ReasonCode } from "./codes.ts";
 import {
+  MAX_TIERS,
+  PIN_BREAKS,
+  PIN_OUTCOMES,
+  TIER_OUTCOMES,
+  UPSTREAM_CLASSES,
+  WHEN_FULL_OUTCOMES,
+  type PinBreak,
+  type PinOutcome,
+  type TierOutcome,
+  type UpstreamClass,
+  type WhenFullOutcome,
+} from "./decide.ts";
+import {
   BUDGET_OUTCOMES,
   LEDGER_FAILURES,
   type BudgetOutcome,
@@ -69,6 +82,14 @@ export const LOG_EVENTS = [
   "model_unavailable",
   "classifier_breaker_open",
   "classifier_breaker_closed",
+  // decide and health (M6, ADRs 0023 and 0024).
+  "tier_breaker_open",
+  "tier_breaker_closed",
+  "gateway_breaker_open",
+  "gateway_breaker_closed",
+  "pin_broken",
+  "session_ignored",
+  "capacity_skipped",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -113,6 +134,14 @@ export type LogFields = {
   flagSource?: FlagSource;
   modelMs?: number; // the classifier call
   modelFailure?: ModelFailure;
+  // decide and health (M6). Tier names, outcomes and counts only: never a session value or text.
+  tiers?: Record<string, TierOutcome>; // every configured tier, one outcome each
+  complexityScore?: number;
+  pin?: PinOutcome;
+  pinBroken?: PinBreak;
+  whenFull?: WhenFullOutcome;
+  cheaperHadRoom?: boolean; // a refusal made while a tier no costlier had room
+  upstreamClass?: UpstreamClass;
 };
 
 export type Logger = {
@@ -141,6 +170,20 @@ function nameList(value: unknown): string[] | "invalid" {
     names.push(entry);
   }
   return names;
+}
+
+// A decision's tier map: written only if every key is a tier name and every value an outcome, at
+// most MAX_TIERS entries. Otherwise "invalid".
+function tierMap(value: unknown): Record<string, TierOutcome> | "invalid" {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "invalid";
+  const entries = Object.entries(value);
+  if (entries.length > MAX_TIERS) return "invalid";
+  const map: Record<string, TierOutcome> = {};
+  for (const [tier, outcome] of entries) {
+    if (!TIER.test(tier) || tier.length > 64 || !isOneOf(TIER_OUTCOMES, outcome)) return "invalid";
+    map[tier] = outcome as TierOutcome;
+  }
+  return map;
 }
 
 const isEvent = (value: unknown): value is LogEvent =>
@@ -213,11 +256,21 @@ function safeLine(level: "info" | "warn" | "error", fields: LogFields): Record<s
     ["screenFailure", SCREEN_FAILURES],
     ["flagSource", FLAG_SOURCES],
     ["modelFailure", MODEL_FAILURES],
+    ["pin", PIN_OUTCOMES],
+    ["pinBroken", PIN_BREAKS],
+    ["whenFull", WHEN_FULL_OUTCOMES],
+    ["upstreamClass", UPSTREAM_CLASSES],
   ] as const;
   for (const [field, list] of choices) {
     if (isOneOf(list, fields[field])) line[field] = fields[field];
   }
   if (typeof fields.complexityNear === "boolean") line.complexityNear = fields.complexityNear;
+  if (typeof fields.cheaperHadRoom === "boolean") line.cheaperHadRoom = fields.cheaperHadRoom;
+  if (fields.tiers !== undefined) line.tiers = tierMap(fields.tiers);
+  const score = fields.complexityScore;
+  if (Number.isInteger(score) && (score ?? -1) >= 0 && (score ?? 99) <= 4) {
+    line.complexityScore = score;
+  }
   for (const field of ["quotaMs", "ledgerMs", "settleMs", "scanMs", "modelMs"] as const) {
     const value = fields[field];
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
