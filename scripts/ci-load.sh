@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
-# CI load check (plan D7): scripts/bench.sh at 20 streaming requests a second for 10 s, against
-# the CI stack: router-added p95 under 50 ms, and the burst test. Until BLOCKING_FROM a missed
-# threshold is reported as a warning; from that date it fails the job.
-set -uo pipefail
+# CI load check (M3 plan D7; M6 plan Task 0f): scripts/bench.sh at 20 streaming requests a second
+# for 10 s against the CI stack, three times. Each run fails at once on errors or dropped
+# requests; latency is judged on the median of the three runs (scripts/ci-load-median.ts):
+# router-added p95 and the burst test's 429 p95, each under TARGET_MS.
+set -euo pipefail
 cd "$(dirname "$0")/.."
-BLOCKING_FROM="2026-12-23"
-RATE=20 DURATION=10s TARGET_MS=50 SKIP_ISSUER=1 SKIP_LEDGER=1 scripts/bench.sh
-status=$?
-if ((status != 0)) && [[ "$(date -u +%F)" < "$BLOCKING_FROM" ]]; then
-  echo "::warning::load thresholds missed (exit $status); this check blocks from $BLOCKING_FROM"
-  exit 0
-fi
-exit "$status"
+STACK_DIR=.stack
+TARGET_MS=50
+RUNS=3
+# The runs' own latency thresholds are set out of reach, so only errors fail a run.
+UNREACHABLE_MS=600000
+dirs=()
+for run in $(seq 1 "$RUNS"); do
+  echo "== CI load run $run of $RUNS"
+  RATE=20 DURATION=10s TARGET_MS="$UNREACHABLE_MS" SKIP_ISSUER=1 SKIP_LEDGER=1 scripts/bench.sh
+  dir="$STACK_DIR/ci-load-$run"
+  mkdir -p "$dir"
+  cp "$STACK_DIR"/bench-{mock,router,burst}.json "$dir/"
+  dirs+=("$dir")
+done
+node scripts/ci-load-median.ts "$TARGET_MS" "${dirs[@]}"
