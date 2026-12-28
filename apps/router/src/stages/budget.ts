@@ -12,6 +12,7 @@ import {
   type ReserveResponse,
   type RouterConfig,
 } from "@llm-router/contracts";
+import { moveToTier } from "../capacity.ts";
 import { pickDowngrade, type TierCost } from "../downgrade.ts";
 import { countsTowardLedgerBreaker } from "../ledger.ts";
 import type { RequestContext, Stage, StageResult } from "../pipeline.ts";
@@ -84,7 +85,7 @@ type Attempt =
   { ok: true; reply: ReserveResponse; key: string; amountMicro: number } | { ok: false };
 
 export const budget: Stage = async (ctx, deps) => {
-  const { config, ledger } = deps;
+  const { config, health, ledger, quota } = deps;
   const decision = ctx.decision;
   if (decision === undefined) return { ok: false, reason: "INTERNAL_ERROR" };
   const first = worstCaseFor(config, decision.tier, ctx.body);
@@ -131,6 +132,7 @@ export const budget: Stage = async (ctx, deps) => {
   };
 
   const reserved = (
+    from: RequestContext,
     tier: string,
     reason: RequestContext["decision"],
     a: Extract<Attempt, { ok: true }>,
@@ -147,7 +149,7 @@ export const budget: Stage = async (ctx, deps) => {
     return {
       ok: true,
       ctx: {
-        ...ctx,
+        ...from,
         ...(reason === undefined ? {} : { decision: reason }),
         reservation: { key: a.key, reservedMicro: a.amountMicro },
         budgetOutcome: outcome,
@@ -156,8 +158,12 @@ export const budget: Stage = async (ctx, deps) => {
     };
   };
 
-  const refused = (event: "budget_exhausted" | "budget_missing", tier: string): StageResult => {
-    const failed = { ...ctx, budgetOutcome: "exhausted" as const, ledgerMs };
+  const refused = (
+    event: "budget_exhausted" | "budget_missing",
+    tier: string,
+    from = ctx,
+  ): StageResult => {
+    const failed = { ...from, budgetOutcome: "exhausted" as const, ledgerMs };
     ledger.log.info({ ...base, event, tier, budgetOutcome: "exhausted", ledgerMs });
     return { ok: false, reason: "BUDGET_EXHAUSTED", ctx: failed };
   };
@@ -166,7 +172,9 @@ export const budget: Stage = async (ctx, deps) => {
   if (!one.ok) return unavailable({ ...ctx, ledgerMs });
   const reply = one.reply;
   if (reply.outcome === "missing") return refused("budget_missing", decision.tier);
-  if (reply.outcome !== "exhausted") return reserved(decision.tier, undefined, one, reply.outcome);
+  if (reply.outcome !== "exhausted") {
+    return reserved(ctx, decision.tier, undefined, one, reply.outcome);
+  }
   if (reply.policy === "stop") return refused("budget_exhausted", decision.tier);
 
   // Downgrade: the most capable tier decide kept that fits what the region can still reserve.
@@ -177,23 +185,39 @@ export const budget: Stage = async (ctx, deps) => {
     if (costMicro === undefined) continue;
     candidates.push({ tier, costMicro, capability: capabilityOf(config, tier) });
   }
-  const pick = pickDowngrade(candidates, reply.availableMicro, decision.tier);
+  // A half-open tier takes this request only as its probe; one just claimed is passed over.
+  let pick = pickDowngrade(candidates, reply.availableMicro, decision.tier);
+  let probe = false;
+  while (pick !== undefined && health.status(pick.tier) !== "closed") {
+    probe = health.claimProbe(pick.tier);
+    if (probe) break;
+    candidates.splice(candidates.indexOf(pick), 1);
+    pick = pickDowngrade(candidates, reply.availableMicro, decision.tier);
+  }
   if (pick === undefined) return refused("budget_exhausted", decision.tier);
+  // The capacity slot follows the request to the new tier, before anything is reserved there.
+  const moved = moveToTier(quota, { ...ctx, ledgerMs }, pick.tier);
+  if (!moved.ok) return moved;
+  // A probe claimed for the first tier is not this tier's.
+  const onNewTier: RequestContext = { ...moved.ctx };
+  delete onNewTier.probe;
+  if (probe) onNewTier.probe = true;
   const downgraded = { tier: pick.tier, reason: "BUDGET_DOWNGRADED" as const };
   if (pick.costMicro === 0) {
     return {
       ok: true,
-      ctx: { ...ctx, decision: downgraded, budgetOutcome: "downgraded", ledgerMs },
+      ctx: { ...onNewTier, decision: downgraded, budgetOutcome: "downgraded", ledgerMs },
     };
   }
   const two = await attempt(pick.tier, pick.costMicro);
-  if (!two.ok) return unavailable({ ...ctx, ledgerMs });
+  if (!two.ok) return unavailable({ ...onNewTier, ledgerMs });
   if (two.reply.outcome === "reserved" || two.reply.outcome === "overage") {
-    return reserved(pick.tier, downgraded, two, "downgraded");
+    return reserved(onNewTier, pick.tier, downgraded, two, "downgraded");
   }
   return refused(
     two.reply.outcome === "missing" ? "budget_missing" : "budget_exhausted",
     pick.tier,
+    onNewTier,
   );
 };
 

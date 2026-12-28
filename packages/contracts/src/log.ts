@@ -141,6 +141,7 @@ export type LogFields = {
   pinBroken?: PinBreak;
   whenFull?: WhenFullOutcome;
   cheaperHadRoom?: boolean; // a refusal made while a tier no costlier had room
+  capacityMs?: number; // decide's call to the quota store
   upstreamClass?: UpstreamClass;
 };
 
@@ -271,7 +272,14 @@ function safeLine(level: "info" | "warn" | "error", fields: LogFields): Record<s
   if (Number.isInteger(score) && (score ?? -1) >= 0 && (score ?? 99) <= 4) {
     line.complexityScore = score;
   }
-  for (const field of ["quotaMs", "ledgerMs", "settleMs", "scanMs", "modelMs"] as const) {
+  for (const field of [
+    "quotaMs",
+    "capacityMs",
+    "ledgerMs",
+    "settleMs",
+    "scanMs",
+    "modelMs",
+  ] as const) {
     const value = fields[field];
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
       line[field] = Math.round(value * 100) / 100;

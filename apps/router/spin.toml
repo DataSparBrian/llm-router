@@ -27,7 +27,7 @@ quota_store_password = { required = true, secret = true }
 site_id = { required = true }            # [a-z0-9-]{1,32}
 site_max_in_flight = { required = true }
 stream_hold_ms = { default = "600000" }
-# Tier capacity by lane (M6 plan D3, D4; ADR 0023), read from M6 Task 4. tier_max_in_flight lists
+# Tier capacity by lane (M6 plan D3, D4; ADR 0023), read with the quota settings. tier_max_in_flight lists
 # tier:count pairs; a tier not listed is unbounded. Of each tier, Reserved alone may use
 # tier_reserved_share, Standard, Flex and Batch may not use tier_held_share, and Flex and Batch may
 # use tier_flex_share.

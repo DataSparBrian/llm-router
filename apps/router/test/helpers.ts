@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { createHealth } from "../src/health.ts";
 import { parseRouterConfig, type RouterConfig } from "@llm-router/contracts";
 import { stringify, parse } from "yaml";
-import { createLogger } from "@llm-router/contracts";
+import { DEFAULT_LANE_SHARES, createLogger } from "@llm-router/contracts";
 import type { RedisConn, RedisParameter, RedisResult } from "@llm-router/quota/admit";
-import { RELEASE_SCRIPT } from "@llm-router/quota/script";
+import { MOVE_SCRIPT, PLACE_SCRIPT, RELEASE_SCRIPT } from "@llm-router/quota/script";
 import { createBreaker } from "@llm-router/spin-support/breaker";
 import type { LedgerFailure, ReserveRequest, ReserveResponse } from "@llm-router/contracts";
 import { compileDetectors } from "@llm-router/detect/detectors";
@@ -41,7 +41,7 @@ export function unvalidatedRouterConfig(overrides: Partial<RouterConfig>): Route
 }
 
 // A stand-in for the quota proxy: records every call, answers admissions with admitReply
-// (or throws it), and answers releases with 1.
+// (or throws it), placements with placeReply, slot moves with moveReply, and releases with 1.
 const int = (n: number): RedisResult => ({ tag: "int64", val: BigInt(n) });
 const decode = (p: RedisParameter | undefined) =>
   p?.tag === "binary" ? new TextDecoder().decode(p.val) : String(p?.val);
@@ -50,7 +50,12 @@ export class FakeRedis {
   urls: string[] = [];
   admits: string[][] = [];
   releases: string[][] = [];
+  places: string[][] = [];
+  moves: string[][] = [];
   admitReply: number[] | Error = [1, 0, 1];
+  // { code, tier, pin, pinned, moved, cheaper had room }: placed on the first candidate, no pin.
+  placeReply: number[] | Error = [1, 1, 0, 0, 0, 0];
+  moveReply: number[] | Error = [1];
   openError: Error | undefined;
 
   open = (url: string): RedisConn => {
@@ -63,9 +68,15 @@ export class FakeRedis {
           this.releases.push(decoded.slice(2));
           return [int(1)];
         }
-        this.admits.push(decoded.slice(1));
-        if (this.admitReply instanceof Error) throw this.admitReply;
-        return this.admitReply.map(int);
+        const [calls, reply] =
+          decoded[0] === PLACE_SCRIPT
+            ? [this.places, this.placeReply]
+            : decoded[0] === MOVE_SCRIPT
+              ? [this.moves, this.moveReply]
+              : [this.admits, this.admitReply];
+        calls.push(decoded.slice(1));
+        if (reply instanceof Error) throw reply;
+        return reply.map(int);
       },
     };
   };
@@ -82,6 +93,9 @@ export function quotaDeps(redis = new FakeRedis(), store = new MemoryStore()): Q
       ),
     site: "site-test",
     siteMaxInFlight: 100,
+    tierCapacity: {},
+    laneShares: DEFAULT_LANE_SHARES,
+    random: () => 0,
     holdMs: 1_000,
     log: createLogger(() => undefined),
     monotonicMs: () => 0,
