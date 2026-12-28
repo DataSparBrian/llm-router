@@ -147,6 +147,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   let decisionRequests = 0;
   // Chat requests by the model name the gateway set, which differs per tier (M5 exit proof).
   let byModel: Record<string, number> = {};
+  // Models whose every chat request gets this error status, until cleared (M6: a tier down).
+  let modelFaults = new Map<string, number>();
 
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -175,6 +177,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       decision = { noul: 0, delayMs: 0, status: 200 };
       decisionRequests = 0;
       byModel = {};
+      modelFaults = new Map();
       response.writeHead(204).end();
       return;
     }
@@ -190,6 +193,29 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
         return;
       }
       armed = mode;
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === "POST" && path === "/__control/model-fault") {
+      // { model, status }: status 400 to 599 fails every request for that model; 0 clears it.
+      let value: { model?: unknown; status?: unknown } = {};
+      try {
+        value = JSON.parse(await readBody(request)) as typeof value;
+      } catch {
+        value = {};
+      }
+      const { model, status } = value;
+      const valid =
+        typeof model === "string" &&
+        model.length > 0 &&
+        typeof status === "number" &&
+        (status === 0 || (Number.isInteger(status) && status >= 400 && status <= 599));
+      if (!valid) {
+        response.writeHead(400).end();
+        return;
+      }
+      if (status === 0) modelFaults.delete(model);
+      else modelFaults.set(model, status);
       response.writeHead(204).end();
       return;
     }
@@ -254,6 +280,11 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     chatRequests += 1;
     const model = typeof body.model === "string" ? body.model.slice(0, 64) : "none";
     byModel = { ...byModel, [model]: (byModel[model] ?? 0) + 1 };
+    const modelFault = modelFaults.get(model);
+    if (modelFault !== undefined) {
+      json(response, modelFault, { error: { message: "mock model fault" } });
+      return;
+    }
 
     let fault: FaultMode | undefined;
     if (armed !== undefined) {

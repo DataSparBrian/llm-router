@@ -385,3 +385,35 @@ test("counts chat requests by the model name in the body", async () => {
     await mock.close();
   }
 });
+
+describe("a fault armed for one model (M6 Task 2)", () => {
+  const chatFor = (model: string) =>
+    fetch(`${mock.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }], stream: true }),
+    });
+
+  test("every request for that model gets the status until cleared; other models are served", async () => {
+    expect((await control("model-fault", { model: "small-model", status: 503 })).status).toBe(204);
+    for (let i = 0; i < 3; i += 1) expect((await chatFor("small-model")).status).toBe(503);
+    const other = await chatFor("economy-model");
+    expect(other.status).toBe(200);
+    await other.text();
+    expect((await control("model-fault", { model: "small-model", status: 0 })).status).toBe(204);
+    const cleared = await chatFor("small-model");
+    expect(cleared.status).toBe(200);
+    await cleared.text();
+  });
+
+  test("reset clears it; a bad request is 400", async () => {
+    await control("model-fault", { model: "small-model", status: 500 });
+    await control("reset");
+    const served = await chatFor("small-model");
+    expect(served.status).toBe(200);
+    await served.text();
+    for (const bad of [{ model: "small-model" }, { status: 500 }, { model: "x", status: 200 }]) {
+      expect((await control("model-fault", bad)).status).toBe(400);
+    }
+  });
+});

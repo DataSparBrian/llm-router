@@ -13,6 +13,7 @@ import {
   type Logger,
   type RouterConfig,
   type TokenClaims,
+  type UpstreamClass,
 } from "@llm-router/contracts";
 import { importHmacKey, parseAssertionKey } from "@llm-router/auth/assertion";
 import { verifyToken } from "@llm-router/auth/jws";
@@ -21,11 +22,18 @@ import { parseOrigin } from "@llm-router/spin-support/origin";
 import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/settings";
 import type { KeyStore } from "@llm-router/spin-support/key-store";
 import { createBreaker } from "@llm-router/spin-support/breaker";
+import { createHealth, upstreamCount } from "./health.ts";
 import { refundTokens, release, type RedisConn } from "@llm-router/quota/admit";
 import { createKeyCache, parseIssuerOrigin } from "./keys.ts";
 import { ledgerClient } from "./ledger.ts";
 import { runPipeline, type RequestContext } from "./pipeline.ts";
-import { serve, type AssertionSigning, type RequestEnd, type Timeouts } from "./serve.ts";
+import {
+  serve,
+  type AssertionSigning,
+  type GatewayAnswer,
+  type RequestEnd,
+  type Timeouts,
+} from "./serve.ts";
 import { actualCostFor } from "./stages/budget.ts";
 import { STAGES } from "./stages/index.ts";
 import { isSampled, startModelCheck, type ClassifierSettings } from "./classifier.ts";
@@ -87,6 +95,9 @@ export const BREAKER = { name: "quota", failureThreshold: 3, openMs: 5_000, prob
 export const LEDGER_BREAKER = { ...BREAKER, name: "ledger" };
 // The circuit breaker on the classifier service: the same settings (M5 plan D10).
 export const CLASSIFIER_BREAKER = { ...BREAKER, name: "classifier" };
+// Tier health (M6 plan D2, ADR 0023): the M3 timings; a probe's claim lasts the gateway headers
+// timeout, the longest it can take to learn the tier's answer.
+export const TIER_HEALTH = { failureThreshold: 3, openMs: 5_000 };
 // A request that is not a stream holds its reservation for the total timeout plus this grace.
 const COMPLETE_HOLD_GRACE_MS = 60_000;
 
@@ -372,6 +383,35 @@ async function handleChat(
   });
   const holdMs =
     body.stream === true ? quota.streamHoldMs : settings.timeouts.totalMs + COMPLETE_HOLD_GRACE_MS;
+  const health = createHealth(
+    deps.openBreakerStore(),
+    { ...TIER_HEALTH, probeClaimMs: settings.timeouts.headersMs },
+    deps.now,
+  );
+  // Counts the gateway's answer once (ADR 0023, decision 2): a success when headers arrive; a
+  // provider failure the gateway classed as the tier's; the router's own failure to reach the
+  // gateway on the gateway's breaker, which removes no tier.
+  const recordHealth = (answer: GatewayAnswer, tier: string, probe: boolean): void => {
+    const base = { ...logBase(scope), ...who, tier };
+    if (answer.kind === "unreachable") {
+      if (health.gatewayFailure() === "opened") {
+        deps.log.error({ ...base, event: "gateway_breaker_open" });
+      }
+      return;
+    }
+    if (health.gatewaySuccess() === "closed")
+      deps.log.info({ ...base, event: "gateway_breaker_closed" });
+    if (answer.kind === "ok") {
+      if (health.success(tier, probe) === "closed") {
+        deps.log.info({ ...base, event: "tier_breaker_closed" });
+      }
+    } else if (answer.kind === "upstream" && upstreamCount(answer.upstream)) {
+      if (health.failure(tier, probe) === "opened") {
+        const upstreamClass = answer.upstream as UpstreamClass;
+        deps.log.error({ ...base, event: "tier_breaker_open", upstreamClass });
+      }
+    }
+  };
   const result = await runPipeline(
     STAGES,
     {
@@ -404,6 +444,7 @@ async function handleChat(
         monotonicMs: deps.monotonicMs,
       },
       screen: { detectors: deps.detectors, log: deps.log, monotonicMs: deps.monotonicMs },
+      health,
     },
   );
   const ctx = result.ctx;
@@ -538,6 +579,9 @@ async function handleChat(
           log: deps.log,
           now: deps.now,
           onFinished: finish,
+          onGatewayAnswer: (answer) => {
+            recordHealth(answer, decision.tier, ctx.probe === true);
+          },
         },
       ),
     );

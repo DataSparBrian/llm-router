@@ -1274,3 +1274,74 @@ describe("the model check after the answer (M5 plan D7; ADR 0022)", () => {
     });
   });
 });
+
+describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
+  const upstreamError = (upstream: string) =>
+    Promise.resolve(
+      new Response(JSON.stringify({ error: { code: "UPSTREAM_ERROR" } }), {
+        status: 502,
+        headers: { "x-llm-router-reason": "UPSTREAM_ERROR", "x-llm-router-upstream": upstream },
+      }),
+    );
+  const tierOf = (s: ReturnType<typeof setup>) =>
+    s.calls.map((call) => /\/v1\/tiers\/([a-z_]+)\//u.exec(call.url)?.[1]);
+  const send = async (s: ReturnType<typeof setup>) => {
+    const response = await handleRequest(chat(VALID), s.deps);
+    await readText(response.body);
+    return response;
+  };
+
+  it("three counted provider failures open the tier; the next request goes to a tier no costlier", async () => {
+    for (const upstream of ["server", "rate", "connect", "timeout"]) {
+      const breakerStore = new MemoryStore();
+      let fail = true;
+      const s = setup({
+        breakerStore,
+        respond: () => (fail ? upstreamError(upstream) : Promise.resolve(gatewaySse())),
+      });
+      for (let i = 0; i < 3; i += 1) expect((await send(s)).status, upstream).toBe(502);
+      expect(
+        s.events().some((e) => e.event === "tier_breaker_open"),
+        upstream,
+      ).toBe(true);
+      fail = false;
+      const next = await send(s);
+      expect(next.status, upstream).toBe(200);
+      // restricted: small, economy. small is open; economy (free) is no costlier.
+      expect(tierOf(s), upstream).toEqual(["small", "small", "small", "economy"]);
+    }
+  });
+
+  it("a client error, or a failure after the provider's headers, never opens a tier", async () => {
+    for (const upstream of ["client", ""]) {
+      const s = setup({ breakerStore: new MemoryStore(), respond: () => upstreamError(upstream) });
+      for (let i = 0; i < 5; i += 1) await send(s);
+      expect(tierOf(s)).toEqual(["small", "small", "small", "small", "small"]);
+      expect(s.events().some((e) => e.event === "tier_breaker_open")).toBe(false);
+    }
+  });
+
+  it("the router failing to reach the gateway opens the gateway's breaker, which removes no tier", async () => {
+    const s = setup({
+      breakerStore: new MemoryStore(),
+      respond: () => Promise.reject(new TypeError("connection refused")),
+    });
+    for (let i = 0; i < 4; i += 1) expect((await send(s)).status).toBe(502);
+    expect(tierOf(s)).toEqual(["small", "small", "small", "small"]);
+    const names = s.events().map((e) => e.event);
+    expect(names).toContain("gateway_breaker_open");
+    expect(names).not.toContain("tier_breaker_open");
+  });
+
+  it("every tier down: 503 NO_HEALTHY_TIER with Retry-After 5, and the gateway is not called", async () => {
+    const breakerStore = new MemoryStore();
+    const opened = JSON.stringify({ failures: 3, openedAtMs: 0 });
+    breakerStore.set("tier:small", opened);
+    breakerStore.set("tier:economy", opened);
+    const s = setup({ breakerStore });
+    const response = await handleRequest(chat(VALID), s.deps);
+    await expectError(response, 503, "NO_HEALTHY_TIER");
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(s.calls).toHaveLength(0);
+  });
+});

@@ -12,6 +12,7 @@ import {
   quotaDeps,
   routerConfig,
 } from "./helpers.ts";
+import { DEPS } from "./helpers.ts";
 
 const spinError = (val: string) =>
   Object.assign(new Error("Error"), { payload: { tag: "other", val } });
@@ -21,6 +22,7 @@ function setup(redis = new FakeRedis()) {
   const store = new MemoryStore();
   const deps: PipelineDeps = {
     config: routerConfig(),
+    health: DEPS.health,
     quota: { ...quotaDeps(redis, store), log: createLogger((line) => lines.push(line)) },
     ledger: ledgerDeps(),
     screen: screenDeps(),

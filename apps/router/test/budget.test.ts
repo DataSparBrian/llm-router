@@ -12,6 +12,7 @@ import {
   quotaDeps,
   routerConfig,
 } from "./helpers.ts";
+import { DEPS } from "./helpers.ts";
 
 function setup(config: RouterConfig = routerConfig()) {
   const lines: string[] = [];
@@ -20,6 +21,7 @@ function setup(config: RouterConfig = routerConfig()) {
   const deps: PipelineDeps = {
     config,
     screen: screenDeps(config),
+    health: DEPS.health,
     quota: quotaDeps(),
     ledger: {
       ...ledgerDeps(ledger, store),

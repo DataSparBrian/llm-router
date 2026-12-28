@@ -18,6 +18,7 @@ import type { CompiledDetectors } from "@llm-router/detect/detectors";
 import type { RedisConn } from "@llm-router/quota/admit";
 import type { Breaker } from "@llm-router/spin-support/breaker";
 import type { LedgerResult } from "./ledger.ts";
+import type { Health } from "./health.ts";
 
 // What the pipeline knows about one request. Each stage returns a new context; none mutates.
 export type RequestContext = {
@@ -42,8 +43,11 @@ export type RequestContext = {
   complexity?: Complexity;
   screenFailure?: ScreenFailure;
   scanMs?: number; // how long screening took
+  // The tiers decide kept, in rank order: the chosen one first. A budget downgrade may use only
+  // these, so it never reaches a tier that class or health removed (M6 plan D1).
   allowedTiers?: readonly string[];
   decision?: { tier: string; reason: ReasonCode };
+  probe?: boolean; // the chosen tier was half open and this request is its probe (ADR 0023)
   // Set by the budget stage (M4): the reservation to settle when the request ends. The key is
   // router-generated and never logged; reservedMicro is the worst case reserved.
   reservation?: { key: string; reservedMicro: number };
@@ -103,6 +107,7 @@ export type PipelineDeps = {
   quota: QuotaDeps;
   ledger: LedgerDeps;
   screen: ScreenDeps;
+  health: Health; // tier breakers in this node's breaker store (ADR 0023)
 };
 
 export type Stage = (ctx: RequestContext, deps: PipelineDeps) => Promise<StageResult>;

@@ -7,6 +7,7 @@ import {
   type GatewayConfig,
   type LogFields,
   type Logger,
+  type UpstreamClass,
 } from "@llm-router/contracts";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
 import { isJsonObject } from "@llm-router/spin-support/json";
@@ -53,8 +54,22 @@ function successHeaders(requestId: string, contentType: string): Record<string, 
   };
 }
 
-function failure(input: ForwardInput, deps: ForwardDeps, reason: ErrorReason): Response {
+// Why a provider call failed, for the router's tier health (M6 plan D2, ADR 0023). A failure after
+// the provider's headers carries no class: it does not count against the tier.
+function statusClass(status: number): UpstreamClass {
+  if (status === 429) return "rate";
+  if (status >= 500) return "server";
+  return "client";
+}
+
+function failure(
+  input: ForwardInput,
+  deps: ForwardDeps,
+  reason: ErrorReason,
+  upstream?: UpstreamClass,
+): Response {
   const response = errorResponse(reason, input.requestId);
+  if (upstream !== undefined) response.headers.set(HEADER.upstream, upstream);
   deps.log.error({
     ...logBase(input),
     event: "request_failed",
@@ -126,19 +141,19 @@ async function forwardStream(
   try {
     response = await withDeadline(pending, deps.timeouts.headersMs);
   } catch {
-    return failure(input, deps, "UPSTREAM_ERROR");
+    return failure(input, deps, "UPSTREAM_ERROR", "connect");
   }
   if (response === TIMED_OUT) {
     discardWhenLate(pending);
-    return failure(input, deps, "UPSTREAM_ERROR");
+    return failure(input, deps, "UPSTREAM_ERROR", "timeout");
   }
-  if (
-    !response.ok ||
-    response.body === null ||
-    !isEventStream(response.headers.get("content-type"))
-  ) {
+  if (!response.ok) {
     discard(response);
-    return failure(input, deps, "UPSTREAM_ERROR");
+    return failure(input, deps, "UPSTREAM_ERROR", statusClass(response.status));
+  }
+  if (response.body === null || !isEventStream(response.headers.get("content-type"))) {
+    discard(response);
+    return failure(input, deps, "UPSTREAM_ERROR", "server");
   }
 
   const onEnd = (outcome: StreamOutcome) => {
@@ -170,24 +185,33 @@ async function forwardStream(
   });
 }
 
-async function readWholeBody(pending: Promise<Response>): Promise<string | undefined> {
-  const response = await pending;
-  if (!response.ok) {
-    discard(response);
-    return undefined;
-  }
-  return response.text();
-}
-
+// A complete answer: the headers within headersMs, as for a stream (M6 plan D2), then the whole
+// body within totalMs of the start.
 async function forwardComplete(
   input: ForwardInput,
   deps: ForwardDeps,
   upstream: Upstream,
 ): Promise<Response> {
+  const started = deps.now();
   const pending = deps.fetch(upstream.url, upstream.init);
-  let text: string | undefined | typeof TIMED_OUT;
+  let response: Response | typeof TIMED_OUT;
   try {
-    text = await withDeadline(readWholeBody(pending), deps.timeouts.totalMs);
+    response = await withDeadline(pending, deps.timeouts.headersMs);
+  } catch {
+    return failure(input, deps, "UPSTREAM_ERROR", "connect");
+  }
+  if (response === TIMED_OUT) {
+    discardWhenLate(pending);
+    return failure(input, deps, "UPSTREAM_ERROR", "timeout");
+  }
+  if (!response.ok) {
+    discard(response);
+    return failure(input, deps, "UPSTREAM_ERROR", statusClass(response.status));
+  }
+  let text: string | typeof TIMED_OUT;
+  const remainingMs = Math.max(deps.timeouts.totalMs - (deps.now() - started), 1);
+  try {
+    text = await withDeadline(response.text(), remainingMs);
   } catch {
     return failure(input, deps, "UPSTREAM_ERROR");
   }
@@ -195,7 +219,7 @@ async function forwardComplete(
     // The late body is being read by text(), which locks it; it ends with the instance.
     return failure(input, deps, "UPSTREAM_ERROR");
   }
-  if (text === undefined || !isJsonObject(text)) return failure(input, deps, "UPSTREAM_ERROR");
+  if (!isJsonObject(text)) return failure(input, deps, "UPSTREAM_ERROR");
 
   completed(input, deps);
   return new Response(text, {
