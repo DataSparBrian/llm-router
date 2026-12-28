@@ -12,6 +12,7 @@ M6 (decide and health), in progress for 0.6.0.
 - Tier health: a tier that fails three times in a row is left out for 5 s, then tried with one request; its traffic moves only to a tier no costlier, or to the next in the tenant's `prefer` list (ADR 0023).
 - Tier capacity: `tier_max_in_flight` states how many requests each tier can run at a site, divided by lane (Reserved 100%, Priority 90%, Standard 80%, Flex and Batch 70% by default). A request whose tier is full gets 503 `LOAD_SHED` with `Retry-After` from 3 to 8 s, or moves to a tier no costlier when its tenant sets `when_full: cheaper` (ADR 0023).
 - Session pins: requests with the same `x-llm-router-session` value stay on one tier for 30 minutes (ADR 0024). Only a hash of the value is stored.
+- Fixed: with the ledger unreachable, a freshly started router on a busy machine could answer a paid request 500 instead of 503 `BUDGET_UNAVAILABLE`. The Spin runtime ended the request when the connection failed while its body was being sent; the router now lets the event loop turn once before it sends a body.
 - A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs.
 
 ## [0.5.0] - 2026-12-28

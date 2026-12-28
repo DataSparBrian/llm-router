@@ -12,6 +12,7 @@
     "./json": "./src/json.ts",
     "./key-store": "./src/key-store.ts",
     "./origin": "./src/origin.ts",
+    "./outbound": "./src/outbound.ts",
     "./settings": "./src/settings.ts",
     "./sse": "./src/sse.ts",
     "./testing": "./src/testing.ts"
