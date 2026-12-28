@@ -158,9 +158,11 @@ ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence 
 
 **Files:** `tests/load/router.k6.js` (prompt size as a setting; today it sends nine bytes), `tests/load/classifier.k6.js`, `scripts/bench.sh`, `packages/mock-provider/src/server.ts` (a configurable answer delay), `docs/results/m5-baseline.md`, READMEs, `CHANGELOG.md`, gate table.
 
-- [ ] **Step 1:** On the test machine with production settings and 64 detectors per tenant written to D8's rule, three runs each: router-added p95 for free and priced tiers at 1, 16 and 64 KiB of text against D6's targets (measured at 1 KiB); with the model on, the mock provider answering in 800 ms and a sample rate the model server can sustain: time to first byte unchanged, and the end-of-answer delay reported; the classifier against its SLO; headroom. Every published number is checked against its raw result file, kept with the run. If a target is missed, record it and stop for the owner.
+- [x] **Step 1:** On the test machine with production settings and 64 detectors per tenant written to D8's rule, three runs each: router-added p95 for free and priced tiers at 1, 16 and 64 KiB of text against D6's targets (measured at 1 KiB); with the model on, the mock provider answering in 800 ms and a sample rate the model server can sustain: time to first byte unchanged, and the end-of-answer delay reported; the classifier against its SLO; headroom. Every published number is checked against its raw result file, kept with the run. If a target is missed, record it and stop for the owner.
 **Prepared (2026-12-24, before the runs):** `scripts/bench-m5.sh` runs Step 1's sizes for both tiers against the load tenants, which carry 64 detectors; `MODEL_SAMPLE_RATE` sets the model check at build. The classifier SLO is read from its log (`scripts/classifier-slo.ts`: request time minus model time) instead of a separate `classifier.k6.js`. Under ADR 0022 the check runs after the answer, so its delay no longer depends on the provider's answer time, and the 800 ms mock answer is not needed to show the bound; the runs report the end-of-answer delay directly.
 - [ ] **Step 2:** Fill the gate table; changelog with the detection rates and their limits; tag `v0.5.0`. Commit `docs: M5 baseline and v0.5.0`.
+
+**As built (2026-12-28):** results in `docs/results/m5-baseline.md`; every target met. The runs measured `cdb158a`, and M6 work had already reached main, so the owner chose to release `v0.5.0` from `cdb158a` plus these documents, on branch `release/0.5`. The model check ran against the mock's decision endpoint, not a real model. Two measurements that later documents expected from this task were not taken: the router's start-up time against tenant count, and a 256 KiB prompt. Step 2 is open only for the tag, which waits for the owner.
 
 ---
 
@@ -168,13 +170,13 @@ ADR 0020 records D1 to D5 and supersedes two statements: ADR 0007's consequence 
 
 | Gate | Status | Evidence |
 |---|---|---|
-| Contract | Open | |
-| SLO | Open | |
-| Failure mode | Open | |
-| Observability | Open | |
-| Tests in CI | Open | |
-| Least privilege, no secrets | Open | |
-| Versioned deploys | Open | |
+| Contract | Met | 403 `SAFETY_BLOCKED`, 413 `TEXT_TOO_LARGE_TO_SCREEN` and 503 `SCREENING_UNAVAILABLE` in the router's OpenAPI file; the classifier's own OpenAPI file; contract tests check the codes; ADRs 0020 to 0022 |
+| SLO | Met | Router-added p95 at 1 KiB with 64 detectors per tenant, three runs each with the model check off and on: at most 32.89 ms against 35 ms (priced) and 18.86 ms against 25 ms (free). Classifier's own time 4.70 ms against 15 ms. One tenant held 200 requests a second and failed at 400, as in M4 (`docs/results/m5-baseline.md`). Not measured: a real model behind the check, start-up time, 256 KiB prompts |
+| Failure mode | Met | End to end in CI (Task 6): with the classifier stopped, paused or given a wrong key, requests are served; the breaker opens after failures and closes after repair; a paused classifier delays an answer's end by at most `classifier_timeout_ms`; oversized text gets the fallback class, or 413 for a `block` tenant; one tenant's large texts do not slow another. A scan past its deadline is covered by unit tests only (injected clock) |
+| Observability | Met | Log counts by screening and model-check event, with `safety`, `screenFailure` and `modelFailure` labels; scan and model-call histograms, checked end to end; the classifier appears in the request's trace |
+| Tests in CI | Met | All seven CI jobs green on `cdb158a`: 702 unit tests, 32 Spin smoke tests, 36 SQL tests, 18 Redis tests and 48 end-to-end tests, including the exit proof |
+| Least privilege, no secrets | Met | The classifier's only outbound host is its model server; it accepts only calls signed for its own audience, with its own key and room for two during a rotation; tests check that no prompt text reaches logs or replies; test secrets generated at run time (gitleaks clean). Secret store still in M9 |
+| Versioned deploys | Met with the tag | Changelog, runbook, READMEs and ADRs 0020 to 0022 updated; `v0.5.0` is tagged on `release/0.5` with a GitHub release once the owner approves |
 
 ## Changes
 
