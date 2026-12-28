@@ -25,6 +25,7 @@ router:
   # is not scanned and gets the fallback class; so does a scan past scan_deadline_ms.
   max_scan_bytes: 65536
   scan_deadline_ms: 50
+  max_wasm_mb: 150 # the router build refuses a larger Wasm file; detectors are compiled into it
   safety_categories: [prompt_injection] # detectors and model checks may name only these
   # The optional model check, after the answer (ADR 0022). Its findings are flags for review only;
   # they never change a request's tier. Off: no request text goes to the classifier service.

@@ -349,6 +349,7 @@ describe("screening settings (M5, ADRs 0020 and 0021)", () => {
     document.router.tenants = { "example-tenant": {} };
     const config = parseRouterConfig(stringify(document));
     expect(config.max_scan_bytes).toBe(65_536);
+    expect(config.max_wasm_mb).toBe(150);
     expect(config.safety_categories).toEqual([]);
     expect(config.classifier).toEqual({ enabled: false, sample_rate: 0 });
     expect(config.tenants["example-tenant"]).toEqual({ safety_action: "flag", detectors: [] });
@@ -500,6 +501,10 @@ describe("screening settings (M5, ADRs 0020 and 0021)", () => {
     );
     expect(() => parseRouterConfig(routerWith({}, { max_scan_bytes: 0 }))).toThrow(ConfigError);
     expect(() => parseRouterConfig(routerWith({}, { scan_deadline_ms: 0 }))).toThrow(ConfigError);
+    expect(parseRouterConfig(routerWith({}, { max_wasm_mb: 40 })).max_wasm_mb).toBe(40);
+    for (const bad of [0, 1001, 1.5]) {
+      expect(() => parseRouterConfig(routerWith({}, { max_wasm_mb: bad }))).toThrow(ConfigError);
+    }
     const twice = routerWith({}, { safety_categories: ["a", "a"] });
     expect(errorPath(() => parseRouterConfig(twice))).toBe("router.safety_categories[1]");
   });
