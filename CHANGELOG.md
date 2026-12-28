@@ -4,15 +4,19 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
-Draft for 0.5.0 (M5, classifier). Measured figures are added after the load runs (plan Task 7).
-
-### On main after the M5 code (for 0.6.0, M6)
+M6 (decide and health), in progress for 0.6.0.
 
 - **Breaking:** every tier needs a `capability` rank in config (a positive integer, unique, higher is more capable). Fix: add `capability: <n>` to each `router.tiers.<tier>`.
 - Tenant settings `prefer`, `min_tier` and `when_full`; reasons `NO_TIER_AT_MIN`, `NO_HEALTHY_TIER`, `POLICY_CHEAPEST`, `POLICY_CAPABLE`, `POLICY_TENANT_ORDER`, `SESSION_PIN` (ADRs 0023 and 0024; routing uses them from M6 Tasks 2 to 4).
 - **Changed defaults:** `decide` ranks tiers instead of taking the first one the data class lists: cheapest first for a simple request, most capable first for a complex one, or the tenant's `prefer`; `min_tier` sets a floor. To keep a class's listed order, set the tenant's `prefer` to that list. A complexity score of 1 now ranks as low. A budget downgrade picks the most capable tier that fits, not the costliest. Reason `STUB_DEFAULT_TIER` is gone.
 - Tier health: a tier that fails three times in a row is left out for 5 s, then tried with one request; its traffic moves only to a tier no costlier, or to the next in the tenant's `prefer` list (ADR 0023).
-- The quota slot is released before the model check. A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs.
+- A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs.
+
+## [0.5.0] - 2026-12-28
+
+M5, classifier: the router screens each request's text with the tenant's own detectors before it chooses a tier, so text a detector matches never reaches a tier its data class forbids. An optional model check after the answer raises flags for review. Released from the measured code (`cdb158a`), not from main, which already holds M6 work.
+
+Measured with 64 detectors per tenant and 1 KiB prompts at 50 requests a second (`docs/results/m5-baseline.md`): the router adds 31.64 to 32.89 ms at p95 on a priced tier (target 35 ms) and 18.18 to 18.86 ms on a free one (target 25 ms).
 
 ### Added
 
@@ -22,15 +26,19 @@ Draft for 0.5.0 (M5, classifier). Measured figures are added after the load runs
 - `apps/classifier`, the optional model check: after a sampled request's answer, the router sends its text to its region's classifier, which asks a self-hosted model yes/no questions and returns flags for review. Off by default; never changes routing; adds at most `classifier_timeout_ms` (500 ms) to the end of a sampled answer, never to the first byte (ADR 0022).
 - Log events `classified`, `safety_flagged`, `safety_blocked`, `model_checked`, `model_flagged`, `model_unavailable`, `classifier_breaker_open`, `classifier_breaker_closed`; metric labels `safety`, `screenFailure`, `modelFailure`; histograms `llm_router_scan_duration_milliseconds` and `llm_router_model_call_duration_milliseconds`.
 - The M5 exit proof and drills end to end, `scripts/classifier.sh`, `scripts/bench-m5.sh`, and runbook sections.
+- Results: `docs/results/m5-spike.md` and `docs/results/m5-baseline.md`.
 
 ### Changed
 
 - A data class that cannot be determined no longer means "never reaches a forbidden tier": it means screening failed, and the request gets the fallback class's tiers (ADR 0020, superseding part of ADR 0007). The fallback class must now allow at least one tier.
+- The quota slot is released before the model check, so a check does not hold in-flight capacity.
 
 ### Known limits
 
-- Detectors find only what they describe (about 31% of a synthetic private-data set and 5% of harmful messages in the M5 spike). A `flag` tenant can be evaded with text over the scan limit.
-- Detectors are compiled into the router's Wasm file: changing one means a rebuild, anyone who can read the file can read them, and each tenant with the maximum detector set adds about 20 to 25 MB to the file (measured in the dev stack).
+- Detectors find only what they describe. In the M5 spike, rules alone found 30.7% of a synthetic private-data set (3.3% of texts written to avoid them, 3.8% false alarms) and 4.8% of harmful messages in public sets (no false alarms). With the best model tested they found 62.3% (7.0% false alarms) and 51.5% (0.8%). Those are single runs on one test set, with spike rules that are not shipped. A `flag` tenant can be evaded with text over the scan limit.
+- Detectors are compiled into the router's Wasm file: changing one means a rebuild, anyone who can read the file can read them, and each tenant with the maximum detector set adds about 46 MB to the file (the dev stack's file, with two such tenants, was 111.2 MB in the load runs).
+- Larger prompts have no latency target and cost more: up to 92.25 ms added at p95 at 64 KiB on a priced tier.
+- The model check's load runs used a fake model, and prompts over 8,192 bytes never reach the model. Start-up time against tenant count and prompts over 64 KiB were not measured.
 
 ## [0.4.1] - 2026-12-17
 
