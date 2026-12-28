@@ -1056,6 +1056,21 @@ describe("the model check after the answer (M5 plan D7; ADR 0022)", () => {
     expect(settlesBefore).toBe(1);
   });
 
+  it("releases the quota slot before the check, so the check does not hold in-flight capacity (M6 Task 0a)", async () => {
+    let releasesBefore = -1;
+    const s = setup({
+      config: on(),
+      classify: () => {
+        releasesBefore = s.redis.releases.length;
+        return flags([]);
+      },
+    });
+    await run(s);
+    expect(s.classifierCalls).toHaveLength(1);
+    expect(releasesBefore).toBe(1);
+    expect(s.redis.releases).toHaveLength(1);
+  });
+
   it("skips the check when the settle timed out, so two calls are never in flight (ADR 0022)", async () => {
     const timedOut = setup({
       config: on(),
