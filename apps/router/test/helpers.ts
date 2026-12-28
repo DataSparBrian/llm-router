@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createHealth } from "../src/health.ts";
 import { parseRouterConfig, type RouterConfig } from "@llm-router/contracts";
 import { stringify, parse } from "yaml";
 import { createLogger } from "@llm-router/contracts";
@@ -246,4 +247,9 @@ export const DEPS: PipelineDeps = {
   quota: quotaDeps(),
   ledger: ledgerDeps(),
   screen: screenDeps(),
+  health: createHealth(
+    new MemoryStore(),
+    { failureThreshold: 3, openMs: 5000, probeClaimMs: 12_000 },
+    () => 0,
+  ),
 };

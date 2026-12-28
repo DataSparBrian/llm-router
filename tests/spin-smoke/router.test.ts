@@ -297,6 +297,44 @@ describe("router in front of the gateway under Spin", () => {
     classifier.set({ delayMs: 0 });
   });
 
+  // M6 Task 2: a tier down under Spin. The router's breaker store is its own (ownStores).
+  it("takes a failing tier out after three failures, refuses while nothing is left, and puts it back after one probe", async () => {
+    const modelFault = (status: number) =>
+      fetch(`${mock.url}/__control/model-fault`, {
+        method: "POST",
+        body: JSON.stringify({ model: "small-model", status }),
+      });
+    await modelFault(503);
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        const failed = await chat({ stream: true });
+        expect(failed.status).toBe(502);
+        expect(failed.headers.get("x-llm-router-reason")).toBe("UPSTREAM_ERROR");
+      }
+      // The stack's restricted class allows only small, so with small out nothing is left: the
+      // router refuses without calling the gateway. (A move to a tier no costlier is in the
+      // handler tests and the M6 integration test.)
+      const stats = async () =>
+        ((await (await fetch(`${mock.url}/__control/stats`)).json()) as { chat_requests: number })
+          .chat_requests;
+      const before = await stats();
+      const refused = await chat({ stream: true });
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("x-llm-router-reason")).toBe("NO_HEALTHY_TIER");
+      expect(refused.headers.get("retry-after")).toBe("5");
+      expect(await stats()).toBe(before);
+    } finally {
+      await modelFault(0);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5_200));
+    const probe = await chat({ stream: true });
+    expect(probe.headers.get("x-llm-router-tier")).toBe("small");
+    await probe.text();
+    const lines = readFileSync(router.logFile, "utf8");
+    expect(lines).toContain('"event":"tier_breaker_open"');
+    expect(lines).toContain('"event":"tier_breaker_closed"');
+  }, 20_000);
+
   it("writes prompt-free, password-free logs in both apps", async () => {
     await router.stop();
     await gateway.stop();

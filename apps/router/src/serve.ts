@@ -34,6 +34,16 @@ export type AssertionSigning = { kid: string; key: CryptoKey; audience: string; 
 export type Usage = { input: number; output: number };
 export type RequestEnd = { forwarded: boolean; completed: boolean; usage?: Usage };
 
+// What the gateway's answer says about the tier's and the gateway's health (M6 plan D2), told once
+// per request when its headers arrive: ok (2xx); upstream (the gateway's own UPSTREAM_ERROR, with
+// its failure class or null); unreachable (no connection, or no headers or answer within the
+// router's timeouts, which are longer than the gateway's); other (any other gateway failure).
+export type GatewayAnswer =
+  | { kind: "ok" }
+  | { kind: "upstream"; upstream: string | null }
+  | { kind: "unreachable" }
+  | { kind: "other" };
+
 export type ServeDeps = {
   gatewayOrigin: string;
   assertion: AssertionSigning;
@@ -45,7 +55,24 @@ export type ServeDeps = {
   // returned, or, for a stream, after its last event is enqueued and before the stream closes.
   // Settles the reservation and releases the quota slot (ADR 0018, ADR 0019).
   onFinished?: (end: RequestEnd) => Promise<void>;
+  onGatewayAnswer?: (answer: GatewayAnswer) => void;
 };
+
+// Tells deps.onGatewayAnswer at most once.
+function answerOnce(deps: ServeDeps): (answer: GatewayAnswer) => void {
+  let told = false;
+  return (answer) => {
+    if (told) return;
+    told = true;
+    deps.onGatewayAnswer?.(answer);
+  };
+}
+
+function failedAnswer(response: Response): GatewayAnswer {
+  return reasonForGatewayStatus(response) === "UPSTREAM_ERROR"
+    ? { kind: "upstream", upstream: response.headers.get(HEADER.upstream) }
+    : { kind: "other" };
+}
 
 const encoder = new TextEncoder();
 
@@ -159,24 +186,30 @@ async function serveStream(
   deps: ServeDeps,
   pending: Promise<Response>,
 ): Promise<Response> {
+  const tell = answerOnce(deps);
   let response: Response | typeof TIMED_OUT;
   try {
     response = await withDeadline(pending, deps.timeouts.headersMs);
   } catch (error) {
+    tell({ kind: "unreachable" });
     return failure(input, deps, "GATEWAY_UNAVAILABLE", forwardedAfterError(error));
   }
   if (response === TIMED_OUT) {
+    tell({ kind: "unreachable" });
     discardWhenLate(pending);
     return failure(input, deps, "GATEWAY_UNAVAILABLE", true);
   }
   if (!response.ok) {
+    tell(failedAnswer(response));
     discard(response);
     return failure(input, deps, reasonForGatewayStatus(response), forwardedAfterStatus(response));
   }
   if (response.body === null || !isEventStream(response.headers.get("content-type"))) {
+    tell({ kind: "other" });
     discard(response);
     return failure(input, deps, "GATEWAY_ERROR", true);
   }
+  tell({ kind: "ok" });
 
   // The provider's usage arrives in a final chunk with no choices (the router always asks for it,
   // plan D6); that chunk is removed unless the client asked for usage itself.
@@ -239,13 +272,18 @@ async function serveStream(
   });
 }
 
-async function readComplete(pending: Promise<Response>): Promise<Outcome> {
+async function readComplete(
+  pending: Promise<Response>,
+  tell: (answer: GatewayAnswer) => void,
+): Promise<Outcome> {
   let response: Response;
   try {
     response = await pending;
   } catch (error) {
+    tell({ kind: "unreachable" });
     return { ok: false, reason: "GATEWAY_UNAVAILABLE", forwarded: forwardedAfterError(error) };
   }
+  tell(response.ok ? { kind: "ok" } : failedAnswer(response));
   if (!response.ok) {
     discard(response);
     return {
@@ -278,8 +316,10 @@ async function serveComplete(
   deps: ServeDeps,
   pending: Promise<Response>,
 ): Promise<Response> {
-  const outcome = await withDeadline(readComplete(pending), deps.timeouts.totalMs);
+  const tell = answerOnce(deps);
+  const outcome = await withDeadline(readComplete(pending, tell), deps.timeouts.totalMs);
   if (outcome === TIMED_OUT) {
+    tell({ kind: "unreachable" }); // only if no headers came: the gateway's own deadline is shorter
     // The late body is being read by text(), which locks it; it ends with the instance.
     return failure(input, deps, "GATEWAY_UNAVAILABLE", true);
   }

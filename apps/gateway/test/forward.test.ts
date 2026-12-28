@@ -213,6 +213,59 @@ describe("forward", () => {
     expect(text).not.toContain("[DONE]");
   });
 
+  describe("the failure class for the router's tier health (M6 plan D2, ADR 0023)", () => {
+    const upstream = (response: Response) => response.headers.get("x-llm-router-upstream");
+    for (const stream of [true, false]) {
+      it(`${stream ? "stream" : "stream:false"}: 5xx is server, 429 rate, other non-2xx client`, async () => {
+        for (const [status, expected] of [
+          [500, "server"],
+          [503, "server"],
+          [429, "rate"],
+          [400, "client"],
+          [401, "client"],
+          [404, "client"],
+          [413, "client"],
+        ] as const) {
+          const { deps } = setup({ respond: () => Promise.resolve(new Response("x", { status })) });
+          const response = await forward(input("small", { stream }), deps);
+          expect(response.status, String(status)).toBe(502);
+          expect(upstream(response), String(status)).toBe(expected);
+        }
+      });
+
+      it(`${stream ? "stream" : "stream:false"}: no connection is connect, no headers in time is timeout`, async () => {
+        const refused = setup({
+          respond: () => Promise.reject(new TypeError("connection refused")),
+        });
+        expect(upstream(await forward(input("small", { stream }), refused.deps))).toBe("connect");
+        const silent = setup({
+          respond: () => new Promise<Response>(() => undefined),
+          timeouts: { headersMs: 30 },
+        });
+        const started = Date.now();
+        expect(upstream(await forward(input("small", { stream }), silent.deps))).toBe("timeout");
+        expect(Date.now() - started).toBeLessThan(1000);
+      });
+    }
+
+    it("a stream answered 200 with something other than an event stream is server", async () => {
+      const { deps } = setup({ respond: () => Promise.resolve(Response.json({ choices: [] })) });
+      expect(upstream(await forward(input("small"), deps))).toBe("server");
+    });
+
+    it("a failure after the provider's headers carries no class: it does not count", async () => {
+      const { deps } = setup({ respond: () => Promise.resolve(new Response('{"id":')) });
+      const response = await forward(input("small", { stream: false }), deps);
+      expect(response.status).toBe(502);
+      expect(upstream(response)).toBeNull();
+    });
+
+    it("a success carries no class", async () => {
+      const { deps } = setup({});
+      expect(upstream(await forward(input("small"), deps))).toBeNull();
+    });
+  });
+
   describe("stream:false", () => {
     const complete = { id: "x", choices: [{ message: { role: "assistant", content: "hi" } }] };
 
