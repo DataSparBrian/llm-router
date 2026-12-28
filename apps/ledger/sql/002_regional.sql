@@ -14,6 +14,10 @@ CREATE TABLE ledger.balances (
   spent bigint NOT NULL DEFAULT 0 CHECK (spent >= 0),
   policy text NOT NULL DEFAULT 'stop' CHECK (policy IN ('stop', 'downgrade', 'overage')),
   overage boolean NOT NULL DEFAULT false,
+  -- Until when the global ledger is known to have nothing left for this tenant and month (its
+  -- last grant left 0), so a short reserve answers exhausted without asking it again (M6 plan
+  -- Task 0b). Keyed by month, so it never carries into the next one.
+  global_empty_until timestamptz,
   PRIMARY KEY (tenant, month)
 );
 
@@ -108,19 +112,49 @@ CREATE FUNCTION ledger.ledger_reserve(
   AS $$ SELECT * FROM ledger.ledger_reserve_at(p_tenant, p_key, p_amount, p_hold_ms, now()) $$;
 
 -- Adopt a grant reply: the lease becomes the region's running total, never lower, so a lost or
--- repeated reply is harmless. Policy and the overage flag come only from a reply at least as new.
-CREATE FUNCTION ledger.ledger_set_lease(
-  p_tenant text, p_month text, p_region_total bigint, p_policy text, p_overage boolean
+-- repeated reply is harmless. Policy, the overage flag and what the global ledger had left come
+-- only from a reply at least as new. A reply that left nothing marks the global ledger empty for
+-- 5 seconds; one that left something clears the mark.
+CREATE FUNCTION ledger.ledger_set_lease_at(
+  p_tenant text, p_month text, p_region_total bigint, p_policy text, p_overage boolean,
+  p_global_left bigint, p_now timestamptz
 ) RETURNS void
   LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, ledger
 AS $$
-  INSERT INTO ledger.balances AS b (tenant, month, lease, policy, overage)
-    VALUES (p_tenant, p_month, p_region_total, p_policy, p_overage)
+  INSERT INTO ledger.balances AS b (tenant, month, lease, policy, overage, global_empty_until)
+    VALUES (p_tenant, p_month, p_region_total, p_policy, p_overage,
+            CASE WHEN p_global_left <= 0 THEN p_now + interval '5 seconds' END)
     ON CONFLICT (tenant, month) DO UPDATE SET
       lease = greatest(b.lease, excluded.lease),
       policy = CASE WHEN excluded.lease >= b.lease THEN excluded.policy ELSE b.policy END,
-      overage = CASE WHEN excluded.lease >= b.lease THEN excluded.overage ELSE b.overage END
+      overage = CASE WHEN excluded.lease >= b.lease THEN excluded.overage ELSE b.overage END,
+      global_empty_until = CASE WHEN excluded.lease >= b.lease
+        THEN excluded.global_empty_until ELSE b.global_empty_until END
 $$;
+
+CREATE FUNCTION ledger.ledger_set_lease(
+  p_tenant text, p_month text, p_region_total bigint, p_policy text, p_overage boolean,
+  p_global_left bigint
+) RETURNS void
+  LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, ledger
+  AS $$
+    SELECT ledger.ledger_set_lease_at(
+      p_tenant, p_month, p_region_total, p_policy, p_overage, p_global_left, now())
+  $$;
+
+-- The lease's policy while the global ledger is known to have nothing left for the tenant and
+-- month; NULL otherwise.
+CREATE FUNCTION ledger.ledger_known_empty_at(p_tenant text, p_month text, p_now timestamptz)
+  RETURNS text
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, ledger
+AS $$
+  SELECT b.policy FROM ledger.balances b
+    WHERE b.tenant = p_tenant AND b.month = p_month AND b.global_empty_until > p_now
+$$;
+
+CREATE FUNCTION ledger.ledger_known_empty(p_tenant text, p_month text) RETURNS text
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, ledger
+  AS $$ SELECT ledger.ledger_known_empty_at(p_tenant, p_month, now()) $$;
 
 -- Settle p_key at p_actual (0 cancels) into the month it was reserved in. Returns what is now
 -- charged for it. A held reservation releases its hold and charges the actual, in full even above
@@ -230,7 +264,8 @@ $$;
 
 GRANT EXECUTE ON FUNCTION
   ledger.ledger_reserve(text, text, bigint, integer),
-  ledger.ledger_set_lease(text, text, bigint, text, boolean),
+  ledger.ledger_set_lease(text, text, bigint, text, boolean, bigint),
+  ledger.ledger_known_empty(text, text),
   ledger.ledger_settle(text, text, bigint),
   ledger.ledger_expire(integer),
   ledger.ledger_spend(text, text)

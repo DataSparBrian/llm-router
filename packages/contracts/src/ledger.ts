@@ -74,12 +74,15 @@ export const GrantRequestSchema = z.strictObject({
 
 // regionTotalMicro is everything granted to that region for the tenant and month so far; the
 // region sets its lease to it, never lower, so a lost or repeated reply is harmless (plan D8).
+// globalLeftMicro is what remains for every region after this grant; 0 means the month is used
+// up, and the region stops asking for 5 seconds (M6 plan Task 0b).
 export const GrantResponseSchema = z.discriminatedUnion("outcome", [
   z.strictObject({
     outcome: z.literal("granted"),
     regionTotalMicro: micro,
     policy: z.enum(EXHAUSTION_POLICIES),
     overage: z.boolean(),
+    globalLeftMicro: micro,
   }),
   z.strictObject({ outcome: z.literal("missing") }),
 ]);

@@ -1,6 +1,6 @@
 # ADR 0019: The budget ledger is PostgreSQL behind a ledger service, with regional leases
 
-Status: Accepted
+Status: Accepted; extended by the M6 plan, Task 0b (a grant reply says what the global ledger has left; at 0 a region stops asking for 5 seconds)
 Date: 2026-12-17
 Settles: the ledger store left open by ADR 0006
 

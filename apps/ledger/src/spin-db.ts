@@ -100,15 +100,25 @@ export function regionalDb(address: string): RegionalDb {
       } else throw new DbError("defect", "unexpected outcome");
       return Promise.resolve(result);
     },
-    setLease: (tenant, month, regionTotal, leasePolicy, overage) => {
-      query(address, "SELECT ledger.ledger_set_lease($1, $2, $3, $4, $5)", [
+    setLease: (tenant, month, regionTotal, leasePolicy, overage, globalLeft) => {
+      query(address, "SELECT ledger.ledger_set_lease($1, $2, $3, $4, $5, $6)", [
         text(tenant),
         text(month),
         int64(regionTotal),
         text(leasePolicy),
         bool(overage),
+        int64(globalLeft),
       ]);
       return Promise.resolve();
+    },
+    knownEmpty: (tenant, month) => {
+      const row = first(
+        query(address, "SELECT ledger.ledger_known_empty($1, $2) AS policy", [
+          text(tenant),
+          text(month),
+        ]),
+      );
+      return Promise.resolve(row.policy === null ? null : policy(row.policy));
     },
     settle: (tenant, key, actual) => {
       const row = first(
@@ -164,6 +174,7 @@ export function globalDb(address: string): GlobalDb {
           regionTotal: safeNumber(row.region_total),
           policy: policy(row.policy),
           overage: row.overage === true,
+          globalLeft: safeNumber(row.global_left),
         };
       } else if (outcome === "missing" || outcome === "closed") result = { outcome };
       else throw new DbError("defect", "unexpected outcome");

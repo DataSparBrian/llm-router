@@ -9,11 +9,14 @@ const MID_MONTH = "'2026-12-15 12:00:00+00'";
 const KEY = randomUUID(); // generated, so no secret-shaped literal is committed
 const key = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-const lease = (tenant: string, total: number, month = "2026-12") =>
+// globalLeft: what the global ledger had left after the grant; 0 marks it empty for 5 s.
+const lease = (tenant: string, total: number, month = "2026-12", globalLeft = 1, at = MID_MONTH) =>
   value(
     DB,
-    `SELECT ledger.ledger_set_lease('${tenant}', '${month}', ${String(total)}, 'stop', false)`,
+    `SELECT ledger.ledger_set_lease_at('${tenant}', '${month}', ${String(total)}, 'stop', false, ${String(globalLeft)}, ${at})`,
   );
+const knownEmpty = (tenant: string, month: string, at: string) =>
+  value(DB, `SELECT ledger.ledger_known_empty_at('${tenant}', '${month}', ${at})`);
 const reserve = (tenant: string, k: string, amount: number, at = MID_MONTH, holdMs = 60_000) =>
   rows(
     DB,
@@ -82,7 +85,7 @@ describe("reserve", () => {
   });
 
   test("a reservation against an overage lease reports overage", () => {
-    value(DB, "SELECT ledger.ledger_set_lease('o', '2026-12', 100, 'overage', true)");
+    value(DB, "SELECT ledger.ledger_set_lease('o', '2026-12', 100, 'overage', true, 1)");
     expect(reserve("o", key(1), 5)?.[0]).toBe("overage");
     expect(reserve("o", key(1), 5)?.[0]).toBe("overage");
   });
@@ -94,11 +97,11 @@ describe("leases", () => {
     lease("t", 500);
     lease("t", 300);
     expect(balance("t")).toEqual([500, 0, 0]);
-    value(DB, "SELECT ledger.ledger_set_lease('t', '2026-12', 300, 'downgrade', true)");
+    value(DB, "SELECT ledger.ledger_set_lease('t', '2026-12', 300, 'downgrade', true, 1)");
     expect(
       value(DB, "SELECT policy || overage::text FROM ledger.balances WHERE tenant = 't'"),
     ).toBe("stopfalse");
-    value(DB, "SELECT ledger.ledger_set_lease('t', '2026-12', 600, 'downgrade', false)");
+    value(DB, "SELECT ledger.ledger_set_lease('t', '2026-12', 600, 'downgrade', false, 1)");
     expect(value(DB, "SELECT lease || policy FROM ledger.balances WHERE tenant = 't'")).toBe(
       "600downgrade",
     );
@@ -199,7 +202,7 @@ describe("privileges", () => {
   test("the regional role runs the service functions but not the test variants", () => {
     const month = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM')";
     expect(
-      asLedger("regionA", `SELECT ledger.ledger_set_lease('p', ${month}, 10, 'stop', false)`)
+      asLedger("regionA", `SELECT ledger.ledger_set_lease('p', ${month}, 10, 'stop', false, 1)`)
         .status,
     ).toBe(0);
     expect(
@@ -211,8 +214,11 @@ describe("privileges", () => {
       asLedger("regionA", "SELECT granted, held, spent FROM ledger.ledger_spend('p', NULL)").output,
     ).toBe("10|0|3");
     expect(asLedger("regionA", "SELECT ledger.ledger_expire(10)").status).toBe(0);
+    expect(asLedger("regionA", `SELECT ledger.ledger_known_empty('p', ${month})`).status).toBe(0);
     for (const call of [
       `SELECT ledger.ledger_reserve_at('p', '${KEY}', 5, 1000, now())`,
+      "SELECT ledger.ledger_set_lease_at('p', '2026-12', 10, 'stop', false, 1, now())",
+      "SELECT ledger.ledger_known_empty_at('p', '2026-12', now())",
       "SELECT ledger.ledger_expire_at(10, now())",
       "SELECT ledger.month_of(now())",
     ]) {
@@ -224,5 +230,33 @@ describe("privileges", () => {
     expect(
       asLedger("regionA", "SELECT ledger.ledger_set_budget('p', 10, 'stop', NULL)").output,
     ).toMatch(/function ledger.ledger_set_budget.* does not exist/u);
+  });
+});
+
+describe("a global ledger known to have nothing left (M6 plan Task 0b)", () => {
+  test("a grant that leaves nothing is remembered for 5 s, with the lease's policy", () => {
+    lease("t", 100, "2026-12", 0);
+    expect(knownEmpty("t", "2026-12", "'2026-12-15 12:00:04+00'")).toBe("stop");
+    expect(knownEmpty("t", "2026-12", "'2026-12-15 12:00:06+00'")).toBe("");
+  });
+
+  test("not remembered when something was left, for another month, or for another tenant", () => {
+    lease("t", 100, "2026-12", 1);
+    expect(knownEmpty("t", "2026-12", MID_MONTH)).toBe("");
+    lease("u", 100, "2026-12", 0);
+    expect(knownEmpty("u", "2027-01", MID_MONTH)).toBe("");
+    expect(knownEmpty("v", "2026-12", MID_MONTH)).toBe("");
+  });
+
+  test("a later grant with something left clears it", () => {
+    lease("t", 100, "2026-12", 0);
+    lease("t", 150, "2026-12", 50, "'2026-12-15 12:00:01+00'");
+    expect(knownEmpty("t", "2026-12", "'2026-12-15 12:00:02+00'")).toBe("");
+  });
+
+  test("a stale reply (a lower total) changes nothing", () => {
+    lease("t", 150, "2026-12", 0);
+    lease("t", 100, "2026-12", 50, "'2026-12-15 12:00:01+00'");
+    expect(knownEmpty("t", "2026-12", "'2026-12-15 12:00:02+00'")).toBe("stop");
   });
 });

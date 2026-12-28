@@ -73,7 +73,8 @@ describe("reserve", () => {
     expect(stack.global.calls).toEqual(["grant region-a tenant-a 2026-12 30 50000"]);
     expect(stack.regional.calls).toEqual([
       "reserve tenant-a 50 60000",
-      "lease tenant-a 2026-12 500 stop false",
+      "known tenant-a 2026-12",
+      "lease tenant-a 2026-12 500 stop false 400",
       "reserve tenant-a 50 60000",
     ]);
     for (const events of [stack.events(), stack.globalEvents()]) {
@@ -87,13 +88,14 @@ describe("reserve", () => {
       regionTotal: 900,
       policy: "overage",
       overage: true,
+      globalLeft: 10,
     });
     const response = await handleRequest(
       await signed("POST", "/v1/reservations", RESERVE, "ledger"),
       stack.deps,
     );
     expect(await json(response)).toEqual({ outcome: "overage", month: "2026-12" });
-    expect(stack.regional.calls[1]).toBe("lease tenant-a 2026-12 900 overage true");
+    expect(stack.regional.calls[2]).toBe("lease tenant-a 2026-12 900 overage true 10");
   });
 
   test("still short after a grant: exhausted with the tenant's policy, 200", async () => {
@@ -107,6 +109,7 @@ describe("reserve", () => {
         regionTotal: 500,
         policy,
         overage: false,
+        globalLeft: 0,
       });
       const response = await handleRequest(
         await signed("POST", "/v1/reservations", RESERVE, "ledger"),
@@ -119,6 +122,43 @@ describe("reserve", () => {
         availableMicro: 7,
       });
       expect(stack.events().map((e) => e.event)).toContain("budget_exhausted");
+    }
+  });
+
+  test("a grant that leaves the month used up says so, and the region marks it (M6 Task 0b)", async () => {
+    const stack = regionalWithGlobal([SHORT, SHORT], {
+      outcome: "granted",
+      regionTotal: 500,
+      policy: "downgrade",
+      overage: false,
+      globalLeft: 0,
+    });
+    await handleRequest(await signed("POST", "/v1/reservations", RESERVE, "ledger"), stack.deps);
+    expect(stack.regional.calls).toContain("lease tenant-a 2026-12 500 downgrade false 0");
+  });
+
+  test("while the global ledger is known empty, a short reserve is exhausted without asking it", async () => {
+    for (const [policy, expected] of [
+      ["downgrade", "downgrade"],
+      ["stop", "stop"],
+      ["overage", "stop"],
+    ] as const) {
+      const regional = fakeRegional([SHORT], policy);
+      const fetch = (() =>
+        Promise.reject(new Error("must not be called"))) as typeof globalThis.fetch;
+      const { log, events } = captureLog();
+      const response = await handleRequest(
+        await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+        deps(REGIONAL_VARIABLES, { regional: regional.db, fetch, log }),
+      );
+      expect(response.status, policy).toBe(200);
+      expect(await json(response)).toEqual({
+        outcome: "exhausted",
+        policy: expected,
+        availableMicro: 20,
+      });
+      expect(regional.calls).toEqual(["reserve tenant-a 50 60000", "known tenant-a 2026-12"]);
+      expect(events().map((e) => e.event)).toContain("budget_exhausted");
     }
   });
 

@@ -27,6 +27,7 @@ export async function grant(request: GrantRequest, deps: GlobalDeps): Promise<Ou
       regionTotalMicro: row.regionTotal,
       policy: row.policy,
       overage: row.overage,
+      globalLeftMicro: row.globalLeft,
     },
   };
 }
