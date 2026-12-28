@@ -2,7 +2,7 @@
 // budget in this region's ledger. A free tier (both prices 0) makes no ledger call. A ledger that
 // cannot be reached refuses the paid request 503 BUDGET_UNAVAILABLE (fail closed, ADR 0006); a
 // tenant with nothing left is refused 402 BUDGET_EXHAUSTED, or, on the downgrade policy, moved to
-// the costliest allowed tier that still fits (plan D2).
+// the most capable tier decide kept that still fits (ADR 0024).
 import {
   TOKENS_PER_MESSAGE,
   isFreeTier,
@@ -31,6 +31,18 @@ export function outputCap(body: ChatRequest, fallback: number): number {
   return caps.length === 0 ? fallback : Math.max(...caps);
 }
 
+// How capable a tier is (ADR 0024); 0, below every configured rank, for one that is not configured.
+export function capabilityOf(config: RouterConfig, tier: string): number {
+  return tierRow(config, tier)?.capability ?? 0;
+}
+
+// UTF-8 bytes of all message content. A caller that prices several tiers counts them once.
+export function messageBytes(body: ChatRequest): number {
+  let bytes = 0;
+  for (const message of body.messages) bytes += encoder.encode(message.content).length;
+  return bytes;
+}
+
 // Worst-case cost of the request on a tier (plan D5): input = UTF-8 bytes of all message content
 // + 8 per message + the tier's reserve_overhead_tokens; output = the request's cap. 0 for a free
 // tier; undefined for a tier that is not configured or a cost that is not a safe integer.
@@ -38,13 +50,13 @@ export function worstCaseFor(
   config: RouterConfig,
   tier: string,
   body: ChatRequest,
+  bytes?: number, // messageBytes(body), if already counted
 ): number | undefined {
   const row = tierRow(config, tier);
   if (row === undefined) return undefined;
   if (isFreeTier(row)) return 0;
-  let bytes = 0;
-  for (const message of body.messages) bytes += encoder.encode(message.content).length;
-  const input = bytes + TOKENS_PER_MESSAGE * body.messages.length + row.reserve_overhead_tokens;
+  const content = bytes ?? messageBytes(body);
+  const input = content + TOKENS_PER_MESSAGE * body.messages.length + row.reserve_overhead_tokens;
   return worstCaseMicro(row, input, outputCap(body, config.quotas.default_output_tokens));
 }
 
@@ -157,11 +169,13 @@ export const budget: Stage = async (ctx, deps) => {
   if (reply.outcome !== "exhausted") return reserved(decision.tier, undefined, one, reply.outcome);
   if (reply.policy === "stop") return refused("budget_exhausted", decision.tier);
 
-  // Downgrade: the costliest allowed tier that fits what the region can still reserve.
+  // Downgrade: the most capable tier decide kept that fits what the region can still reserve.
   const candidates: TierCost[] = [];
+  const bytes = messageBytes(ctx.body);
   for (const tier of ctx.allowedTiers ?? []) {
-    const costMicro = worstCaseFor(config, tier, ctx.body);
-    if (costMicro !== undefined) candidates.push({ tier, costMicro });
+    const costMicro = worstCaseFor(config, tier, ctx.body, bytes);
+    if (costMicro === undefined) continue;
+    candidates.push({ tier, costMicro, capability: capabilityOf(config, tier) });
   }
   const pick = pickDowngrade(candidates, reply.availableMicro, decision.tier);
   if (pick === undefined) return refused("budget_exhausted", decision.tier);

@@ -68,7 +68,7 @@ curl -sN localhost:3000/v1/chat/completions \
   -d '{"messages":[{"role":"user","content":"hello"}],"stream":true}'
 ```
 
-Expect five `data:` chunks and `data: [DONE]`, with headers `x-request-id`, `x-llm-router-tier: small` and `x-llm-router-reason: STUB_DEFAULT_TIER` (add `-i` to see them).
+Expect five `data:` chunks and `data: [DONE]`, with headers `x-request-id`, `x-llm-router-tier: small` and `x-llm-router-reason: POLICY_CHEAPEST` (add `-i` to see them).
 
 ## View a trace by id
 

@@ -32,7 +32,7 @@ paths:
         "200":
           description: >-
             Streamed (text/event-stream) or complete (application/json) answer. A stream that fails after it starts ends with one SSE error event, `data: {"error":{...}}`, instead of `data: [DONE]`: UPSTREAM_ERROR when the provider failed, GATEWAY_UNAVAILABLE when the gateway stream broke or went idle. BUDGET_DOWNGRADED when the tenant's budget was exhausted and its policy moved the request to a cheaper tier, named in x-llm-router-tier.
-          x-reasons: [ STUB_DEFAULT_TIER, POLICY_CHEAPEST, POLICY_CAPABLE, POLICY_TENANT_ORDER, SESSION_PIN, BUDGET_DOWNGRADED ]
+          x-reasons: [ POLICY_CHEAPEST, POLICY_CAPABLE, POLICY_TENANT_ORDER, SESSION_PIN, BUDGET_DOWNGRADED ]
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"

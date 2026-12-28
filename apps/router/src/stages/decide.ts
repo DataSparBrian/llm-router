@@ -1,6 +1,7 @@
-import type { ChatRequest, RouterConfig } from "@llm-router/contracts";
+import type { RouterConfig } from "@llm-router/contracts";
 import type { Stage, StageResult } from "../pipeline.ts";
-import { worstCaseFor } from "./budget.ts";
+import { rankTiers, type RankedTier } from "../policy.ts";
+import { capabilityOf, messageBytes, worstCaseFor } from "./budget.ts";
 
 // A down tier's traffic waits this long before retrying (ADR 0023): its breaker's open time.
 export const NO_HEALTHY_TIER_RETRY_S = 5;
@@ -19,45 +20,60 @@ export function allowedTiers(config: RouterConfig, dataClasses: readonly string[
   return first.filter((tier) => others.every((list) => list.includes(tier)));
 }
 
-// The tiers no costlier for this request than first (ADR 0023, decision 3).
-function noCostlier(
-  tiers: readonly string[],
-  first: string,
-  config: RouterConfig,
-  body: ChatRequest,
-): string[] {
-  const cap = worstCaseFor(config, first, body) ?? Number.POSITIVE_INFINITY;
-  return tiers.filter(
-    (tier) => (worstCaseFor(config, tier, body) ?? Number.POSITIVE_INFINITY) <= cap,
-  );
+// The tiers at or above the tenant's floor (ADR 0024, decision 4).
+function atFloor(config: RouterConfig, tiers: readonly string[], minTier?: string): string[] {
+  if (minTier === undefined) return [...tiers];
+  const floor = capabilityOf(config, minTier);
+  return tiers.filter((tier) => capabilityOf(config, tier) >= floor);
 }
 
-// Phase 4, tier choice (M6 plan D1, D2; ADR 0023). Ranking is the data classes' order until M6
-// Task 3. Open tiers are removed. When the tier that ranks first is down, or its one probe was
-// just claimed by another request, only tiers no costlier for this request remain, so a provider
-// outage never bills a tenant more than its first choice would have. A half-open tier is a
-// candidate; the request it is chosen for claims its probe.
+// Phase 4, tier choice (M6 plan D1, D2, D5, D8; ADRs 0023 and 0024). In order: the tiers the data
+// classes allow, the tenant's floor, ranking, health. When the tier that ranks first is down, or
+// its one probe was just claimed by another request, only tiers no costlier for this request
+// remain, plus those the tenant's own list names, so a provider outage never bills a tenant more
+// than it agreed to. A half-open tier is a candidate; the request it is chosen for claims its probe.
 export const decide: Stage = (ctx, deps): Promise<StageResult> => {
-  const ranked = allowedTiers(deps.config, ctx.dataClasses ?? []);
-  const first = ranked[0];
-  if (first === undefined) return Promise.resolve({ ok: false, reason: "NO_ALLOWED_TIER" });
   const { config, health } = deps;
-  let candidates = ranked.filter((tier) => health.status(tier) !== "open");
-  if (candidates[0] !== first) candidates = noCostlier(candidates, first, config, ctx.body);
+  const byClass = allowedTiers(config, ctx.dataClasses ?? []);
+  if (byClass.length === 0) return Promise.resolve({ ok: false, reason: "NO_ALLOWED_TIER" });
+  const tenant = Object.hasOwn(config.tenants, ctx.tenantId)
+    ? config.tenants[ctx.tenantId]
+    : undefined;
+  const kept = atFloor(config, byClass, tenant?.min_tier);
+  if (kept.length === 0) return Promise.resolve({ ok: false, reason: "NO_TIER_AT_MIN" });
+
+  const bytes = messageBytes(ctx.body);
+  const priced = kept.map((tier) => ({
+    tier,
+    costMicro: worstCaseFor(config, tier, ctx.body, bytes) ?? Number.POSITIVE_INFINITY,
+    capability: capabilityOf(config, tier),
+  }));
+  const ranking = rankTiers(priced, ctx.complexity?.band ?? "low", tenant?.prefer);
+  const first = ranking.tiers[0];
+  const withoutFirst = (tiers: RankedTier[]) =>
+    tiers.filter(
+      ({ tier, costMicro }) =>
+        tier !== first?.tier &&
+        (ranking.isListed(tier) || costMicro <= (first?.costMicro ?? Number.POSITIVE_INFINITY)),
+    );
+
+  let candidates = ranking.tiers.filter(({ tier }) => health.status(tier) !== "open");
+  if (candidates[0] !== first) candidates = withoutFirst(candidates);
   while (candidates.length > 0) {
-    const [tier, ...rest] = candidates;
-    if (tier === undefined) break;
+    const [chosen, ...rest] = candidates;
+    if (chosen === undefined) break;
+    const { tier } = chosen;
     const probe = health.status(tier) === "half_open";
     if (probe && !health.claimProbe(tier)) {
-      candidates = tier === first ? noCostlier(rest, first, config, ctx.body) : rest;
+      candidates = chosen === first ? withoutFirst(rest) : rest;
       continue;
     }
     return Promise.resolve({
       ok: true,
       ctx: {
         ...ctx,
-        allowedTiers: candidates,
-        decision: { tier, reason: "STUB_DEFAULT_TIER" },
+        allowedTiers: candidates.map((candidate) => candidate.tier),
+        decision: { tier, reason: ranking.reasonFor(tier) },
         ...(probe ? { probe: true } : {}),
       },
     });

@@ -202,6 +202,21 @@ export const SCREENED_TENANTS = {
   "dev-tenant-internal": { baseline_data_class: "internal", detectors: [restrictedDetector] },
 };
 
+// Each tenant with a baseline class prefers that class's tiers in its order. By the default rule
+// simple requests go to the free tier (ADR 0024), and the tenants that test budgets and the priced
+// load runs would never reach the ledger.
+type TenantSettings = { baseline_data_class?: string; [setting: string]: unknown };
+
+function withTierOrder(tenants: Record<string, TenantSettings>): Record<string, TenantSettings> {
+  const classes: Record<string, string[]> = STACK_DATA_CLASSES;
+  return Object.fromEntries(
+    Object.entries(tenants).map(([name, tenant]) => {
+      const order = classes[tenant.baseline_data_class ?? ""];
+      return [name, order === undefined ? tenant : { ...tenant, prefer: [...order] }];
+    }),
+  );
+}
+
 export function stackConfig(
   exampleText: string,
   secrets: Record<string, string>,
@@ -219,7 +234,7 @@ export function stackConfig(
     };
   }
   document.setIn(["issuer", "clients"], clients);
-  document.setIn(["router", "tenants"], {
+  const tenants: Record<string, TenantSettings> = {
     ...TENANT_LIMITS,
     "dev-tenant-table": TABLE_TENANT_SETTINGS,
     ...SCREENED_TENANTS,
@@ -233,7 +248,8 @@ export function stackConfig(
       baseline_data_class: "free_first",
       detectors: loadDetectors(),
     },
-  });
+  };
+  document.setIn(["router", "tenants"], withTierOrder(tenants));
   document.setIn(["router", "data_classes"], STACK_DATA_CLASSES);
   const categories =
     (

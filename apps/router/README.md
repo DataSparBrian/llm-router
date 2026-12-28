@@ -9,7 +9,7 @@ flowchart LR
   A[gate<br/>admission] --> B[lookups<br/>tenant] --> C[judge<br/>data class] --> D[decide<br/>tier] --> F[budget<br/>reserve] --> E[serve<br/>call gateway, settle]
 ```
 
-`gate` admits or refuses each request by its lane and quotas (M3, below); `judge` screens its text with the tenant's detectors (M5, below); `decide` keeps the tiers every one of the request's classes allows and, until M6, picks the first (`STUB_DEFAULT_TIER`), or refuses with 503 `NO_ALLOWED_TIER`, which config validation makes unreachable; `budget` reserves the chosen tier's worst-case cost in the region's ledger (M4, below). `lookups` is still a stub that passes every request (ADR 0012).
+`gate` admits or refuses each request by its lane and quotas (M3, below); `judge` screens its text with the tenant's detectors (M5, below); `decide` chooses the tier (M6, below); `budget` reserves the chosen tier's worst-case cost in the region's ledger (M4, below). `lookups` is still a stub that passes every request (ADR 0012).
 
 ## Settings
 
@@ -58,13 +58,24 @@ Two defaults that tenants should know:
 - **A request without an output limit is capped at 1,024 tokens** (`router.quotas.default_output_tokens`): the router sets that limit on the request it forwards and charges it against the tenant's tokens per minute. A client that needs longer answers sets `max_tokens` (or `max_completion_tokens`) itself.
 - **429 and 503 refusals carry `Retry-After` and are safe to retry.** A client library that honours `Retry-After` waits that long instead of its own backoff, whatever the status code; 429 means the tenant's own limit, 503 `LOAD_SHED` means the site is full.
 
+## Tier choice
+
+`decide` narrows and orders the tiers in this order (ADRs 0023 and 0024); no step adds one:
+
+1. **Class.** Keep the tiers every one of the request's data classes allows. None left is 503 `NO_ALLOWED_TIER`, which config validation makes unreachable.
+2. **Floor.** With `router.tenants.<tenant>.min_tier` set, remove every tier with a lower `capability`, free tiers included. None left is 503 `NO_TIER_AT_MIN`.
+3. **Ranking.** Low complexity ranks the cheapest first, by the request's worst-case price (`POLICY_CHEAPEST`); high complexity ranks the most capable first (`POLICY_CAPABLE`). The score counts one point each for 2 KiB of message text, 8 KiB, six messages, and a fenced code block; two points or more is high. A tenant's `prefer` replaces that rule: `cheapest`, `capable`, or a list of tiers tried in its order (`POLICY_TENANT_ORDER`), with the tiers it leaves out ranked after it by the default rule.
+4. **Health.** Remove tiers whose breaker is open. If that removes the tier ranked first, only tiers that cost no more for this request remain, plus those the tenant's own `prefer` list names. None left is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`.
+
+By default a simple request therefore goes to a free tier when its class allows one. A tenant that wants a better answer sets `min_tier` or `prefer`.
+
 ## Budgets
 
-After `decide`, the `budget` stage prices the request on the chosen tier (`router.tiers.<tier>.price_in` and `price_out`, micro-units per million tokens): input is the UTF-8 bytes of the messages + 8 per message + `reserve_overhead_tokens`, output the request's cap. A free tier (both prices 0) makes no ledger call. Otherwise it reserves that worst case under a fresh key: `exhausted` with policy `stop`, or no budget, is 402 `BUDGET_EXHAUSTED`; with policy `downgrade` the request moves to the costliest allowed tier that still fits (reason `BUDGET_DOWNGRADED`); a ledger that does not answer within `ledger_timeout_ms` is 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2`, and three such failures open the `ledger` breaker for 5 s. Before the response ends (a stream: after its last event, before it closes) the reservation is settled at the provider's reported usage; a stream always asks the provider for usage and removes that chunk unless the client asked for it. Without usage the reserved amount is charged (`usage_missing`); a request the gateway never forwarded costs 0. The end-of-request quota call gives back the tokens admission charged but the request did not use.
+After `decide`, the `budget` stage prices the request on the chosen tier (`router.tiers.<tier>.price_in` and `price_out`, micro-units per million tokens): input is the UTF-8 bytes of the messages + 8 per message + `reserve_overhead_tokens`, output the request's cap. A free tier (both prices 0) makes no ledger call. Otherwise it reserves that worst case under a fresh key: `exhausted` with policy `stop`, or no budget, is 402 `BUDGET_EXHAUSTED`; with policy `downgrade` the request moves to the most capable tier `decide` kept that still fits (reason `BUDGET_DOWNGRADED`); a ledger that does not answer within `ledger_timeout_ms` is 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2`, and three such failures open the `ledger` breaker for 5 s. Before the response ends (a stream: after its last event, before it closes) the reservation is settled at the provider's reported usage; a stream always asks the provider for usage and removes that chunk unless the client asked for it. Without usage the reserved amount is charged (`usage_missing`); a request the gateway never forwarded costs 0. The end-of-request quota call gives back the tokens admission charged but the request did not use.
 
 ## Screening
 
-`judge` scans every string a client sends that is forwarded: the message contents joined by newlines, `user` and each `stop` string (not `model`, which the gateway replaces). It first folds full-width ASCII to ASCII and removes invisible and direction characters. The tenant's detectors (`router.tenants.<tenant>.detectors`: keyword phrases, patterns to a strict rule, and the builtins `payment_card`, `iban`, `private_key`, `email`) are compiled when the router is built (ADR 0021), so changing one means rebuilding and redeploying the router; anyone who can read the Wasm file can read them. The request's classes are the tenant's baseline (`baseline_data_class`, default the fallback class) plus each class a detector matched; `decide` keeps the baseline's tiers, in its order, that every class allows (ADR 0020).
+`judge` scans every string a client sends that is forwarded: the message contents joined by newlines, `user` and each `stop` string (not `model`, which the gateway replaces). It first folds full-width ASCII to ASCII and removes invisible and direction characters. The tenant's detectors (`router.tenants.<tenant>.detectors`: keyword phrases, patterns to a strict rule, and the builtins `payment_card`, `iban`, `private_key`, `email`) are compiled when the router is built (ADR 0021), so changing one means rebuilding and redeploying the router; anyone who can read the Wasm file can read them. The request's classes are the tenant's baseline (`baseline_data_class`, default the fallback class) plus each class a detector matched; `decide` keeps the tiers that every class allows (ADR 0020).
 
 What this does and does not do:
 

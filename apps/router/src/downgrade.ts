@@ -1,10 +1,10 @@
-// The downgrade pick (M4 plan D2): when a tenant on the downgrade policy has too little budget
-// left for the chosen tier, pick, among the tiers the request's data class allows, the one with the
-// highest worst-case cost that still fits what the region can reserve. A free tier always fits.
-// Ties go to the tier listed first. A pure function of its inputs, so a later milestone (M6) can
-// replace it without touching the budget stage.
+// The downgrade pick (M4 plan D2; order from ADR 0024, decision 5): when a tenant on the downgrade
+// policy has too little budget left for the chosen tier, pick, among the tiers decide kept, the
+// most capable one whose worst-case cost still fits what the region can reserve. A free tier
+// always fits. A pure function of its inputs.
 
-export type TierCost = { tier: string; costMicro: number }; // worst case; 0 for a free tier
+// costMicro: worst case, 0 for a free tier. capability: unique in config, higher is more capable.
+export type TierCost = { tier: string; costMicro: number; capability: number };
 
 export function pickDowngrade(
   candidates: readonly TierCost[],
@@ -14,7 +14,7 @@ export function pickDowngrade(
   let best: TierCost | undefined;
   for (const candidate of candidates) {
     if (candidate.tier === exclude || candidate.costMicro > availableMicro) continue;
-    if (best === undefined || candidate.costMicro > best.costMicro) best = candidate;
+    if (best === undefined || candidate.capability > best.capability) best = candidate;
   }
   return best;
 }

@@ -269,7 +269,7 @@ describe("calling the gateway", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("x-request-id")).toBe("client-id-0001");
     expect(response.headers.get("x-llm-router-tier")).toBe("small");
-    expect(response.headers.get("x-llm-router-reason")).toBe("STUB_DEFAULT_TIER");
+    expect(response.headers.get("x-llm-router-reason")).toBe("POLICY_TENANT_ORDER");
     expect(response.headers.get("content-type")).toBe("text/event-stream");
     expect(await readText(response.body)).toBe(SSE_OK.join(""));
     expect(calls[0]?.url).toBe("http://gateway.test:3001/v1/tiers/small/chat/completions");
@@ -302,7 +302,7 @@ describe("calling the gateway", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("application/json");
     expect(response.headers.get("x-llm-router-tier")).toBe("small");
-    expect(response.headers.get("x-llm-router-reason")).toBe("STUB_DEFAULT_TIER");
+    expect(response.headers.get("x-llm-router-reason")).toBe("POLICY_TENANT_ORDER");
     expect(await response.text()).toBe(answer);
   });
 
@@ -430,8 +430,12 @@ describe("logging", () => {
       safety: "clear",
       complexity: "low",
     });
-    expect(events()[3]).toMatchObject({ traceId, tier: "small", reason: "STUB_DEFAULT_TIER" });
-    expect(events()[7]).toMatchObject({ status: 200, tier: "small", reason: "STUB_DEFAULT_TIER" });
+    expect(events()[3]).toMatchObject({ traceId, tier: "small", reason: "POLICY_TENANT_ORDER" });
+    expect(events()[7]).toMatchObject({
+      status: 200,
+      tier: "small",
+      reason: "POLICY_TENANT_ORDER",
+    });
   });
 
   it("never logs the prompt on any path", async () => {
