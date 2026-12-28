@@ -6,6 +6,12 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 Draft for 0.5.0 (M5, classifier). Measured figures are added after the load runs (plan Task 7).
 
+### On main after the M5 code (for 0.6.0, M6)
+
+- **Breaking:** every tier needs a `capability` rank in config (a positive integer, unique, higher is more capable). Fix: add `capability: <n>` to each `router.tiers.<tier>`.
+- Tenant settings `prefer`, `min_tier` and `when_full`; reasons `NO_TIER_AT_MIN`, `NO_HEALTHY_TIER`, `POLICY_CHEAPEST`, `POLICY_CAPABLE`, `POLICY_TENANT_ORDER`, `SESSION_PIN` (ADRs 0023 and 0024; routing uses them from M6 Tasks 2 to 4).
+- The quota slot is released before the model check. A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs.
+
 ### Added
 
 - Tenant detectors in the router's `judge` stage (ADRs 0020 and 0021): keyword phrases, patterns to a strict rule checked and timed at build, and builtins for payment cards (Luhn), IBANs (checksum), private-key headers and email addresses. Each request's data classes are the tenant's baseline plus every class a detector matched; `decide` keeps only the tiers all of them allow. Text over 64 KiB, a scan past 50 ms, or an error gets the fallback class.
