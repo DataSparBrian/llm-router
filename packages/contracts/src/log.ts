@@ -117,6 +117,8 @@ export type LogFields = {
 
 export type Logger = {
   info(fields: LogFields): void;
+  // Expected limits that are not faults, such as text over max_scan_bytes (M6 plan Task 0d).
+  warn(fields: LogFields): void;
   error(fields: LogFields): void;
 };
 
@@ -144,7 +146,7 @@ function nameList(value: unknown): string[] | "invalid" {
 const isEvent = (value: unknown): value is LogEvent =>
   typeof value === "string" && (LOG_EVENTS as readonly string[]).includes(value);
 
-function safeLine(level: "info" | "error", fields: LogFields): Record<string, unknown> {
+function safeLine(level: "info" | "warn" | "error", fields: LogFields): Record<string, unknown> {
   const line: Record<string, unknown> = {
     time: new Date().toISOString(),
     level,
@@ -229,6 +231,9 @@ export function createLogger(write: (line: string) => void): Logger {
   return {
     info: (fields) => {
       write(JSON.stringify(safeLine("info", fields)));
+    },
+    warn: (fields) => {
+      write(JSON.stringify(safeLine("warn", fields)));
     },
     error: (fields) => {
       write(JSON.stringify(safeLine("error", fields)));

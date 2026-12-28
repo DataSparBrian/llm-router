@@ -134,6 +134,12 @@ describe("judge: screening failures (D10)", () => {
   it("text over max_scan_bytes gets the fallback class and is served, unless the tenant blocks", async () => {
     const flag = await judged(flagTenant, big);
     expect(flag.outcome.ok).toBe(true);
+    // A product limit, not a fault: logged as a warning (M6 plan Task 0d).
+    expect(flag.events()[0]).toMatchObject({
+      level: "warn",
+      event: "classified",
+      screenFailure: "oversize",
+    });
     expect(flag.ctx).toMatchObject({
       dataClasses: ["restricted"],
       dataClassSource: "fallback",

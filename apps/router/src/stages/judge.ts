@@ -111,7 +111,9 @@ export const judge: Stage = (ctx, deps) => {
       ? {}
       : { safetyCategories: [...next.safetyCategories], flagSource: "detector" as const }),
   };
+  // Text over max_scan_bytes is a product limit, not a fault: a warning (M6 plan Task 0d).
   if (next.screenFailure === undefined) log.info(fields);
+  else if (next.screenFailure === "oversize") log.warn(fields);
   else log.error(fields);
   if (next.safety === "flagged") log.info({ ...fields, event: "safety_flagged" });
   if (next.safety === "blocked") log.info({ ...fields, event: "safety_blocked" });
