@@ -158,3 +158,14 @@ test("the load tenants carry 64 detectors within D8's limits", () => {
   }
   expect(config.tenants["dev-tenant-load-free"]?.baseline_data_class).toBe("free_first");
 });
+
+test("each dev tenant with a baseline class prefers that class's tiers, in its order", () => {
+  // Otherwise the free tier ranks first for simple requests (ADR 0024), and the priced tenants
+  // would stop exercising the ledger.
+  const { tenants, data_classes: classes } = parseRouterConfig(stackConfig(example, {}));
+  const withBaseline = Object.values(tenants).filter((t) => t.baseline_data_class !== undefined);
+  expect(withBaseline.length).toBe(6);
+  for (const tenant of withBaseline) {
+    expect(tenant.prefer).toEqual(classes[tenant.baseline_data_class ?? ""]);
+  }
+});

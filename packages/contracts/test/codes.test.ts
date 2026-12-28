@@ -62,8 +62,8 @@ describe("reason codes", () => {
   });
 
   test("success reasons cannot be turned into error responses", () => {
-    // @ts-expect-error: STUB_DEFAULT_TIER is a 200 reason, not an error
-    expect(() => errorResponse("STUB_DEFAULT_TIER", "req-12345678")).toThrow();
+    // @ts-expect-error: POLICY_CHEAPEST is a 200 reason, not an error
+    expect(() => errorResponse("POLICY_CHEAPEST", "req-12345678")).toThrow();
   });
 
   test("every reason has a status, a fixed message and at least one app", () => {
@@ -82,7 +82,6 @@ describe("reason codes", () => {
       ]),
     );
     expect(table).toEqual({
-      STUB_DEFAULT_TIER: [200, "router", ""],
       FORWARDED: [200, "gateway", ""],
       INVALID_REQUEST: [400, "router+gateway+ledger+classifier", ""],
       NOT_FOUND: [404, "router+gateway+ledger+classifier", ""],

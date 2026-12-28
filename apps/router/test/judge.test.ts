@@ -100,7 +100,7 @@ describe("judge: classes (D1, D2)", () => {
       dataClassSource: "detector",
     });
     const decided = await decide(ctx, { ...DEPS, config: config(flagTenant) });
-    expect(decided.ok && decided.ctx.allowedTiers).toEqual(["small", "economy"]);
+    expect(decided.ok && decided.ctx.allowedTiers).toEqual(["economy", "small"]);
   });
 
   it("a prompt that says its text is public changes nothing", async () => {
@@ -231,7 +231,7 @@ describe("judge: safety actions (D4)", () => {
 describe("judge: complexity and logs", () => {
   it("records the complexity band", async () => {
     const { ctx } = await judged(flagTenant, "```\ncode\n```");
-    expect(ctx.complexity).toEqual({ band: "high", near: true });
+    expect(ctx.complexity).toEqual({ band: "low", near: true });
   });
 
   it("no log line carries request text, on any outcome", async () => {
@@ -279,6 +279,6 @@ describe("the pipeline with screening", () => {
       },
       { ...DEPS, config: cfg, screen: screenDeps(cfg) },
     );
-    expect(result.ok && result.ctx.allowedTiers).toEqual(["small", "economy"]);
+    expect(result.ok && result.ctx.allowedTiers).toEqual(["economy", "small"]);
   });
 });

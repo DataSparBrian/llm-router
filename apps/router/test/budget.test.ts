@@ -43,7 +43,7 @@ const decided = (tier: string, allowedTiers = ["small", "economy"]): RequestCont
   tenantId: "tenant-a",
   body: BODY,
   allowedTiers,
-  decision: { tier, reason: "STUB_DEFAULT_TIER" },
+  decision: { tier, reason: "POLICY_CHEAPEST" },
 });
 
 // small: 150,000 in / 600,000 out per million tokens, 256 overhead tokens (config/example.yaml).
@@ -143,7 +143,7 @@ describe("budget stage", () => {
     expect(ledger.reserves).toHaveLength(1);
   });
 
-  it("exhausted with downgrade: reserves the costliest tier that fits, under a new key", async () => {
+  it("exhausted with downgrade: reserves the most capable tier that fits, under a new key", async () => {
     const { deps, ledger } = setup();
     const config = deps.config;
     const tiers = ["frontier", "large", "small", "economy"];
@@ -246,18 +246,18 @@ describe("budget stage", () => {
   });
 });
 
-describe("pickDowngrade (plan D2)", () => {
+describe("pickDowngrade (ADR 0024, decision 5)", () => {
   const tiers = [
-    { tier: "frontier", costMicro: 9_000 },
-    { tier: "large", costMicro: 2_000 },
-    { tier: "medium", costMicro: 2_000 },
-    { tier: "small", costMicro: 500 },
-    { tier: "economy", costMicro: 0 },
+    { tier: "frontier", costMicro: 9_000, capability: 5 },
+    { tier: "large", costMicro: 2_000, capability: 3 },
+    { tier: "medium", costMicro: 1_500, capability: 4 },
+    { tier: "small", costMicro: 500, capability: 2 },
+    { tier: "economy", costMicro: 0, capability: 1 },
   ];
 
-  it("picks the costliest tier that fits, the first on a tie", () => {
-    expect(pickDowngrade(tiers, 2_500, "frontier")?.tier).toBe("large");
-    expect(pickDowngrade(tiers, 1_999, "frontier")?.tier).toBe("small");
+  it("picks the most capable tier that fits, not the costliest", () => {
+    expect(pickDowngrade(tiers, 2_500, "frontier")?.tier).toBe("medium");
+    expect(pickDowngrade(tiers, 1_499, "frontier")?.tier).toBe("small");
   });
 
   it("a free tier always fits; nothing fits without one", () => {
@@ -266,6 +266,7 @@ describe("pickDowngrade (plan D2)", () => {
   });
 
   it("never picks the tier that did not fit", () => {
-    expect(pickDowngrade([{ tier: "small", costMicro: 1 }], 10, "small")).toBeUndefined();
+    const small = { tier: "small", costMicro: 1, capability: 2 };
+    expect(pickDowngrade([small], 10, "small")).toBeUndefined();
   });
 });

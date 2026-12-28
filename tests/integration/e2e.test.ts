@@ -31,7 +31,7 @@ describe("end to end through router, gateway and mock provider", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("x-request-id")).toBe(COMPLETED_ID);
     expect(response.headers.get("x-llm-router-tier")).toBe("small");
-    expect(response.headers.get("x-llm-router-reason")).toBe("STUB_DEFAULT_TIER");
+    expect(response.headers.get("x-llm-router-reason")).toBe("POLICY_CHEAPEST");
     const text = await response.text();
     for (const chunk of CHUNKS) expect(text).toContain(`"content":"${chunk}"`);
     expect(text.trimEnd().endsWith("data: [DONE]")).toBe(true);
@@ -115,7 +115,7 @@ describe("end to end through router, gateway and mock provider", () => {
     const decided = logLines("router").find(
       (line) => line.traceId === traceId && line.event === "route_decided",
     );
-    expect(decided).toMatchObject({ reason: "STUB_DEFAULT_TIER", tier: "small" });
+    expect(decided).toMatchObject({ reason: "POLICY_CHEAPEST", tier: "small" });
   }, 40_000);
 
   it("keeps serving when the trace collector is unreachable", async () => {

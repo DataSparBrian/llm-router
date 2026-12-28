@@ -28,12 +28,6 @@ type ReasonRow = {
 
 // The single source for status codes and reasons. Both OpenAPI files are checked against it.
 export const REASONS = {
-  STUB_DEFAULT_TIER: {
-    status: 200,
-    message: "Routed to the default tier.",
-    emittedBy: ["router"],
-    passedThroughBy: [],
-  },
   // How decide chose the tier (M6, ADR 0024).
   POLICY_CHEAPEST: {
     status: 200,

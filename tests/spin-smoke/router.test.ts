@@ -104,7 +104,7 @@ describe("router in front of the gateway under Spin", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("x-request-id")).toBe(REQUEST_ID);
     expect(response.headers.get("x-llm-router-tier")).toBe("small");
-    expect(response.headers.get("x-llm-router-reason")).toBe("STUB_DEFAULT_TIER");
+    expect(response.headers.get("x-llm-router-reason")).toBe("POLICY_CHEAPEST");
     const text = await response.text();
     for (const chunk of CHUNKS) expect(text).toContain(`"content":"${chunk}"`);
     expect(text.trimEnd().endsWith("data: [DONE]")).toBe(true);

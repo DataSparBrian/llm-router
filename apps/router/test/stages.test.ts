@@ -3,10 +3,10 @@ import { runPipeline } from "../src/pipeline.ts";
 import { STAGES } from "../src/stages/index.ts";
 import { decide } from "../src/stages/decide.ts";
 import type { Health, TierStatus } from "../src/health.ts";
-import { CONTEXT, DEPS, unvalidatedRouterConfig } from "./helpers.ts";
+import { CONTEXT, DEPS, routerConfig, unvalidatedRouterConfig } from "./helpers.ts";
 
 describe("STAGES with config/example.yaml", () => {
-  it("classifies as restricted and picks small with STUB_DEFAULT_TIER", async () => {
+  it("classifies as restricted and picks small, the first in the tenant's order", async () => {
     const result = await runPipeline(STAGES, CONTEXT, DEPS);
     expect(result).toMatchObject({
       ok: true,
@@ -16,7 +16,7 @@ describe("STAGES with config/example.yaml", () => {
         dataClasses: ["restricted"],
         dataClassSource: "baseline",
         allowedTiers: ["small", "economy"],
-        decision: { tier: "small", reason: "STUB_DEFAULT_TIER" },
+        decision: { tier: "small", reason: "POLICY_TENANT_ORDER" },
       },
     });
   });
@@ -49,11 +49,11 @@ describe("decide", () => {
     }
   });
 
-  it("picks the first tier the class allows", async () => {
+  it("picks the first tier in the tenant's order", async () => {
     const result = await decide({ ...CONTEXT, dataClasses: ["public"] }, DEPS);
     expect(result.ok && result.ctx.decision).toEqual({
       tier: "small",
-      reason: "STUB_DEFAULT_TIER",
+      reason: "POLICY_TENANT_ORDER",
     });
   });
 });
@@ -87,7 +87,7 @@ describe("decide: tier health (M6 plan D2; ADR 0023)", () => {
     const { result } = run(["public"], { large: "open" });
     expect(await result).toMatchObject({
       ok: true,
-      ctx: { decision: { tier: "small" }, allowedTiers: ["small", "frontier", "economy"] },
+      ctx: { decision: { tier: "small" }, allowedTiers: ["small", "economy", "frontier"] },
     });
   });
 
@@ -130,5 +130,93 @@ describe("decide: tier health (M6 plan D2; ADR 0023)", () => {
     expect(claims).toEqual([]);
     const ctx = (await result).ok ? (await result).ctx : undefined;
     expect(ctx?.probe).toBeUndefined();
+  });
+});
+
+// D5, D8: the funnel's floor and ranking, before health. CONTEXT's tenant is "anonymous".
+describe("decide: policy and floor (M6 plan D5, D8; ADR 0024)", () => {
+  type Tenant = { prefer?: "cheapest" | "capable" | string[]; min_tier?: string };
+  type Band = "low" | "high";
+  const run = (
+    tenant: Tenant,
+    band: Band,
+    statuses: Record<string, TierStatus> = {},
+    dataClasses = ["public"],
+  ) => {
+    // prefer: undefined removes the test tenant's default order.
+    const config = routerConfig({ tenants: { anonymous: { prefer: undefined, ...tenant } } });
+    const ctx = { ...CONTEXT, dataClasses, complexity: { band, near: false } };
+    return decide(ctx, { ...DEPS, config, health: healthOf(statuses).health });
+  };
+  const routed = (tier: string, reason: string, allowedTiers: string[]) => ({
+    ok: true,
+    ctx: { decision: { tier, reason }, allowedTiers },
+  });
+
+  it("low complexity ranks cheapest first, high most capable first", async () => {
+    const cheapest = ["economy", "small", "large", "frontier"];
+    expect(await run({}, "low")).toMatchObject(routed("economy", "POLICY_CHEAPEST", cheapest));
+    expect(await run({}, "high")).toMatchObject(
+      routed("frontier", "POLICY_CAPABLE", [...cheapest].reverse()),
+    );
+  });
+
+  it("prefer replaces the complexity rule", async () => {
+    expect(await run({ prefer: "cheapest" }, "high")).toMatchObject({
+      ctx: { decision: { tier: "economy", reason: "POLICY_CHEAPEST" } },
+    });
+    expect(await run({ prefer: "capable" }, "low")).toMatchObject({
+      ctx: { decision: { tier: "frontier", reason: "POLICY_CAPABLE" } },
+    });
+    expect(await run({ prefer: ["large"] }, "low")).toMatchObject(
+      routed("large", "POLICY_TENANT_ORDER", ["large", "economy", "small", "frontier"]),
+    );
+  });
+
+  it("the floor removes less capable tiers, free ones included, from every later step", async () => {
+    expect(await run({ min_tier: "small" }, "low")).toMatchObject(
+      routed("small", "POLICY_CHEAPEST", ["small", "large", "frontier"]),
+    );
+    // The floor wins over the tenant's own order.
+    expect(await run({ min_tier: "small", prefer: ["economy", "small"] }, "low")).toMatchObject({
+      ctx: { decision: { tier: "small", reason: "POLICY_TENANT_ORDER" } },
+    });
+  });
+
+  it("the floor comes before health: only tiers below it healthy is NO_HEALTHY_TIER", async () => {
+    const down = { small: "open", large: "open", frontier: "open" } as const;
+    expect(await run({ min_tier: "small" }, "low", down)).toMatchObject({
+      ok: false,
+      reason: "NO_HEALTHY_TIER",
+    });
+  });
+
+  it("503 NO_TIER_AT_MIN when the classes allow tiers but none at the floor", async () => {
+    // Config validation makes this unreachable for one class; two classes can still leave it.
+    const config = {
+      ...routerConfig({ tenants: { anonymous: { min_tier: "small" } } }),
+      data_classes: { restricted: ["economy"] },
+    };
+    expect(await decide({ ...CONTEXT, dataClasses: ["restricted"] }, { ...DEPS, config })).toEqual({
+      ok: false,
+      reason: "NO_TIER_AT_MIN",
+    });
+  });
+
+  it("high complexity with the most capable tier down moves to the next, which costs less", async () => {
+    expect(await run({}, "high", { frontier: "open" })).toMatchObject(
+      routed("large", "POLICY_CAPABLE", ["large", "small", "economy"]),
+    );
+  });
+
+  it("a tenant's list is consent to its own order, costlier tiers included; others are not", async () => {
+    const prefer = ["small", "large"];
+    expect(await run({ prefer }, "low", { small: "open" })).toMatchObject(
+      routed("large", "POLICY_TENANT_ORDER", ["large", "economy"]),
+    );
+    // Both listed tiers down: economy costs no more than small; frontier does, and is not listed.
+    expect(await run({ prefer }, "low", { small: "open", large: "open" })).toMatchObject(
+      routed("economy", "POLICY_CHEAPEST", ["economy"]),
+    );
   });
 });

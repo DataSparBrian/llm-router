@@ -85,12 +85,16 @@ Files: `apps/gateway/src/forward.ts` (the upstream class header), `apps/router/s
 
 As built: the gateway gives `stream: false` its own headers deadline too, so `timeout` means the same for both; a failure after the provider's headers carries no class. The router learns the gateway's answer once per request when its headers arrive (`onGatewayAnswer`). The stack's restricted class allows only `small`, so the Spin smoke test proves removal as 503 `NO_HEALTHY_TIER` with no gateway call; the move to a tier no costlier is proved in the handler tests and in Task 6.
 
+Load check: the first CI run of this task failed at a median of 76.83 ms added, and a rerun of the same commit passed at 31.34 ms. Run side by side against the previous build on one machine, the change added no consistent delay, and 100 extra breaker-store reads per request added at most a few milliseconds, so its handful of reads stays as it is. The CI check compares against a fixed 50 ms on runners of varying speed.
+
 ### Task 3: Policy, complexity and floor
 
 Files: `apps/router/src/policy.ts` (new), `packages/detect/src/complexity.ts`, `apps/router/src/{stages/decide,downgrade}.ts`, tests.
 
-- [ ] **Step 1:** Tests: D5's ranking for each complexity band and `prefer` form, ties as stated; a score of 1 ranks as low and logs `near: true`; D8's floor removes tiers below `min_tier` before health; `NO_TIER_AT_MIN` when class and floor leave nothing; a downgrade picks the most capable tier that fits.
-- [ ] **Step 2:** Implement. Commit `feat(router): tier policy, complexity bands and floor`.
+- [x] **Step 1:** Tests: D5's ranking for each complexity band and `prefer` form, ties as stated; a score of 1 ranks as low and logs `near: true`; D8's floor removes tiers below `min_tier` before health; `NO_TIER_AT_MIN` when class and floor leave nothing; a downgrade picks the most capable tier that fits.
+- [x] **Step 2:** Implement. Commit `feat(router): tier policy, complexity bands and floor`.
+
+As built: `apps/router/src/policy.ts` holds the ranking as a pure function; the reason follows the tier chosen, so a tier the tenant's list does not name reports the default rule's reason even when a list is set. A listed tier may cost more than a down first choice; an unlisted one may not. `STUB_DEFAULT_TIER` is removed from the contract, since nothing emits it. In the dev stack each tenant with a baseline class now has `prefer` set to that class's tiers, so the budget tests and the priced load runs still reach the ledger; tenants for the ranking tests come in Task 6. The score itself is logged in Task 5; `classified` already logs the band and `near`.
 
 ### Task 4: Capacity, lanes and pins (after M5 Task 7)
 

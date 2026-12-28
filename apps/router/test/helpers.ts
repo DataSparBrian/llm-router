@@ -21,8 +21,16 @@ const EXAMPLE = parse(
   readFileSync(new URL("../../../config/example.yaml", import.meta.url), "utf8"),
 ) as { router: unknown };
 
+// The tenants most tests send as. They prefer small, the example's first priced tier, so these
+// tests exercise the ledger; by the default rule a simple request goes to the free tier (ADR 0024).
+const PREFER_SMALL = { prefer: ["small"] };
+const TEST_TENANTS = ["anonymous", "tenant-a"];
+
 export function routerConfig(overrides: Record<string, unknown> = {}): RouterConfig {
   const router = { ...(EXAMPLE.router as Record<string, unknown>), ...overrides };
+  const tenants = { ...(router.tenants as Record<string, object> | undefined) };
+  for (const tenant of TEST_TENANTS) tenants[tenant] = { ...PREFER_SMALL, ...tenants[tenant] };
+  router.tenants = tenants;
   return parseRouterConfig(stringify({ router }));
 }
 

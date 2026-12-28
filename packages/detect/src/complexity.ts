@@ -11,7 +11,8 @@ const FENCE = "```";
 export type Complexity = { band: ComplexityBand; near: boolean };
 
 // One point each: message text of 2 KiB or more, 8 KiB or more, six messages or more, a fenced
-// code block. 0 is low, 2 or more high; 1 is near the threshold and counts as high.
+// code block. 0 is low, 2 or more high; 1 is near the threshold and ranks as low until an outcome
+// check on real traffic says otherwise (ADR 0024).
 export function complexityScore(body: ChatRequest): number {
   let bytes = 0;
   let fenced = false;
@@ -29,8 +30,7 @@ export function complexityScore(body: ChatRequest): number {
 
 export function complexity(body: ChatRequest): Complexity {
   const score = complexityScore(body);
-  if (score === 0) return { band: "low", near: false };
-  return { band: "high", near: score === 1 };
+  return { band: score >= 2 ? "high" : "low", near: score === 1 };
 }
 
 // What judge records when the score could not be worked out.

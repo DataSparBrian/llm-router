@@ -10,6 +10,8 @@ Draft for 0.5.0 (M5, classifier). Measured figures are added after the load runs
 
 - **Breaking:** every tier needs a `capability` rank in config (a positive integer, unique, higher is more capable). Fix: add `capability: <n>` to each `router.tiers.<tier>`.
 - Tenant settings `prefer`, `min_tier` and `when_full`; reasons `NO_TIER_AT_MIN`, `NO_HEALTHY_TIER`, `POLICY_CHEAPEST`, `POLICY_CAPABLE`, `POLICY_TENANT_ORDER`, `SESSION_PIN` (ADRs 0023 and 0024; routing uses them from M6 Tasks 2 to 4).
+- **Changed defaults:** `decide` ranks tiers instead of taking the first one the data class lists: cheapest first for a simple request, most capable first for a complex one, or the tenant's `prefer`; `min_tier` sets a floor. To keep a class's listed order, set the tenant's `prefer` to that list. A complexity score of 1 now ranks as low. A budget downgrade picks the most capable tier that fits, not the costliest. Reason `STUB_DEFAULT_TIER` is gone.
+- Tier health: a tier that fails three times in a row is left out for 5 s, then tried with one request; its traffic moves only to a tier no costlier, or to the next in the tenant's `prefer` list (ADR 0023).
 - The quota slot is released before the model check. A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs.
 
 ### Added
