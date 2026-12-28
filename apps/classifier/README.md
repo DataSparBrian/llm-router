@@ -33,4 +33,4 @@ The model server receives request text. Run it on your own network, reachable on
 
 ## SLO
 
-The classifier's own added time, excluding the model call, at most **15 ms at p95** at the rate the model server sustains. Measured in M5 Task 7 (`docs/results/m5-baseline.md`).
+The classifier's own added time, excluding the model call, at most **15 ms at p95** at the rate the model server sustains. Measured: 4.70 ms at 20 checks a second, with the mock as the model server (`docs/results/m5-baseline.md`).
