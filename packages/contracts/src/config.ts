@@ -10,6 +10,7 @@ import {
   worstCaseMicro,
 } from "./ledger.ts";
 import { LANES } from "./quota.ts";
+import { MAX_TIERS, PREFER_RULES, WHEN_FULL_POLICIES } from "./decide.ts";
 import {
   DEFAULT_MAX_SCAN_BYTES,
   DEFAULT_MODEL_MAX_TEXT_BYTES,
@@ -64,9 +65,13 @@ const QuotasSchema = z.strictObject({
 // Prices (M4 plan D5): micro-units per million tokens; both 0 is a free tier, which never calls the
 // budget ledger. reserve_overhead_tokens covers what a provider's chat template adds to the input.
 const price = z.int().min(0).max(MAX_PRICE_MICRO).default(0);
+// capability (M6 plan D5): a rank, higher is more capable, unique across tiers. decide ranks by it
+// for complex requests, a downgrade picks the most capable tier that fits, and min_tier compares
+// with it.
 const TierSchema = z.strictObject({
   price_in: price,
   price_out: price,
+  capability: z.int().positive(),
   reserve_overhead_tokens: z
     .int()
     .min(0)
@@ -88,6 +93,12 @@ const TenantSchema = z.strictObject({
   baseline_data_class: name.optional(),
   safety_action: z.enum(SAFETY_ACTIONS).default("flag"),
   detectors: z.array(DetectorSchema).max(MAX_DETECTORS_PER_TENANT).default([]),
+  // decide (M6, ADR 0024). prefer replaces the complexity rule for this tenant; min_tier removes
+  // every tier less capable; when_full: cheaper lets a request whose chosen tier is full move to a
+  // tier no costlier (plan D3).
+  prefer: z.union([z.enum(PREFER_RULES), z.array(name).min(1).max(MAX_TIERS)]).optional(),
+  min_tier: name.optional(),
+  when_full: z.enum(WHEN_FULL_POLICIES).default("refuse"),
 });
 
 // Screening limits (plan D6, D10) and the optional model check (plan D7).
@@ -120,6 +131,25 @@ export const RouterConfigSchema = z
   .superRefine((config, ctx) => {
     if (Object.keys(config.tiers).length === 0) {
       ctx.addIssue({ code: "custom", message: "at least one tier is required", path: ["tiers"] });
+    }
+    if (Object.keys(config.tiers).length > MAX_TIERS) {
+      ctx.addIssue({
+        code: "custom",
+        message: `at most ${String(MAX_TIERS)} tiers`,
+        path: ["tiers"],
+      });
+    }
+    const ranks = new Map<number, string>();
+    for (const [tier, row] of Object.entries(config.tiers)) {
+      const other = ranks.get(row.capability);
+      if (other !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: `capability ${String(row.capability)} is also "${other}"'s`,
+          path: ["tiers", tier, "capability"],
+        });
+      }
+      ranks.set(row.capability, tier);
     }
     // With today's bounds this always holds; it guards a later change to the bounds.
     for (const [tier, row] of Object.entries(config.tiers)) {
@@ -202,16 +232,62 @@ export const RouterConfigSchema = z
 
 type Issue = { message: string; path: (string | number)[] };
 
+// A tenant's decide settings (M6 plan D5, D8): prefer names configured tiers once each; min_tier
+// is a configured tier, and the fallback class (a subset of every class, ADR 0013) keeps a tier at
+// or above it, so no request of the tenant is left with nothing.
+function decideIssues(
+  tenant: z.infer<typeof TenantSchema>,
+  config: {
+    tiers: Record<string, { capability: number }>;
+    data_classes: Record<string, string[]>;
+    fallback_data_class: string;
+  },
+): Issue[] {
+  const issues: Issue[] = [];
+  if (Array.isArray(tenant.prefer)) {
+    tenant.prefer.forEach((tier, index) => {
+      if (!has(config.tiers, tier)) {
+        issues.push({ message: `unknown tier "${tier}"`, path: ["prefer", index] });
+      } else if (tenant.prefer?.indexOf(tier) !== index) {
+        issues.push({ message: `tier "${tier}" is listed twice`, path: ["prefer", index] });
+      }
+    });
+  }
+  if (tenant.min_tier !== undefined) {
+    const floor = has(config.tiers, tenant.min_tier)
+      ? config.tiers[tenant.min_tier]?.capability
+      : undefined;
+    if (floor === undefined) {
+      issues.push({ message: `unknown tier "${tenant.min_tier}"`, path: ["min_tier"] });
+    } else {
+      const fallback = has(config.data_classes, config.fallback_data_class)
+        ? (config.data_classes[config.fallback_data_class] ?? [])
+        : [];
+      const kept = fallback.some(
+        (tier) => has(config.tiers, tier) && (config.tiers[tier]?.capability ?? 0) >= floor,
+      );
+      if (!kept) {
+        issues.push({
+          message: `the fallback class "${config.fallback_data_class}" has no tier at or above "${tenant.min_tier}"`,
+          path: ["min_tier"],
+        });
+      }
+    }
+  }
+  return issues;
+}
+
 // The rules for one tenant's screening settings (plan D2, D4, D8).
 function tenantIssues(
   tenant: z.infer<typeof TenantSchema>,
   config: {
+    tiers: Record<string, { capability: number }>;
     data_classes: Record<string, string[]>;
     safety_categories: string[];
     fallback_data_class: string;
   },
 ): Issue[] {
-  const issues: Issue[] = [];
+  const issues: Issue[] = [...decideIssues(tenant, config)];
   const names = new Set<string>();
   const phrasesByFirstWord = new Map<string, number>();
   let patterns = 0;

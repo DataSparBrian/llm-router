@@ -91,6 +91,8 @@ paths:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-upstream:
+              $ref: "#/components/headers/Upstream"
   /healthz:
     get:
       operationId: health
@@ -239,7 +241,17 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE and MODEL_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER and MODEL_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
+    Upstream:
+      description: "Why the provider call failed (ADR 0023), for the router's tier health: server (5xx), rate (429), connect (no connection), timeout (no headers in time) or client (any other 4xx, caused by the request; it never counts against the tier). The router does not pass it on."
+      schema:
+        type: string
+        enum:
+          - server
+          - rate
+          - connect
+          - timeout
+          - client

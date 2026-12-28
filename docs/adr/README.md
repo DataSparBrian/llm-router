@@ -12,7 +12,7 @@
 | [0008](0008-retry-only-before-the-first-token.md) | Retry only before the first token | Accepted |
 | [0009](0009-no-tls-early-data-for-inference.md) | No TLS early data for inference | Accepted |
 | [0010](0010-no-semantic-response-cache.md) | No semantic response cache | Accepted |
-| [0011](0011-lanes-are-token-scoped-entitlements.md) | Lanes are token-scoped entitlements | Accepted |
+| [0011](0011-lanes-are-token-scoped-entitlements.md) | Lanes are token-scoped entitlements | Accepted; addendum partly superseded by 0023 |
 | [0012](0012-build-order-walking-skeleton-first.md) | Build order: walking skeleton first | Accepted |
 | [0013](0013-config-validation-enforces-the-fallback-rule.md) | Config validation enforces the fallback rule | Accepted; extended by 0020 |
 | [0014](0014-config-validated-at-build-time.md) | Config is validated at build time and embedded in each app | Accepted |
@@ -20,9 +20,11 @@
 | [0016](0016-router-to-gateway-hmac-assertion.md) | The router signs each request to the gateway with an HMAC assertion | Accepted |
 | [0017](0017-signing-keys-cached-in-key-value-store.md) | The issuer's public keys are cached in the Spin key-value store | Accepted |
 | [0018](0018-quota-state-in-regional-redis.md) | Quota state lives in one Redis per region, reached through a local proxy | Accepted |
-| [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted |
-| [0020](0020-data-class-from-tenant-detectors.md) | A request's data class comes from tenant detectors, before routing | Accepted |
+| [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted; extended by the M6 plan, Task 0b |
+| [0020](0020-data-class-from-tenant-detectors.md) | A request's data class comes from tenant detectors, before routing | Accepted; decision 7 superseded by 0024 |
 | [0021](0021-detectors-in-the-router-model-beside-the-call.md) | Detectors run in the router; an optional model runs beside the provider call | Accepted; timing superseded by 0022 |
 | [0022](0022-model-check-after-the-answer.md) | The model check runs after the answer, one outbound call at a time | Accepted |
+| [0023](0023-funnel-health-and-capacity.md) | decide is a funnel, with tier health per node and tier capacity by lane | Accepted |
+| [0024](0024-policy-pins-and-floor.md) | Tiers are ranked by price or capability, sessions are pinned, tenants may set a floor | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

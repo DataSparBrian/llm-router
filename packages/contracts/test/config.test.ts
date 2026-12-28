@@ -274,19 +274,26 @@ describe("issuer config", () => {
 describe("tier prices (M4 plan D5)", () => {
   test("the example parses with prices, a free tier and the default overhead", () => {
     const tiers = parseRouterConfig(example).tiers;
-    expect(tiers.economy).toEqual({ price_in: 0, price_out: 0, reserve_overhead_tokens: 256 });
+    expect(tiers.economy).toEqual({
+      price_in: 0,
+      price_out: 0,
+      reserve_overhead_tokens: 256,
+      capability: 1,
+    });
     expect(tiers.small?.price_in).toBeGreaterThan(0);
   });
 
   test("a tier with no prices is free", () => {
     const bare = example.replace(
       TIERS_BLOCK,
-      "  tiers: { small: {}, large: {}, frontier: {}, economy: {} }\n",
+      "  tiers:\n    small: { capability: 2 }\n    large: { capability: 3 }\n" +
+        "    frontier: { capability: 4 }\n    economy: { capability: 1 }\n",
     );
     expect(parseRouterConfig(bare).tiers.large).toEqual({
       price_in: 0,
       price_out: 0,
       reserve_overhead_tokens: 256,
+      capability: 3,
     });
   });
 
@@ -352,7 +359,11 @@ describe("screening settings (M5, ADRs 0020 and 0021)", () => {
     expect(config.max_wasm_mb).toBe(150);
     expect(config.safety_categories).toEqual([]);
     expect(config.classifier).toEqual({ enabled: false, sample_rate: 0 });
-    expect(config.tenants["example-tenant"]).toEqual({ safety_action: "flag", detectors: [] });
+    expect(config.tenants["example-tenant"]).toEqual({
+      safety_action: "flag",
+      detectors: [],
+      when_full: "refuse",
+    });
   });
 
   test("an unknown class or category in a detector is refused with its path", () => {
@@ -545,5 +556,85 @@ describe("record keys", () => {
     const text = example.replace("    example-tenant:\n", "    __proto__:\n");
     expect(text).toContain("__proto__:");
     expect(() => parseRouterConfig(text)).toThrow(ConfigError);
+  });
+});
+
+describe("decide settings (M6 plan D3, D5, D8; ADRs 0023 and 0024)", () => {
+  type Document = { router: Record<string, unknown> & { tiers: Record<string, object> } };
+  const document = () => parse(example) as Document;
+  const withTenant = (tenant: Record<string, unknown>) => {
+    const doc = document();
+    doc.router.tenants = { "example-tenant": tenant };
+    return stringify(doc);
+  };
+
+  test("every tier has a capability rank: a positive integer, unique", () => {
+    const tiers = parseRouterConfig(example).tiers;
+    expect(Object.values(tiers).map((tier) => tier.capability)).toEqual([2, 3, 4, 1]);
+    const missing = document();
+    missing.router.tiers.large = { price_in: 1 };
+    expect(errorPath(() => parseRouterConfig(stringify(missing)))).toBe(
+      "router.tiers.large.capability",
+    );
+    for (const bad of [0, -1, 1.5]) {
+      const doc = document();
+      doc.router.tiers.large = { capability: bad };
+      expect(
+        errorPath(() => parseRouterConfig(stringify(doc))),
+        String(bad),
+      ).toBe("router.tiers.large.capability");
+    }
+    const twice = document();
+    twice.router.tiers.large = { capability: 2 };
+    expect(errorPath(() => parseRouterConfig(stringify(twice)))).toBe(
+      "router.tiers.large.capability",
+    );
+  });
+
+  test("at most 32 tiers", () => {
+    const doc = document();
+    for (let i = 0; i < 29; i += 1) doc.router.tiers[`extra_${String(i)}`] = { capability: 10 + i };
+    expect(Object.keys(doc.router.tiers)).toHaveLength(33);
+    expect(errorPath(() => parseRouterConfig(stringify(doc)))).toBe("router.tiers");
+  });
+
+  test("a tenant's prefer is cheapest, capable, or a list of configured tiers without repeats", () => {
+    for (const prefer of ["cheapest", "capable", ["large", "small"]]) {
+      const config = parseRouterConfig(withTenant({ prefer }));
+      expect(config.tenants["example-tenant"]?.prefer).toEqual(prefer);
+    }
+    expect(errorPath(() => parseRouterConfig(withTenant({ prefer: "fastest" })))).toBe(
+      "router.tenants.example-tenant.prefer",
+    );
+    expect(errorPath(() => parseRouterConfig(withTenant({ prefer: ["large", "medium"] })))).toBe(
+      "router.tenants.example-tenant.prefer[1]",
+    );
+    expect(errorPath(() => parseRouterConfig(withTenant({ prefer: ["large", "large"] })))).toBe(
+      "router.tenants.example-tenant.prefer[1]",
+    );
+    expect(() => parseRouterConfig(withTenant({ prefer: [] }))).toThrow(ConfigError);
+  });
+
+  test("min_tier names a tier the fallback class can still meet", () => {
+    expect(
+      parseRouterConfig(withTenant({ min_tier: "small" })).tenants["example-tenant"],
+    ).toMatchObject({ min_tier: "small" });
+    expect(errorPath(() => parseRouterConfig(withTenant({ min_tier: "medium" })))).toBe(
+      "router.tenants.example-tenant.min_tier",
+    );
+    // The fallback class (restricted: small, economy) has nothing at or above large.
+    expect(errorPath(() => parseRouterConfig(withTenant({ min_tier: "large" })))).toBe(
+      "router.tenants.example-tenant.min_tier",
+    );
+  });
+
+  test("when_full is refuse or cheaper, default refuse", () => {
+    expect(parseRouterConfig(withTenant({})).tenants["example-tenant"]?.when_full).toBe("refuse");
+    expect(
+      parseRouterConfig(withTenant({ when_full: "cheaper" })).tenants["example-tenant"]?.when_full,
+    ).toBe("cheaper");
+    expect(errorPath(() => parseRouterConfig(withTenant({ when_full: "anywhere" })))).toBe(
+      "router.tenants.example-tenant.when_full",
+    );
   });
 });

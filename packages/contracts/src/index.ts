@@ -114,6 +114,33 @@ export type {
   TokenClaimsInput,
 } from "./auth.ts";
 export { DEFAULT_LANE, LANES, QUOTA_FAILURES, isLane, laneScope } from "./quota.ts";
+export {
+  DEFAULT_LANE_SHARES,
+  MAX_TIERS,
+  MAX_TIER_CAPACITY,
+  PIN_BREAKS,
+  PIN_OUTCOMES,
+  PREFER_RULES,
+  TIER_OUTCOMES,
+  UPSTREAM_CLASSES,
+  WHEN_FULL_OUTCOMES,
+  WHEN_FULL_POLICIES,
+  isSessionValue,
+  laneLimit,
+  laneSharesProblem,
+  parseTierCapacity,
+} from "./decide.ts";
+export type {
+  LaneShares,
+  PinBreak,
+  PinOutcome,
+  PreferRule,
+  TierCapacity,
+  TierOutcome,
+  UpstreamClass,
+  WhenFullOutcome,
+  WhenFullPolicy,
+} from "./decide.ts";
 export type { Lane, QuotaFailure } from "./quota.ts";
 export {
   BUDGET_OUTCOMES,

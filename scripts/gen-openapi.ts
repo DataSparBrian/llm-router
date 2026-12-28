@@ -3,7 +3,8 @@
 //   - components.schemas.Error code enum: the reasons that app emits or passes through
 //   - the x-request-id and x-llm-router-reason headers on every response (plus
 //     x-llm-router-tier on the router's chat 200, x-llm-router-lane on its chat responses from
-//     admission onward, and Retry-After on every 429 and 503)
+//     admission onward, Retry-After on every 429 and 503, and x-llm-router-upstream on the
+//     gateway's 502)
 // Run: npm run gen:openapi   (a test fails if running it would change any of them)
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -28,6 +29,7 @@ import {
   SpendResponseSchema,
 } from "../packages/contracts/src/ledger.ts";
 import { LANES } from "../packages/contracts/src/quota.ts";
+import { UPSTREAM_CLASSES } from "../packages/contracts/src/decide.ts";
 
 export type OpenApiApp = "router" | "gateway" | "ledger" | "classifier";
 
@@ -89,7 +91,12 @@ export function errorCodes(app: OpenApiApp): string[] {
 // 403 and 413 also carry it for the screening reasons, which come after the gate (ADR 0020).
 const LANE_STATUSES = new Set(["200", "402", "403", "413", "429", "500", "502", "503"]);
 
-function setResponseHeaders(document: Document, responsesPath: string[], isChat: boolean) {
+function setResponseHeaders(
+  document: Document,
+  responsesPath: string[],
+  isChat: boolean,
+  app: OpenApiApp,
+) {
   const responses = document.getIn(responsesPath);
   if (!isMap(responses)) return;
   for (const pair of responses.items) {
@@ -101,6 +108,7 @@ function setResponseHeaders(document: Document, responsesPath: string[], isChat:
     if (isChat && status === "200") headers["x-llm-router-tier"] = ref("Tier");
     if (isChat && LANE_STATUSES.has(status)) headers["x-llm-router-lane"] = ref("Lane");
     if (status === "429" || status === "503") headers["retry-after"] = ref("RetryAfter");
+    if (app === "gateway" && status === "502") headers["x-llm-router-upstream"] = ref("Upstream");
     document.setIn([...responsesPath, status, "headers"], headers);
   }
 }
@@ -128,9 +136,18 @@ export function updateOpenApi(text: string, app: OpenApiApp): string {
     },
     RetryAfter: {
       description:
-        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE and MODEL_UNAVAILABLE.",
+        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER and MODEL_UNAVAILABLE.",
       schema: { type: "integer", minimum: 1 },
     },
+    ...(app === "gateway"
+      ? {
+          Upstream: {
+            description:
+              "Why the provider call failed (ADR 0023), for the router's tier health: server (5xx), rate (429), connect (no connection), timeout (no headers in time) or client (any other 4xx, caused by the request; it never counts against the tier). The router does not pass it on.",
+            schema: { type: "string", enum: [...UPSTREAM_CLASSES] },
+          },
+        }
+      : {}),
   });
   const paths = document.get("paths");
   if (isMap(paths)) {
@@ -144,11 +161,12 @@ export function updateOpenApi(text: string, app: OpenApiApp): string {
           document,
           ["paths", path, String(operationPair.key), "responses"],
           path === "/v1/chat/completions",
+          app,
         );
       }
     }
   }
-  setResponseHeaders(document, ["x-unrouted-responses"], false);
+  setResponseHeaders(document, ["x-unrouted-responses"], false, app);
   return document.toString({ lineWidth: 0 });
 }
 

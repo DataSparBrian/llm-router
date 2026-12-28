@@ -3,6 +3,11 @@ export const HEADER = {
   tier: "x-llm-router-tier",
   reason: "x-llm-router-reason",
   lane: "x-llm-router-lane",
+  // A client's session (M6 plan D6): opaque, never echoed; the router stores only a hash.
+  session: "x-llm-router-session",
+  // The gateway's class of a failed provider call (M6 plan D2): server, rate, connect, timeout or
+  // client. Router-internal: the router reads it and does not pass it on.
+  upstream: "x-llm-router-upstream",
 } as const;
 
 // Request ids are echoed in headers and logs, so only this shape is ever accepted.
@@ -26,6 +31,31 @@ export const REASONS = {
   STUB_DEFAULT_TIER: {
     status: 200,
     message: "Routed to the default tier.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  // How decide chose the tier (M6, ADR 0024).
+  POLICY_CHEAPEST: {
+    status: 200,
+    message: "Routed to the cheapest allowed tier.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  POLICY_CAPABLE: {
+    status: 200,
+    message: "Routed to the most capable allowed tier.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  POLICY_TENANT_ORDER: {
+    status: 200,
+    message: "Routed by the tenant's tier order.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  SESSION_PIN: {
+    status: 200,
+    message: "Routed to the session's pinned tier.",
     emittedBy: ["router"],
     passedThroughBy: [],
   },
@@ -131,6 +161,18 @@ export const REASONS = {
     emittedBy: ["router"],
     passedThroughBy: [],
   },
+  NO_TIER_AT_MIN: {
+    status: 503,
+    message: "No tier allowed for this request is at or above the tenant's minimum tier.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  NO_HEALTHY_TIER: {
+    status: 503,
+    message: "No suitable tier is healthy right now. Retry after the given delay.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
   RATE_LIMITED: {
     status: 429,
     message: "The tenant's rate or concurrency limit was reached. Retry after the given delay.",
@@ -139,7 +181,7 @@ export const REASONS = {
   },
   LOAD_SHED: {
     status: 503,
-    message: "The site is shedding load for this lane. Retry after the given delay.",
+    message: "The site or the chosen tier is full for this lane. Retry after the given delay.",
     emittedBy: ["router"],
     passedThroughBy: [],
   },

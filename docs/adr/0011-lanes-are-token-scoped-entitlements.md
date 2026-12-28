@@ -1,6 +1,6 @@
 # ADR 0011: Lanes are token-scoped entitlements
 
-Status: Accepted
+Status: Accepted; the M3 addendum's Reserved-like-Priority superseded for tiers with a stated capacity by ADR 0023; fair share still deferred (ADR 0023)
 Date: 2026-12-15
 
 ## Context

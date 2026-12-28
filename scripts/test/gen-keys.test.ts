@@ -103,7 +103,7 @@ test("the Redis ACL stores password hashes only and limits the router user to it
   expect(lines[0]).toBe("user default off resetpass -@all");
   const router = lines.find((line) => line.startsWith("user router "));
   expect(router).toContain(`#${createHash("sha256").update("router-pass").digest("hex")}`);
-  expect(router).toContain("~q:* ~site:*");
+  expect(router).toContain("resetkeys ~q:* ~site:* ~pin:* resetchannels");
   expect(router).toContain("-@all");
   expect(router).not.toMatch(/[+]@all|~[*]/u);
   expect(lines.find((line) => line.startsWith("user admin "))).toContain("~* &* +@all");
