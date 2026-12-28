@@ -31,8 +31,9 @@ scripts/wait-ready.sh                               # waits up to 120 s, exits 1
 | global ledger | 3008 | `.stack/logs/ledger-global.log` |
 | router whose ledger is unreachable | 3009 | `.stack/logs/router-no-ledger.log` |
 | region-b router, with its own gateway (3011) and ledger-b | 3010 | `.stack/logs/router-b.log`, `gateway-b.log` |
+| router at its own site (`local-decide`) with tier capacities, economy 20 and large 10 | 3014 | `.stack/logs/router-decide.log` |
 
-Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
+Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `ROUTER_DECIDE_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
 
 `npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read from `.stack/redis` and `.stack/proxy`), and six clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`), `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute) and `dev-client-load` (tenant `dev-tenant-load`, limits the load tests never reach), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): the client list is part of the issuer's built config, and Redis and the proxy read their passwords at start.
 
@@ -102,6 +103,9 @@ curl -s localhost:8889/metrics | grep -E '^llm_router_'
 | Series | What it counts |
 |---|---|
 | `llm_router_log_events_total{event,reason,lane,quotaFailure,budgetOutcome,ledgerFailure}` | Log lines; `none` where a line has no such field. `event="request_failed",reason="RATE_LIMITED"` is refusals for rate, `reason="LOAD_SHED"` for load, `event="quota_store_unavailable"` failed calls to the quota store, by class in `quotaFailure`; `event="reservation_created"` reservations by `budgetOutcome`, `event="ledger_unavailable"` failed ledger calls by `ledgerFailure` |
+| `llm_router_decisions_total{tier,reason,pin,whenFull,cheaperHadRoom,complexityScore}` | Decisions, refusals included; a refusal has `tier="none"` and the refusal as its `reason` |
+| `llm_router_tier_outcomes_total{tier_small,tier_large,tier_frontier,tier_economy}` | Decisions, with what happened to each tier. The Collector file lists the tiers by name; add one there when the config gains one |
+| `llm_router_tier_breaker_events_total{event,tier,upstreamClass}` | A tier's breaker opening or closing, and the provider failure that opened it |
 | `llm_router_quota_call_duration_milliseconds` | Histogram of the router's quota store call (the `quotaMs` field) |
 | `llm_router_ledger_call_duration_milliseconds` | Histogram of the router's reserve call(s), once per paid request (the `ledgerMs` field) |
 | `llm_router_settle_call_duration_milliseconds` | Histogram of the router's settle call (the `settleMs` field) |
@@ -233,6 +237,54 @@ Not rehearsed locally (the local stack has a single Redis). In production the pr
 ### Proxy down
 
 The router's only route to Redis is the proxy on its own machine, so a stopped proxy looks like Redis down (`quotaFailure` `connect`, refused at once, then the breaker opens); the Spin smoke test checks this with an address nothing listens on. Restart it with `docker compose -f deploy/local/compose.yaml up -d proxy` and check `curl -s localhost:9901/ready`. The proxy, not the router, holds the Redis password; the router has only its password to the proxy.
+
+## Tier choice
+
+The router README's "Tier choice" has the rules. `tests/integration/decide.test.ts` runs every drill below on each CI run, against the router on 3014.
+
+### Read a decision
+
+Every request that reaches `decide` logs one `route_decided` line; find it by request id:
+
+```sh
+grep "\"requestId\":\"$REQUEST_ID\"" .stack/logs/router.log | grep route_decided
+```
+
+`tiers` gives every configured tier one outcome (`chosen`, `class`, `below_min`, `unhealthy`, `ranked_lower`, `full`, `downgraded_from`, `downgraded_to`), `reason` says why the chosen one won, and `complexityScore`, `pin` and `whenFull` say what else counted. To see how often each happens to one tier:
+
+```sh
+curl -s localhost:8889/metrics | grep -E 'llm_router_tier_outcomes_total\{.*tier_large="(unhealthy|full)"'
+```
+
+### A tier down
+
+Three provider failures in a row (5xx, 429, a refused connection or a timeout; never another 4xx) open the tier's breaker on that router node, logged once as `tier_breaker_open` with `upstreamClass`. For 5 s the tier's outcome is `unhealthy`; then one request probes it, and a success logs `tier_breaker_closed`. When the tier that ranked first is down, only tiers that cost no more take its traffic, plus those in the tenant's `prefer` list. If none is left the answer is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`: with the default order that is what a simple request gets when the free tier is down. Rehearse it by failing one model, then clear it with status 0:
+
+```sh
+curl -s -X POST localhost:8090/__control/model-fault -d '{"model":"economy-model","status":500}'
+# send requests; grep tier_breaker .stack/logs/router.log
+curl -s -X POST localhost:8090/__control/model-fault -d '{"model":"economy-model","status":0}'
+```
+
+`gateway_breaker_open` is different: this node cannot reach its gateway. It removes no tier, so fix the gateway or the path to it. `health_store_error` means the node's breaker store cannot be read or written: every tier is treated as healthy, so a failing tier keeps receiving requests until the store is fixed.
+
+### Lanes and shares
+
+Of a tier with room for 20, Flex and Batch may use 14, Standard 16, Priority 18 and Reserved all 20. A `LOAD_SHED` with a decision line is the tier (`whenFull` `refused`, or `capacity_skipped` when the quota store was down); one without is the site. Before raising a capacity, check whether requests were refused while a tier that costs no more had room; if so, the tenant can set `when_full: cheaper` instead:
+
+```sh
+curl -s localhost:8889/metrics | grep -E 'llm_router_decisions_total\{.*whenFull="refused"'   # compare cheaperHadRoom
+```
+
+A tier's slots are in Redis under `site:<site>:tier:<tier>:inflight` and drop to zero when its requests end. One left by a router that stopped mid-request expires by itself.
+
+### Session pins
+
+`pin` on the decision line is `set` (new), `used`, `kept` (the pinned tier was full for this one request), `broken` (`pinBroken` says why, and the session is pinned again to the new tier), `ignored` (the header's value is not allowed) or `error` (the quota store could not answer; the request was served without its pin). Many `broken` with `unhealthy` means a tier is going up and down. Pins expire 30 minutes after their last use; the stored key is a hash, so a session cannot be looked up by its value.
+
+### Set a floor
+
+`min_tier: <tier>` under `router.tenants.<tenant>` removes every tier with a lower `capability` for that tenant, the free one included, so its simple requests start to cost money: check its budget first. It is a config change, so rebuild and restart as in "Change a tenant's limits". A request whose data class allows nothing at or above the floor is 503 `NO_TIER_AT_MIN`.
 
 ## Budgets
 

@@ -15,6 +15,7 @@ urls=(
   "http://127.0.0.1:$ROUTER_NO_ISSUER_PORT/healthz"
   "http://127.0.0.1:$ROUTER_NO_LEDGER_PORT/healthz"
   "http://127.0.0.1:$ROUTER_B_PORT/healthz"
+  "http://127.0.0.1:$ROUTER_DECIDE_PORT/healthz"
   "http://127.0.0.1:$GATEWAY_B_PORT/healthz"
   "http://127.0.0.1:$JAEGER_QUERY_PORT/"
   "http://127.0.0.1:$COLLECTOR_HEALTH_PORT/"

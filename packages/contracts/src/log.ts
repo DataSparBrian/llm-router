@@ -87,6 +87,7 @@ export const LOG_EVENTS = [
   "tier_breaker_closed",
   "gateway_breaker_open",
   "gateway_breaker_closed",
+  "health_store_error", // the breaker store could not be read or written; tiers count as healthy
   "pin_broken",
   "session_ignored",
   "capacity_skipped",

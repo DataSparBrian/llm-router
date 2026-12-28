@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the mock provider, the token issuer, a gateway per region and six routers in the
+# Starts the mock provider, the token issuer, a gateway per region and seven routers in the
 # background:
 #   router                (ROUTER_PORT)             normal path, traced, region-a
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
@@ -7,6 +7,7 @@
 #   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
 #   router-no-ledger      (ROUTER_NO_LEDGER_PORT)   region-a ledger unreachable
 #   router-b              (ROUTER_B_PORT)           region-b: gateway-b (GATEWAY_B_PORT), ledger-b
+#   router-decide         (ROUTER_DECIDE_PORT)      its own site, with tier capacities (M6)
 # a classifier service per region (ADR 0021): classifier-a and classifier-b (CLASSIFIER_*_PORT),
 # whose model server is the mock provider's decision endpoint,
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
@@ -79,8 +80,8 @@ TOML
   echo "$STACK_DIR/$name-runtime-config.toml"
 }
 
-# A router's region and ledger are region-a's unless ROUTER_REGION or ROUTER_LEDGER is set for
-# the call.
+# A router's region, ledger, site and tier capacities are the stack's unless ROUTER_REGION,
+# ROUTER_LEDGER, ROUTER_SITE or ROUTER_TIER_CAPACITY is set for the call.
 start_router() {
   local name="$1" port="$2" gateway="$3" collector="$4"
   local issuer_origin="${5:-$issuer}" auth_keys="${6:-$PWD/apps/router/.spin/auth-keys.db}"
@@ -100,9 +101,9 @@ start_router() {
     SPIN_VARIABLE_KEY_CACHE_STALE_S="$KEY_CACHE_STALE_S" \
     SPIN_VARIABLE_QUOTA_STORE_ADDRESS="redis://127.0.0.1:$QUOTA_PROXY_PORT" \
     SPIN_VARIABLE_QUOTA_STORE_PASSWORD="$quota_password" \
-    SPIN_VARIABLE_SITE_ID="$SITE_ID" \
+    SPIN_VARIABLE_SITE_ID="${ROUTER_SITE:-$SITE_ID}" \
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
-    SPIN_VARIABLE_TIER_MAX_IN_FLIGHT="$TIER_MAX_IN_FLIGHT" \
+    SPIN_VARIABLE_TIER_MAX_IN_FLIGHT="${ROUTER_TIER_CAPACITY:-$TIER_MAX_IN_FLIGHT}" \
     SPIN_VARIABLE_LEDGER_ORIGIN="$ledger" \
     SPIN_VARIABLE_LEDGER_KID="$(ledger_signing ledger kid)" \
     SPIN_VARIABLE_LEDGER_KEY="$(ledger_signing ledger key)" \
@@ -247,3 +248,5 @@ ROUTER_LEDGER="http://127.0.0.1:$UNUSED_PORT" \
 ROUTER_REGION=region-b ROUTER_LEDGER="http://127.0.0.1:$LEDGER_B_PORT" \
   ROUTER_CLASSIFIER="http://127.0.0.1:$CLASSIFIER_B_PORT" \
   start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp"
+ROUTER_SITE="$DECIDE_SITE_ID" ROUTER_TIER_CAPACITY="$DECIDE_TIER_MAX_IN_FLIGHT" \
+  start_router router-decide "$ROUTER_DECIDE_PORT" "$gateway" "$otlp"

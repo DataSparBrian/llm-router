@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { signToken } from "@llm-router/auth/jws";
 import { parseRouterConfig } from "@llm-router/contracts";
 
@@ -22,8 +23,10 @@ export const ROUTER_NO_ISSUER = local(env("ROUTER_NO_ISSUER_PORT", "3005"));
 export const METRICS = local(env("METRICS_PORT", "8889"));
 export const ROUTER_NO_LEDGER = local(env("ROUTER_NO_LEDGER_PORT", "3009"));
 export const ROUTER_B = local(env("ROUTER_B_PORT", "3010"));
+export const ROUTER_DECIDE = local(env("ROUTER_DECIDE_PORT", "3014"));
 export const KEY_CACHE_FRESH_S = Number(env("KEY_CACHE_FRESH_S", "2"));
-const LOG_DIR = join(ROOT, env("STACK_DIR", ".stack"), "logs");
+const STACK_DIR = join(ROOT, env("STACK_DIR", ".stack"));
+const LOG_DIR = join(STACK_DIR, "logs");
 
 export const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 
@@ -169,6 +172,13 @@ export async function chat(
   });
 }
 
+// Call before a burst of requests. The test profile lets the signing keys expire after 30 s; when
+// they do, one request fetches them again and any others at that moment get 503 (ADR 0017).
+export async function warmKeys(): Promise<void> {
+  const response = await chat(ROUTER, {});
+  await response.text();
+}
+
 type JaegerTrace = {
   spans: unknown[];
   processes: Record<string, { serviceName: string }>;
@@ -215,6 +225,32 @@ export async function metricValue(name: string, labels: Record<string, string> =
 // Drills on region-a's classifier service (scripts/classifier.sh).
 export function classifierDrill(...args: string[]): void {
   execFileSync(join(ROOT, "scripts", "classifier.sh"), args, { cwd: ROOT, stdio: "pipe" });
+}
+
+// Makes every request for one model fail with this status; 0 clears it. The gateway sends a tier's
+// own model name, so this fails one tier.
+export async function failModel(model: string, status: number): Promise<void> {
+  const response = await fetch(`${MOCK}/__control/model-fault`, {
+    method: "POST",
+    body: JSON.stringify({ model, status }),
+  });
+  if (!response.ok) throw new Error(`could not set a fault on ${model}`);
+}
+
+// Runs work while a router's breaker store cannot be read or written: its one table is renamed.
+export async function withoutBreakerStore(app: string, work: () => Promise<void>): Promise<void> {
+  const file = join(STACK_DIR, `${app}-breaker.db`);
+  const rename = (from: string, to: string) => {
+    const db = new DatabaseSync(file);
+    db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+    db.close();
+  };
+  rename("spin_key_value", "spin_key_value_away");
+  try {
+    await work();
+  } finally {
+    rename("spin_key_value_away", "spin_key_value");
+  }
 }
 
 // The mock provider's chat requests by model name, which the gateway sets per tier.

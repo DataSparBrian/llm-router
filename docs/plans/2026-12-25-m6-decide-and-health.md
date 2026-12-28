@@ -124,9 +124,9 @@ As built: `apps/router/src/explain.ts` builds the map; `decide` sets it and a do
 
 Files: `tests/integration/decide.test.ts` (new), `deploy/local/otel-collector.yaml`, `tests/integration/metrics.test.ts`, `docs/runbooks/local.md`.
 
-- [ ] **Step 1: Exit proof.** The mock fails every request for one model: after 3 failures that tier receives nothing while open, the next ranked tier serves, and after the fault is cleared one probe restores it within about 7 s. A provider 4xx storm opens nothing. Every `route_decided` line names every configured tier. Pins hold, upgrade and break as D6 says. Capacity: with a small `tier_max_in_flight`, Flex stops at 70%, Standard at 80%, Priority at 90%, and Reserved is served to 100% while Priority is refused; slots return to zero after the run.
-- [ ] **Step 2: Failure modes.** Quota store down during `decide` (D4's lane rule, no pin, `capacity_skipped`); breaker store unavailable (tiers treated as healthy, logged); gateway unreachable (no tier opens).
-- [ ] **Step 3: Metrics and runbook.** Counts by tier outcome, pin outcome, `when_full` outcome, refusals with `cheaper_had_room`, complexity score and breaker events; runbook sections for reading a decision, a tier down, lanes and shares, pins, `min_tier`.
+- [x] **Step 1: Exit proof.** The mock fails every request for one model: after 3 failures that tier receives nothing while open, the next ranked tier serves, and after the fault is cleared one probe restores it within about 7 s. A provider 4xx storm opens nothing. Every `route_decided` line names every configured tier. Pins hold, upgrade and break as D6 says. Capacity: with a small `tier_max_in_flight`, Flex stops at 70%, Standard at 80%, Priority at 90%, and Reserved is served to 100% while Priority is refused; slots return to zero after the run.
+- [x] **Step 2: Failure modes.** Quota store down during `decide` (D4's lane rule, no pin, `capacity_skipped`); breaker store unavailable (tiers treated as healthy, logged); gateway unreachable (no tier opens).
+- [x] **Step 3: Metrics and runbook.** Counts by tier outcome, pin outcome, `when_full` outcome, refusals with `cheaper_had_room`, complexity score and breaker events; runbook sections for reading a decision, a tier down, lanes and shares, pins, `min_tier`.
 
 ### Task 7: SLO, outcome check, gates and release
 

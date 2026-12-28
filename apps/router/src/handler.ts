@@ -581,6 +581,10 @@ async function handleChat(
   const finish = async (end: RequestEnd): Promise<void> => {
     if (finished) return;
     finished = true;
+    // The tiers were used as if healthy (ADR 0023): said once, however many reads failed.
+    if (health.storeFailed()) {
+      deps.log.error({ ...logBase(scope), ...who, event: "health_store_error" });
+    }
     const idle = await settle(end);
     // The slot is released before the model check: the check is not the provider call and must
     // not hold in-flight capacity (M6 plan Task 0a). The Redis call is synchronous in Spin, so it
