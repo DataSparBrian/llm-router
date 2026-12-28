@@ -74,11 +74,12 @@ describe("complexity (D5)", () => {
     Array.from({ length: count }, () => user(content));
 
   test("0 points is low; 1 is near and counts as low (ADR 0024); 2 or more is high", () => {
-    expect(complexity({ messages: messages(1) })).toEqual({ band: "low", near: false });
-    expect(complexity({ messages: messages(6) })).toEqual({ band: "low", near: true });
+    expect(complexity({ messages: messages(1) })).toEqual({ band: "low", near: false, score: 0 });
+    expect(complexity({ messages: messages(6) })).toEqual({ band: "low", near: true, score: 1 });
     expect(complexity({ messages: messages(1, "x".repeat(8192)) })).toEqual({
       band: "high",
       near: false,
+      score: 2,
     });
   });
 

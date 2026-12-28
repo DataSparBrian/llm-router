@@ -45,10 +45,11 @@ export type PlaceInput = {
   holdMs: number;
 };
 
-type PinReport = { pin: PinOutcome; pinBroken?: PinBreak };
+// full: the candidates the script checked and found without room.
+type PlaceReport = { pin: PinOutcome; pinBroken?: PinBreak; full: string[] };
 export type PlaceResult =
-  | ({ ok: true; tier: string; moved: boolean } & PinReport)
-  | ({ ok: false; tier: string; cheaperHadRoom: boolean } & PinReport) // the full tier
+  | ({ ok: true; tier: string; moved: boolean } & PlaceReport)
+  | ({ ok: false; tier: string; cheaperHadRoom: boolean } & PlaceReport) // the full tier
   | { ok: false; failure: QuotaFailure };
 
 const PINS = new Map<number, PinOutcome>([
@@ -101,14 +102,21 @@ function pinBreak(input: PlaceInput, pinned: number): PinBreak {
 }
 
 export function parsePlacement(input: PlaceInput, results: RedisResult[]): PlaceResult {
-  const [code, index, pinCode, pinned, moved, room] = integers(results, 6) ?? [];
+  const [code, index, pinCode, pinned, moved, room, fullBits] = integers(results, 7) ?? [];
   const tier = index === undefined ? undefined : input.candidates[index - 1]?.tier;
   const pin = pinCode === undefined ? undefined : PINS.get(pinCode);
-  if (tier === undefined || pin === undefined || pinned === undefined) {
+  if (tier === undefined || pin === undefined || pinned === undefined || fullBits === undefined) {
     return { ok: false, failure: "script" };
   }
-  const report: PinReport =
-    pin === "broken" ? { pin, pinBroken: pinBreak(input, pinned) } : { pin };
+  // Division, not a bit shift: 32 tiers need more bits than a signed 32-bit integer holds.
+  const full = input.candidates
+    .filter((_, i) => Math.floor(fullBits / 2 ** i) % 2 === 1)
+    .map((candidate) => candidate.tier);
+  const report: PlaceReport = {
+    pin,
+    ...(pin === "broken" ? { pinBroken: pinBreak(input, pinned) } : {}),
+    full,
+  };
   if (code === ADMITTED) return { ok: true, tier, moved: moved === 1, ...report };
   if (code === LOAD_SHED) return { ok: false, tier, cheaperHadRoom: room === 1, ...report };
   return { ok: false, failure: "script" };

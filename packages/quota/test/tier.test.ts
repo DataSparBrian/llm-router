@@ -34,8 +34,14 @@ const INPUT: PlaceInput = {
 
 describe("place", () => {
   test("sends one EVAL: a key per candidate and the pin, then the tiers in order", () => {
-    const { calls, open } = fake([int(1), int(1), int(2), int(0), int(0), int(0)]);
-    expect(place(open, INPUT)).toEqual({ ok: true, tier: "small", moved: false, pin: "set" });
+    const { calls, open } = fake([int(1), int(1), int(2), int(0), int(0), int(0), int(0)]);
+    expect(place(open, INPUT)).toEqual({
+      ok: true,
+      tier: "small",
+      moved: false,
+      pin: "set",
+      full: [],
+    });
     expect(calls).toEqual([
       {
         command: "EVAL",
@@ -59,8 +65,13 @@ describe("place", () => {
     ]);
   });
 
+  test("names the tiers found without room, from the script's bits", () => {
+    const { open } = fake([int(3), int(1), int(0), int(0), int(0), int(0), int(3)]);
+    expect(place(open, INPUT)).toMatchObject({ ok: false, full: ["small", "economy"] });
+  });
+
   test("a cost beyond a safe integer is sent as the largest one, not as a wrong number", () => {
-    const { calls, open } = fake([int(1), int(1), int(0), int(0), int(0), int(0)]);
+    const { calls, open } = fake([int(1), int(1), int(0), int(0), int(0), int(0), int(0)]);
     const candidates = [{ tier: "small", costMicro: Number.POSITIVE_INFINITY, upgrades: false }];
     place(open, { ...INPUT, candidates });
     expect(calls[0]?.args).toContain(Number.MAX_SAFE_INTEGER);
@@ -78,9 +89,9 @@ describe("place", () => {
     for (const reply of [
       [],
       [int(1)],
-      [int(1), int(3), int(0), int(0), int(0), int(0)], // no third candidate
-      [int(7), int(1), int(0), int(0), int(0), int(0)],
-      [int(1), int(1), int(9), int(0), int(0), int(0)],
+      [int(1), int(3), int(0), int(0), int(0), int(0), int(0)], // no third candidate
+      [int(7), int(1), int(0), int(0), int(0), int(0), int(0)],
+      [int(1), int(1), int(9), int(0), int(0), int(0), int(0)],
     ]) {
       expect(place(fake(reply).open, INPUT)).toEqual({ ok: false, failure: "script" });
     }

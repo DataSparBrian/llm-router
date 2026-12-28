@@ -67,7 +67,13 @@ const pinOf = (key: string) => asAdmin(["HGET", key, "tier"]).output;
 describe("placing a request without a session", () => {
   test("takes the first ranked tier and holds one slot there, and nowhere else", () => {
     const request = input();
-    expect(placeAt(request)).toEqual({ ok: true, tier: "cheap", moved: false, pin: "none" });
+    expect(placeAt(request)).toEqual({
+      ok: true,
+      tier: "cheap",
+      moved: false,
+      pin: "none",
+      full: [],
+    });
     expect(RANKED.map((t) => held(request.site, t.tier))).toEqual([1, 0, 0]);
   });
 
@@ -106,6 +112,7 @@ describe("placing a request without a session", () => {
         tier: "small",
         cheaperHadRoom: true,
         pin: "none",
+        full: ["small"],
       });
       expect(held(request.site, "cheap")).toBe(0);
     }
@@ -146,7 +153,13 @@ describe("when_full: cheaper", () => {
   test("moves to the first ranked tier that costs no more, and holds the slot there", () => {
     const request = input({ candidates: capableFirst, whenFull: "cheaper" });
     fill(request.site, "large", 8);
-    expect(placeAt(request)).toEqual({ ok: true, tier: "small", moved: true, pin: "none" });
+    expect(placeAt(request)).toEqual({
+      ok: true,
+      tier: "small",
+      moved: true,
+      pin: "none",
+      full: ["large"],
+    });
     expect([held(request.site, "large"), held(request.site, "small")]).toEqual([8, 1]);
   });
 
@@ -154,7 +167,12 @@ describe("when_full: cheaper", () => {
     const request = input({ candidates: capableFirst, whenFull: "cheaper" });
     fill(request.site, "large", 8);
     fill(request.site, "small", 7); // Standard could still use slot 8
-    expect(placeAt(request)).toMatchObject({ ok: true, tier: "cheap", moved: true });
+    expect(placeAt(request)).toMatchObject({
+      ok: true,
+      tier: "cheap",
+      moved: true,
+      full: ["large", "small"],
+    });
   });
 
   test("never moves to a costlier tier", () => {
@@ -220,7 +238,13 @@ describe("session pins (plan D6)", () => {
   test("pinned tier full, first tier no costlier: placed there, and the pin stays as it was", () => {
     const request = pinned("small");
     fill(request.site, "small", 8);
-    expect(placeAt(request)).toEqual({ ok: true, tier: "cheap", moved: false, pin: "kept" });
+    expect(placeAt(request)).toEqual({
+      ok: true,
+      tier: "cheap",
+      moved: false,
+      pin: "kept",
+      full: ["small"],
+    });
     expect(pinOf(request.pinKey)).toBe("small");
     expect(ttl(request.pinKey)).toBeLessThanOrEqual(5_000);
   });
@@ -236,7 +260,12 @@ describe("session pins (plan D6)", () => {
     const request = pinned("small");
     fill(request.site, "small", 8);
     fill(request.site, "cheap", 8);
-    expect(placeAt(request)).toMatchObject({ ok: false, tier: "cheap", pin: "kept" });
+    expect(placeAt(request)).toMatchObject({
+      ok: false,
+      tier: "cheap",
+      pin: "kept",
+      full: ["cheap", "small"],
+    });
   });
 
   test("a broken pin whose new tier is full is refused and not written", () => {

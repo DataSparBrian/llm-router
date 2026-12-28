@@ -231,7 +231,7 @@ describe("judge: safety actions (D4)", () => {
 describe("judge: complexity and logs", () => {
   it("records the complexity band", async () => {
     const { ctx } = await judged(flagTenant, "```\ncode\n```");
-    expect(ctx.complexity).toEqual({ band: "low", near: true });
+    expect(ctx.complexity).toEqual({ band: "low", near: true, score: 1 });
   });
 
   it("no log line carries request text, on any outcome", async () => {

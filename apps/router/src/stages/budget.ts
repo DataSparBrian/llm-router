@@ -14,6 +14,7 @@ import {
 } from "@llm-router/contracts";
 import { moveToTier } from "../capacity.ts";
 import { pickDowngrade, type TierCost } from "../downgrade.ts";
+import { explainDowngrade } from "../explain.ts";
 import { countsTowardLedgerBreaker } from "../ledger.ts";
 import type { RequestContext, Stage, StageResult } from "../pipeline.ts";
 
@@ -197,9 +198,13 @@ export const budget: Stage = async (ctx, deps) => {
   if (pick === undefined) return refused("budget_exhausted", decision.tier);
   // The capacity slot follows the request to the new tier, before anything is reserved there.
   const moved = moveToTier(quota, { ...ctx, ledgerMs }, pick.tier);
-  if (!moved.ok) return moved;
+  const explain = (outcome: "downgraded_to" | "full") =>
+    explainDowngrade(ctx.tierOutcomes, decision.tier, pick.tier, outcome);
+  if (!moved.ok) {
+    return { ...moved, ctx: { ...(moved.ctx ?? ctx), tierOutcomes: explain("full") } };
+  }
   // A probe claimed for the first tier is not this tier's.
-  const onNewTier: RequestContext = { ...moved.ctx };
+  const onNewTier: RequestContext = { ...moved.ctx, tierOutcomes: explain("downgraded_to") };
   delete onNewTier.probe;
   if (probe) onNewTier.probe = true;
   const downgraded = { tier: pick.tier, reason: "BUDGET_DOWNGRADED" as const };

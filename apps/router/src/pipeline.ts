@@ -22,6 +22,7 @@ import type { CompiledDetectors } from "@llm-router/detect/detectors";
 import type { RedisConn } from "@llm-router/quota/admit";
 import type { Breaker } from "@llm-router/spin-support/breaker";
 import type { LedgerResult } from "./ledger.ts";
+import type { TierOutcomes } from "./explain.ts";
 import type { Health } from "./health.ts";
 
 // What the pipeline knows about one request. Each stage returns a new context; none mutates.
@@ -52,6 +53,7 @@ export type RequestContext = {
   // these, so it never reaches a tier that class or health removed (M6 plan D1).
   allowedTiers?: readonly string[];
   decision?: { tier: string; reason: ReasonCode };
+  tierOutcomes?: TierOutcomes; // what happened to every configured tier, set by decide (plan D7)
   // The tier whose in-flight count holds this request's slot (M6 plan D4): only one with a stated
   // capacity. Always the tier that is called; released with the slot, exactly once.
   tierSlot?: string;

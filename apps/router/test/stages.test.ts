@@ -45,7 +45,7 @@ describe("decide", () => {
       ["__proto__"],
     ]) {
       const ctx = dataClasses === undefined ? CONTEXT : { ...CONTEXT, dataClasses };
-      expect(await decide(ctx, DEPS)).toEqual({ ok: false, reason: "NO_ALLOWED_TIER" });
+      expect(await decide(ctx, DEPS)).toMatchObject({ ok: false, reason: "NO_ALLOWED_TIER" });
     }
   });
 
@@ -197,7 +197,9 @@ describe("decide: policy and floor (M6 plan D5, D8; ADR 0024)", () => {
       ...routerConfig({ tenants: { anonymous: { min_tier: "small" } } }),
       data_classes: { restricted: ["economy"] },
     };
-    expect(await decide({ ...CONTEXT, dataClasses: ["restricted"] }, { ...DEPS, config })).toEqual({
+    expect(
+      await decide({ ...CONTEXT, dataClasses: ["restricted"] }, { ...DEPS, config }),
+    ).toMatchObject({
       ok: false,
       reason: "NO_TIER_AT_MIN",
     });

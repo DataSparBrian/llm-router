@@ -103,7 +103,7 @@ describe("decide: tier capacity", () => {
       [0.999, 8],
     ] as const) {
       const { deps, redis } = setup({ random });
-      redis.placeReply = [3, 1, 0, 0, 0, 1];
+      redis.placeReply = [3, 1, 0, 0, 0, 1, 0];
       expect(await decide(request({ lane: "reserved" }), deps)).toMatchObject({
         ok: false,
         reason: "LOAD_SHED",
@@ -116,7 +116,7 @@ describe("decide: tier capacity", () => {
   it("a request moved by when_full holds the tier it moved to, which leads the surviving list", async () => {
     const tenant = { when_full: "cheaper", prefer: "capable" };
     const { deps, redis } = setup({ tenant, capacity: { frontier: 5, small: 10 } });
-    redis.placeReply = [1, 3, 0, 0, 1, 0]; // frontier, large, small, economy: the third
+    redis.placeReply = [1, 3, 0, 0, 1, 0, 0]; // frontier, large, small, economy: the third
     expect(await decide(request(), deps)).toMatchObject({
       ok: true,
       ctx: {
@@ -178,7 +178,7 @@ describe("decide: the store is unavailable (plan D4)", () => {
 describe("decide: session pins (plan D6)", () => {
   it("a used pin routes to its tier for SESSION_PIN; the store gets a hash, never the value", async () => {
     const { deps, redis, lines } = setup({ capacity: {} });
-    redis.placeReply = [1, 2, 1, 2, 0, 0];
+    redis.placeReply = [1, 2, 1, 2, 0, 0, 0];
     const result = await decide(request({ sessionHeader: "SECRET-session" }), deps);
     expect(result).toMatchObject({
       ok: true,
@@ -199,7 +199,7 @@ describe("decide: session pins (plan D6)", () => {
       statuses: { large: "open" },
     });
     // Candidates small and frontier; then the removed: economy (below_min) and large (unhealthy).
-    redis.placeReply = [1, 1, 4, 3, 0, 0];
+    redis.placeReply = [1, 1, 4, 3, 0, 0, 0];
     const result = await decide(request({ sessionHeader: "session-1" }), deps);
     const named = redis.places[0]?.slice(-4) ?? [];
     expect(named.slice(0, 2)).toEqual(["small", "frontier"]);
@@ -237,7 +237,7 @@ describe("decide: half-open tiers with a store call", () => {
     const { deps, redis, claims } = setup({
       statuses: { economy: "half_open", small: "half_open" },
     });
-    redis.placeReply = [1, 2, 1, 2, 0, 0];
+    redis.placeReply = [1, 2, 1, 2, 0, 0, 0];
     expect(await decide(request({ sessionHeader: "session-1" }), deps)).toMatchObject({
       ok: true,
       ctx: { decision: { tier: "small" }, probe: true },
