@@ -13,6 +13,7 @@ import {
   logLines,
   requestsByModel,
   token,
+  warmKeys,
 } from "./stack.ts";
 
 afterAll(() => {
@@ -221,6 +222,7 @@ describe("M5 failure modes", () => {
   }, 60_000);
 
   it("one tenant's large texts do not slow another tenant", async () => {
+    await warmKeys();
     const heavy = Array.from({ length: 8 }, () =>
       send("dev-client-table", { messages: [user("x ".repeat(32_000))], stream: true }),
     );

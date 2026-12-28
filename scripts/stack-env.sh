@@ -27,10 +27,13 @@
 : "${GATEWAY_B_PORT:=3011}"           # region-b gateway
 : "${CLASSIFIER_A_PORT:=3012}"        # classifier service, region-a (ADR 0021)
 : "${CLASSIFIER_B_PORT:=3013}"        # classifier service, region-b
+: "${ROUTER_DECIDE_PORT:=3014}"       # router with tier capacities, for the M6 exit proof
 : "${LEASE_CHUNK_SHARE:=0.05}"       # the global ledger's grant size, a share of the allowance
 : "${SITE_ID:=local-a}"
 : "${SITE_MAX_IN_FLIGHT:=100}"
 : "${TIER_MAX_IN_FLIGHT:=}"            # per-tier capacity, e.g. small:40,large:20; empty: unbounded
+: "${DECIDE_SITE_ID:=local-decide}"    # router-decide's own site, so its counts are its own
+: "${DECIDE_TIER_MAX_IN_FLIGHT:=economy:20,large:10}"
 # Timeouts; each router value is above the gateway's. Default: short, so fault tests finish
 # quickly. STACK_TIMEOUTS=production uses the apps' production defaults (for load tests).
 if [[ "${STACK_TIMEOUTS:-test}" == "production" ]]; then
@@ -51,4 +54,4 @@ export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLE
   ISSUER_PORT ROUTER_NO_ISSUER_PORT REGION GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR \
   QUOTA_PROXY_PORT QUOTA_PROXY_ADMIN_PORT SITE_ID SITE_MAX_IN_FLIGHT TIER_MAX_IN_FLIGHT OTLP_PORT METRICS_PORT \
   LEDGER_DB_PROXY_PORT LEDGER_DB_PROXY_ADMIN_PORT LEDGER_A_PORT LEDGER_B_PORT LEDGER_GLOBAL_PORT \
-  ROUTER_NO_LEDGER_PORT ROUTER_B_PORT GATEWAY_B_PORT LEASE_CHUNK_SHARE CLASSIFIER_A_PORT CLASSIFIER_B_PORT
+  ROUTER_NO_LEDGER_PORT ROUTER_B_PORT ROUTER_DECIDE_PORT DECIDE_SITE_ID DECIDE_TIER_MAX_IN_FLIGHT GATEWAY_B_PORT LEASE_CHUNK_SHARE CLASSIFIER_A_PORT CLASSIFIER_B_PORT

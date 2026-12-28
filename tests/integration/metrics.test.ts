@@ -1,8 +1,16 @@
 // Metrics through the OpenTelemetry Collector (plan D6, M3 Task 5): the router's log lines become
 // counts by event, reason and lane, and its quota call time becomes a histogram.
+import { randomUUID } from "node:crypto";
 import { DECISION_YES_MARKER } from "@llm-router/mock-provider";
 import { describe, expect, it } from "vitest";
-import { PROMPT_MARKER, ROUTER, eventually, metricValue, requestToken } from "./stack.ts";
+import {
+  PROMPT_MARKER,
+  ROUTER,
+  ROUTER_DECIDE,
+  eventually,
+  metricValue,
+  requestToken,
+} from "./stack.ts";
 
 const RATE_LIMITED = { event: "request_failed", reason: "RATE_LIMITED", job: "llm-router-edge" };
 
@@ -81,4 +89,37 @@ describe("M5 metrics", () => {
       }),
     ).toBeGreaterThan(0);
   });
+});
+
+describe("M6 metrics", () => {
+  it("counts a decision by tier, pin and complexity score, and every tier's outcome", async () => {
+    const decision = {
+      tier: "economy",
+      reason: "POLICY_CHEAPEST",
+      pin: "set",
+      complexityScore: "0",
+    };
+    const outcomes = { tier_economy: "chosen", tier_small: "ranked_lower", tier_frontier: "class" };
+    const counts = async () => [
+      await metricValue("llm_router_decisions_total", decision),
+      await metricValue("llm_router_tier_outcomes_total", outcomes),
+    ];
+    const before = await counts();
+    const response = await fetch(`${ROUTER_DECIDE}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${await requestToken("dev-client-decide")}`,
+        "x-llm-router-session": randomUUID(),
+      },
+      body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }] }),
+    });
+    await response.text();
+    expect(response.status).toBe(200);
+    const counted = await eventually(
+      async () => (await counts()).every((count, i) => count === (before[i] ?? 0) + 1),
+      20_000,
+    );
+    expect(counted).toBe(true);
+  }, 30_000);
 });

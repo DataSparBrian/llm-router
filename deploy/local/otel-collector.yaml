@@ -4,6 +4,11 @@
 #   llm_router_log_events_total{event,reason,lane,quotaFailure,budgetOutcome,ledgerFailure,
 #                               safety,screenFailure,modelFailure}
 #                                                   one per log line; "none" when a field is absent
+#   llm_router_decisions_total{tier,reason,pin,whenFull,cheaperHadRoom,complexityScore}
+#                                                   one per decision, refusals included (M6)
+#   llm_router_tier_outcomes_total{tier_<name>}     one per decision, a label for each tier
+#   llm_router_tier_breaker_events_total{event,tier,upstreamClass}
+#                                                   one per opening or closing of a tier's breaker
 #   llm_router_quota_call_duration_milliseconds     the quota store call, from the quotaMs field
 #   llm_router_ledger_call_duration_milliseconds    the router's reserve call(s), from ledgerMs
 #   llm_router_settle_call_duration_milliseconds    the router's settle call, from settleMs
@@ -33,6 +38,12 @@ processors:
           - IsString(log.body) and IsMatch(log.body, "^\\{")
         statements:
           - merge_maps(log.attributes, ParseJSON(log.body), "upsert")
+          # One attribute per tier, for llm_router.tier_outcomes. The names are those under
+          # router.tiers in config/example.yaml: a site with other tiers lists its own here and there.
+          - set(log.attributes["tier_small"], log.attributes["tiers"]["small"]) where log.attributes["tiers"] != nil
+          - set(log.attributes["tier_large"], log.attributes["tiers"]["large"]) where log.attributes["tiers"] != nil
+          - set(log.attributes["tier_frontier"], log.attributes["tiers"]["frontier"]) where log.attributes["tiers"] != nil
+          - set(log.attributes["tier_economy"], log.attributes["tiers"]["economy"]) where log.attributes["tiers"] != nil
   # The connectors emit per-batch deltas; Prometheus needs running totals.
   delta_to_cumulative: {}
 
@@ -59,6 +70,48 @@ connectors:
           - key: screenFailure
             default_value: none
           - key: modelFailure
+            default_value: none
+      # M6 plan Task 6. A refused decision has no tier; its reason is the refusal.
+      llm_router.decisions:
+        description: Decisions, by chosen tier, reason, pin outcome, when_full outcome, whether a refusal had a cheaper tier with room, and complexity score.
+        conditions:
+          - attributes["event"] == "route_decided"
+        attributes:
+          - key: tier
+            default_value: none
+          - key: reason
+            default_value: none
+          - key: pin
+            default_value: none
+          - key: whenFull
+            default_value: none
+          - key: cheaperHadRoom
+            default_value: none
+          - key: complexityScore
+            default_value: none
+      llm_router.tier_outcomes:
+        description: Decisions, by what happened to each tier.
+        conditions:
+          - attributes["event"] == "route_decided"
+        attributes:
+          - key: tier_small
+            default_value: none
+          - key: tier_large
+            default_value: none
+          - key: tier_frontier
+            default_value: none
+          - key: tier_economy
+            default_value: none
+      llm_router.tier_breaker_events:
+        description: Openings and closings of a tier's breaker, by tier and the provider failure that opened it.
+        conditions:
+          - attributes["event"] == "tier_breaker_open" or attributes["event"] == "tier_breaker_closed"
+        attributes:
+          - key: event
+            default_value: none
+          - key: tier
+            default_value: none
+          - key: upstreamClass
             default_value: none
   signal_to_metrics:
     logs:

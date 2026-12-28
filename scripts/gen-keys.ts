@@ -55,6 +55,13 @@ export const CLIENTS = {
   "dev-client-free": { tenant: "dev-tenant-free", region: "region-a", scopes: ["chat"] },
   "dev-client-internal": { tenant: "dev-tenant-internal", region: "region-a", scopes: ["chat"] },
   "dev-client-thrifty": { tenant: "dev-tenant-thrifty", region: "region-a", scopes: ["chat"] },
+  // M6 exit proof (plan Task 6): every lane it tests, on the default tier order.
+  "dev-client-decide": {
+    tenant: "dev-tenant-decide",
+    region: "region-a",
+    scopes: ["chat", "lane:reserved", "lane:priority", "lane:flex"],
+  },
+  "dev-client-cheaper": { tenant: "dev-tenant-cheaper", region: "region-a", scopes: ["chat"] },
   // Load tests on a free tier (M5 Task 7): baseline free_first, otherwise like dev-client-load.
   "dev-client-load-free": { tenant: "dev-tenant-load-free", region: "region-a", scopes: ["chat"] },
 } as const;
@@ -202,6 +209,18 @@ export const SCREENED_TENANTS = {
   "dev-tenant-internal": { baseline_data_class: "internal", detectors: [restrictedDetector] },
 };
 
+// M6 exit proof (plan Task 6). decide has no prefer, so the default order by price and complexity
+// applies; cheaper opts in to moving from a full tier to one that costs no more (ADR 0023).
+export const DECIDE_TENANTS = {
+  "dev-tenant-decide": { baseline_data_class: "internal", detectors: [restrictedDetector] },
+  "dev-tenant-cheaper": {
+    baseline_data_class: "internal",
+    detectors: [restrictedDetector],
+    prefer: ["large", "economy"],
+    when_full: "cheaper",
+  },
+};
+
 // Each tenant with a baseline class prefers that class's tiers in its order. By the default rule
 // simple requests go to the free tier (ADR 0024), and the tenants that test budgets and the priced
 // load runs would never reach the ledger.
@@ -249,7 +268,7 @@ export function stackConfig(
       detectors: loadDetectors(),
     },
   };
-  document.setIn(["router", "tenants"], withTierOrder(tenants));
+  document.setIn(["router", "tenants"], { ...withTierOrder(tenants), ...DECIDE_TENANTS });
   document.setIn(["router", "data_classes"], STACK_DATA_CLASSES);
   const categories =
     (

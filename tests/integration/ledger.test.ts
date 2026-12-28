@@ -17,6 +17,7 @@ import {
   metricValue,
   signedToken,
   signingKeyFile,
+  warmKeys,
 } from "./stack.ts";
 
 afterAll(() => {
@@ -139,6 +140,7 @@ describe("budgets end to end (M4 exit proof)", () => {
   it("two regions spending one budget at once never reserve more than the allowance", async () => {
     const ALLOWANCE = 5000;
     const { tenant, a, b } = await tenantWith([String(ALLOWANCE), "stop"]);
+    await warmKeys();
     // Waves of 10 at once (5 per region), under the tenant's in-flight cap, until both refuse.
     const refused = { a: false, b: false };
     const all: Sent[] = [];

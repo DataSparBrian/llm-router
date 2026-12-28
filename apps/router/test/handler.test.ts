@@ -1337,6 +1337,31 @@ describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
     expect(names).not.toContain("tier_breaker_open");
   });
 
+  it("a breaker store that cannot be read or written keeps every tier, logged once per request", async () => {
+    const down = () => {
+      throw new Error("store down");
+    };
+    const unwritable = new MemoryStore();
+    unwritable.set = down;
+    const unusable = new MemoryStore();
+    unusable.get = down;
+    unusable.set = down;
+    for (const breakerStore of [unusable, unwritable]) {
+      const s = setup({ breakerStore, respond: () => upstreamError("server") });
+      for (let i = 0; i < 4; i += 1) expect((await send(s)).status).toBe(502);
+      expect(tierOf(s)).toEqual(["small", "small", "small", "small"]);
+      const failures = s.events().filter((e) => e.event === "health_store_error");
+      expect(failures).toHaveLength(4);
+      expect(failures[0]).toMatchObject({ level: "error", tenant: "tenant-a" });
+    }
+  });
+
+  it("a working breaker store logs no health_store_error", async () => {
+    const s = setup({ breakerStore: new MemoryStore() });
+    await send(s);
+    expect(s.events().some((e) => e.event === "health_store_error")).toBe(false);
+  });
+
   it("every tier down: 503 NO_HEALTHY_TIER with Retry-After 5, and the gateway is not called", async () => {
     const breakerStore = new MemoryStore();
     const opened = JSON.stringify({ failures: 3, openedAtMs: 0 });

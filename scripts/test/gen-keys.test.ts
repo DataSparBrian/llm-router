@@ -6,6 +6,7 @@ import { parseIssuerConfig, parseRouterConfig } from "../../packages/contracts/s
 import { JwkSchema } from "../../packages/contracts/src/auth.ts";
 import {
   CLIENTS,
+  DECIDE_TENANTS,
   LEDGER_DB_ROLES,
   classifierKeys,
   ledgerKeys,
@@ -34,6 +35,8 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-free",
     "dev-client-internal",
     "dev-client-thrifty",
+    "dev-client-decide",
+    "dev-client-cheaper",
     "dev-client-load-free",
   ]);
   expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
@@ -74,6 +77,8 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-free": "chat",
     "dev-client-internal": "chat",
     "dev-client-thrifty": "chat",
+    "dev-client-decide": "chat lane:reserved lane:priority lane:flex",
+    "dev-client-cheaper": "chat",
     "dev-client-load-free": "chat",
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
@@ -87,6 +92,8 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-tenant-thrifty",
     "dev-tenant-internal",
     "dev-tenant-load-free",
+    "dev-tenant-decide",
+    "dev-tenant-cheaper",
   ]);
   expect(tenants).toMatchObject({
     "dev-tenant-burst": { requests_per_minute: 5 },
@@ -163,9 +170,22 @@ test("each dev tenant with a baseline class prefers that class's tiers, in its o
   // Otherwise the free tier ranks first for simple requests (ADR 0024), and the priced tenants
   // would stop exercising the ledger.
   const { tenants, data_classes: classes } = parseRouterConfig(stackConfig(example, {}));
-  const withBaseline = Object.values(tenants).filter((t) => t.baseline_data_class !== undefined);
+  // The M6 proof's tenants test the order itself, so theirs is set apart (below).
+  const withBaseline = Object.entries(tenants)
+    .filter(([name, t]) => t.baseline_data_class !== undefined && !(name in DECIDE_TENANTS))
+    .map(([, t]) => t);
   expect(withBaseline.length).toBe(6);
   for (const tenant of withBaseline) {
     expect(tenant.prefer).toEqual(classes[tenant.baseline_data_class ?? ""]);
   }
+});
+
+test("the M6 proof's tenants use the default tier order, or move from a full tier by choice", () => {
+  const { tenants } = parseRouterConfig(stackConfig(example, {}));
+  expect(tenants["dev-tenant-decide"]).not.toHaveProperty("prefer");
+  expect(tenants["dev-tenant-decide"]?.when_full).toBe("refuse");
+  expect(tenants["dev-tenant-cheaper"]).toMatchObject({
+    prefer: ["large", "economy"],
+    when_full: "cheaper",
+  });
 });
