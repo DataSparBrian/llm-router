@@ -28,7 +28,21 @@ export function bucketCapacity(perMinute: number): number {
   return Math.max(1, (perMinute * BUCKET_SECONDS) / 60);
 }
 
-const ADMIT_LOGIC = `
+// Records a slot in an in-flight set until it expires; a short hold never shortens the key's TTL.
+const HOLD = `
+local function hold(key, slot, expires, ttl)
+  redis.call('ZADD', key, expires, slot)
+  if redis.call('PTTL', key) < ttl then redis.call('PEXPIRE', key, ttl) end
+end
+`;
+
+// Redis's own clock in ms, as every production script reads it.
+const REDIS_NOW = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+`;
+
+const ADMIT_LOGIC = `${HOLD}
 local function bucket(key, per_minute, cost, now)
   local cap = math.max(1, per_minute * ${String(BUCKET_SECONDS)} / 60)
   local rate = per_minute / 60000
@@ -50,11 +64,6 @@ local function charge(b, now)
   local left = b.tokens - b.cost
   redis.call('HSET', b.key, 'tokens', tostring(left), 'updated_at', tostring(now))
   redis.call('PEXPIRE', b.key, math.ceil((b.cap - left) / b.rate) + 1000)
-end
-
-local function hold(key, slot, expires, ttl)
-  redis.call('ZADD', key, expires, slot)
-  if redis.call('PTTL', key) < ttl then redis.call('PEXPIRE', key, ttl) end
 end
 
 local function admit(now)
@@ -87,9 +96,8 @@ end
 `;
 
 // Production: Redis's clock.
-export const ADMIT_SCRIPT = `${ADMIT_LOGIC}
-local t = redis.call('TIME')
-return admit(tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000))
+export const ADMIT_SCRIPT = `${ADMIT_LOGIC}${REDIS_NOW}
+return admit(now)
 `;
 
 // Tests only: the same logic at a supplied time, ARGV[9] in ms.
@@ -97,7 +105,8 @@ export const ADMIT_SCRIPT_AT = `${ADMIT_LOGIC}
 return admit(tonumber(ARGV[9]))
 `;
 
-// KEYS: 1 q:<tenant>:inflight  2 site:<site>:inflight  3 q:<tenant>:tpm.
+// KEYS: 1 q:<tenant>:inflight  2 site:<site>:inflight  3 q:<tenant>:tpm
+//       4 the tier's in-flight set, only if the request holds a slot on a tier (M6 plan D4).
 // ARGV: 1 slot id  2 tokens to refund  3 tokens/min.
 // Removes the slot and gives back tokens admission charged but the request did not use (M4 plan
 // D11). The refund is added to the tokens bucket as it stands, never above its capacity; a bucket
@@ -105,6 +114,7 @@ return admit(tonumber(ARGV[9]))
 export const RELEASE_SCRIPT = `
 redis.call('ZREM', KEYS[1], ARGV[1])
 redis.call('ZREM', KEYS[2], ARGV[1])
+if KEYS[4] then redis.call('ZREM', KEYS[4], ARGV[1]) end
 local refund = tonumber(ARGV[2])
 if refund > 0 then
   local tokens = tonumber(redis.call('HMGET', KEYS[3], 'tokens')[1])
@@ -122,4 +132,119 @@ export function admitKeys(tenant: string, site: string): [string, string, string
 
 export function releaseKeys(tenant: string, site: string): [string, string, string] {
   return [`q:${tenant}:inflight`, `site:${site}:inflight`, `q:${tenant}:tpm`];
+}
+
+// The placement script (M6 plan D3, D4, D6; ADRs 0023 and 0024), decide's one call to the store.
+// It reads the session's pin, chooses the pinned tier or the first ranked one, checks that tier's
+// room for the request's lane, takes a slot there, and writes or renews the pin. A full tier
+// refuses the request, unless the tenant opted in to a cheaper one.
+//
+// KEYS: 1..n the candidates' in-flight sets, in ranked order; n+1 the pin, only with a session.
+// ARGV: 1 candidates (n)  2 tiers named (m)  3 slot id  4 hold ms  5 when full: 1 cheaper, 0 refuse
+//       6 pin TTL ms  then four per candidate: the lane's limit, Flex's limit (both -1: no stated
+//       capacity), the request's cost there, 1 if a pin on it must give way to the first tier;
+//       then m names: the candidates, then the tiers decide removed.
+// Returns { code, tier, pin, pinned, moved, cheaper_had_room }. code 1 placed, 3 LOAD_SHED; tier:
+// the candidate placed on, or the full one; pinned: the named tier the pin held, 0 for one not
+// named. A pin is a hash, so the store's user needs no command beyond admission's.
+export const PIN_NONE = 0;
+export const PIN_USED = 1;
+export const PIN_SET = 2;
+export const PIN_KEPT = 3; // its tier was full; this request does not change it
+export const PIN_BROKEN = 4;
+
+const PLACE_LOGIC = `${HOLD}
+local function place(now)
+  local n, m, slot = tonumber(ARGV[1]), tonumber(ARGV[2]), ARGV[3]
+  local hold_ms, cheaper, pin_ttl = tonumber(ARGV[4]), ARGV[5] == '1', tonumber(ARGV[6])
+  local function field(i, offset) return tonumber(ARGV[6 + (i - 1) * 4 + offset]) end
+  local function lane_limit(i) return field(i, 1) end
+  local function flex_limit(i) return field(i, 2) end
+  local function cost(i) return field(i, 3) end
+
+  local counts = {}
+  local function room(i, limit)
+    if limit < 0 then return true end
+    if counts[i] == nil then
+      redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now)
+      counts[i] = redis.call('ZCARD', KEYS[i])
+    end
+    return counts[i] < limit
+  end
+
+  local pin_key = KEYS[n + 1]
+  local held = pin_key and redis.call('HMGET', pin_key, 'tier')[1]
+  local chosen, pin, pinned = 1, ${String(PIN_NONE)}, 0
+  if held then
+    for i = 1, m do
+      if ARGV[6 + 4 * n + i] == held then pinned = i end
+    end
+    if pinned == 0 or pinned > n or field(pinned, 4) == 1 then
+      pin = ${String(PIN_BROKEN)}
+    else
+      pin = ${String(PIN_KEPT)}
+      -- A full pinned tier gives this one request to the first tier, if that costs no more.
+      if room(pinned, lane_limit(pinned)) or cost(1) > cost(pinned) then chosen = pinned end
+    end
+  end
+
+  local placed, moved = 0, 0
+  if room(chosen, lane_limit(chosen)) then
+    placed = chosen
+  elseif cheaper then
+    for i = 1, n do
+      if placed == 0 and i ~= chosen and cost(i) <= cost(chosen) and room(i, flex_limit(i)) then
+        placed, moved = i, 1
+      end
+    end
+  end
+  if placed == 0 then
+    local had_room = 0
+    for i = 1, n do
+      if i ~= chosen and cost(i) <= cost(chosen) and room(i, lane_limit(i)) then had_room = 1 end
+    end
+    return { ${String(LOAD_SHED)}, chosen, pin, pinned, 0, had_room }
+  end
+
+  if lane_limit(placed) >= 0 then hold(KEYS[placed], slot, now + hold_ms, hold_ms + 1000) end
+  if pin == ${String(PIN_KEPT)} and placed == pinned then
+    pin = ${String(PIN_USED)}
+    redis.call('PEXPIRE', pin_key, pin_ttl)
+  elseif pin_key and pin ~= ${String(PIN_KEPT)} and moved == 0 then
+    if pin == ${String(PIN_NONE)} then pin = ${String(PIN_SET)} end
+    redis.call('HSET', pin_key, 'tier', ARGV[6 + 4 * n + placed])
+    redis.call('PEXPIRE', pin_key, pin_ttl)
+  end
+  return { ${String(ADMITTED)}, placed, pin, pinned, moved, 0 }
+end
+`;
+
+export const PLACE_SCRIPT = `${PLACE_LOGIC}${REDIS_NOW}
+return place(now)
+`;
+
+// Tests only: the same logic at a supplied time, the last argument, in ms.
+export const PLACE_SCRIPT_AT = `${PLACE_LOGIC}
+return place(tonumber(ARGV[#ARGV]))
+`;
+
+// Moves a request's slot to another tier (a budget downgrade), or changes nothing if that tier has
+// no room.
+// KEYS: 1 the new tier's in-flight set  2 the old tier's, only if a slot is held there.
+// ARGV: 1 slot id  2 the lane's limit on the new tier, -1 for no stated capacity  3 hold ms.
+// Returns 1 moved, 3 no room.
+export const MOVE_SCRIPT = `${HOLD}${REDIS_NOW}
+local limit, hold_ms = tonumber(ARGV[2]), tonumber(ARGV[3])
+if limit >= 0 then
+  redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+  if redis.call('ZCARD', KEYS[1]) >= limit then return ${String(LOAD_SHED)} end
+  hold(KEYS[1], ARGV[1], now + hold_ms, hold_ms + 1000)
+end
+if KEYS[2] then redis.call('ZREM', KEYS[2], ARGV[1]) end
+return ${String(ADMITTED)}
+`;
+
+// One tier's in-flight set at a site (plan D4).
+export function tierKey(site: string, tier: string): string {
+  return `site:${site}:tier:${tier}:inflight`;
 }

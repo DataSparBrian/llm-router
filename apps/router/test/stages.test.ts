@@ -104,7 +104,7 @@ describe("decide: tier health (M6 plan D2; ADR 0023)", () => {
       [["restricted"], { small: "open", economy: "open" }],
       [["internal"], { small: "open", economy: "open" }], // large is up but costlier
     ] as const) {
-      expect(await run([...classes], statuses).result).toEqual({
+      expect(await run([...classes], statuses).result).toMatchObject({
         ok: false,
         reason: "NO_HEALTHY_TIER",
         retryAfterS: 5,

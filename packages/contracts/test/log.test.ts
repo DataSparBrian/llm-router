@@ -355,6 +355,7 @@ describe("decide fields (M6 plan D2, D6, D7)", () => {
       pinBroken: "upgraded",
       whenFull: "moved",
       cheaperHadRoom: true,
+      capacityMs: 1.234,
       upstreamClass: "rate",
     });
     expect(parsed()[0]).toMatchObject({
@@ -364,6 +365,7 @@ describe("decide fields (M6 plan D2, D6, D7)", () => {
       pinBroken: "upgraded",
       whenFull: "moved",
       cheaperHadRoom: true,
+      capacityMs: 1.23,
       upstreamClass: "rate",
     });
   });

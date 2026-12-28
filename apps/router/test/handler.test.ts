@@ -1349,3 +1349,125 @@ describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
     expect(s.calls).toHaveLength(0);
   });
 });
+
+describe("tier capacity and session pins (M6 plan D3, D4, D6; ADRs 0023 and 0024)", () => {
+  const GATEWAY = { gateway_origin: "http://gateway.test:3001", gateway_total_timeout_ms: "1000" };
+  const variables = { ...GATEWAY, tier_max_in_flight: "small:10,large:5" };
+  // The tier whose slot each release gave up: the fourth key, when the call has one.
+  const releasedTiers = (redis: FakeRedis) =>
+    redis.releases.map((r) => (r.length === 7 ? r[3] : undefined));
+  const SMALL = "site:site-test:tier:small:inflight";
+  const LARGE = "site:site-test:tier:large:inflight";
+  // tenant-a prefers small, so a request that nothing else moves holds a slot on small.
+
+  it("500 CONFIG_INVALID for a capacity or lane shares the contract refuses", async () => {
+    for (const bad of [
+      { tier_max_in_flight: "unknown:5" },
+      { tier_max_in_flight: "small:0" },
+      { tier_reserved_share: "0.3" }, // above the held share
+      { tier_held_share: "0.6" },
+      { tier_flex_share: "0.9" },
+      { tier_flex_share: "most" },
+      { tier_flex_share: "" },
+    ]) {
+      const { deps, fetchStub } = setup({ variables: { ...GATEWAY, ...bad } });
+      await expectError(await handleRequest(chat(VALID), deps), 500, "CONFIG_INVALID");
+      expect(fetchStub).not.toHaveBeenCalled();
+    }
+  });
+
+  it("without tier_max_in_flight or a session, no request makes the second store call", async () => {
+    const { deps, redis } = setup();
+    await readText((await handleRequest(chat(VALID), deps)).body);
+    expect(redis.places).toHaveLength(0);
+    expect(releasedTiers(redis)).toEqual([undefined]);
+  });
+
+  it("uses the site's shares for the lane's limit", async () => {
+    const { deps, redis } = setup({
+      variables: { ...variables, tier_held_share: "0.4", tier_flex_share: "0.5" },
+    });
+    await readText((await handleRequest(chat(VALID), deps)).body);
+    const [keys] = redis.places[0] ?? [];
+    expect(redis.places[0]?.slice(Number(keys) + 7, Number(keys) + 9)).toEqual(["6", "5"]);
+  });
+
+  it("releases the tier's slot exactly once, in the call that releases the request's", async () => {
+    const respond = {
+      stream: undefined,
+      "broken stream": () => Promise.resolve(gatewaySse([...SSE_OK.slice(0, 1), BREAK])),
+      "gateway error": () => Promise.resolve(gatewayError(502, "UPSTREAM_ERROR")),
+      "gateway unreachable": () => Promise.reject(new TypeError("refused")),
+    };
+    for (const [name, answer] of Object.entries(respond)) {
+      const { deps, redis } = setup({
+        variables,
+        ...(answer === undefined ? {} : { respond: answer }),
+      });
+      await readText((await handleRequest(chat(VALID), deps)).body).catch(() => undefined);
+      expect(releasedTiers(redis), name).toEqual([SMALL]);
+      expect(redis.releases[0]?.at(-3), name).toBe(redis.admits[0]?.at(-1));
+    }
+  });
+
+  it("releases it when a later stage refuses the request", async () => {
+    const { deps, redis } = setup({ variables, reserve: ["unavailable"] });
+    await expectError(await handleRequest(chat(VALID), deps), 503, "BUDGET_UNAVAILABLE");
+    expect(releasedTiers(redis)).toEqual([SMALL]);
+  });
+
+  it("a full tier is 503 LOAD_SHED with Retry-After, logged, with no slot of a tier to release", async () => {
+    const redis = new FakeRedis();
+    redis.placeReply = [3, 1, 0, 0, 0, 1];
+    const { deps, calls, events, reserves } = setup({ variables, redis, random: () => 0.5 });
+    const response = await handleRequest(chat(VALID), deps);
+    expect(response.headers.get("retry-after")).toBe("6");
+    await expectError(response, 503, "LOAD_SHED");
+    expect([calls.length, reserves().length]).toEqual([0, 0]);
+    expect(releasedTiers(redis)).toEqual([undefined]);
+    expect(events().at(-1)).toMatchObject({
+      event: "request_failed",
+      reason: "LOAD_SHED",
+      whenFull: "refused",
+      cheaperHadRoom: true,
+      capacityMs: 0,
+    });
+  });
+
+  it("a budget downgrade calls the new tier and releases the slot there", async () => {
+    const config = routerConfig({ tenants: { "tenant-a": { prefer: ["large", "small"] } } });
+    config.fallback_data_class = "public";
+    const { deps, redis, calls } = setup({
+      variables,
+      config,
+      reserve: [{ outcome: "exhausted", policy: "downgrade", availableMicro: 1_000 }],
+    });
+    const response = await handleRequest(chat(VALID), deps);
+    expect(response.headers.get("x-llm-router-tier")).toBe("small");
+    await readText(response.body);
+    expect(calls[0]?.url).toBe("http://gateway.test:3001/v1/tiers/small/chat/completions");
+    expect(redis.moves.map((move) => move.slice(1, 3))).toEqual([[SMALL, LARGE]]);
+    expect(releasedTiers(redis)).toEqual([SMALL]);
+  });
+
+  it("a session is pinned by a hash; its value reaches no log, reply, store or gateway", async () => {
+    const redis = new FakeRedis();
+    redis.placeReply = [1, 1, 1, 1, 0, 0];
+    const { deps, lines, calls, events } = setup({ redis, variables });
+    const session = { "x-llm-router-session": "SECRET-session-9c1d" };
+    const response = await handleRequest(chat(VALID, session), deps);
+    expect(response.headers.get("x-llm-router-reason")).toBe("SESSION_PIN");
+    const seen = [
+      await readText(response.body),
+      JSON.stringify([...response.headers]),
+      lines.join(),
+      JSON.stringify([redis.places, redis.releases, redis.admits]),
+      calls.map(({ url, init }) => url + JSON.stringify([...new Headers(init.headers)])).join(),
+    ].join();
+    expect(seen).not.toContain("SECRET-session");
+    expect(events().find((line) => line.event === "route_decided")).toMatchObject({
+      reason: "SESSION_PIN",
+      pin: "used",
+    });
+  });
+});

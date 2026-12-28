@@ -4,11 +4,15 @@ import {
   MAX_HOLD_MS,
   MAX_REQUEST_BODY_BYTES,
   CHAT_SCOPE,
+  DEFAULT_LANE_SHARES,
   MAX_AUTHORIZATION_BYTES,
   errorResponse,
   isValidRequestId,
+  laneSharesProblem,
+  parseTierCapacity,
   traceIdFromTraceparent,
   type ErrorReason,
+  type LaneShares,
   type LogFields,
   type Logger,
   type RouterConfig,
@@ -64,7 +68,14 @@ const TIMEOUT_VARIABLES = {
 
 type AuthSettings = { issuerOrigin: string; region: string; freshMs: number; staleMs: number };
 type AssertionSettings = { kid: string; raw: Uint8Array<ArrayBuffer>; audience: string };
-type QuotaSettings = { url: string; site: string; siteMaxInFlight: number; streamHoldMs: number };
+type QuotaSettings = {
+  url: string;
+  site: string;
+  siteMaxInFlight: number;
+  tierCapacity: Record<string, number>;
+  laneShares: LaneShares;
+  streamHoldMs: number;
+};
 // The region's ledger (ADR 0019): origin, the router's signing key and the ledger's audience.
 type LedgerSettings = {
   origin: string;
@@ -89,6 +100,7 @@ type Settings = {
 const QUOTA_ADDRESS = /^redis:\/\/(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$/;
 const SITE_ID = /^[a-z0-9-]{1,32}$/;
 const COUNT = /^[1-9][0-9]{0,6}$/;
+const SHARE = /^[01](\.[0-9]{1,4})?$/;
 // The circuit breaker on the quota store (plan D8).
 export const BREAKER = { name: "quota", failureThreshold: 3, openMs: 5_000, probeMs: 2_000 };
 // The circuit breaker on the ledger: the same settings (M4 plan D9).
@@ -101,8 +113,26 @@ export const TIER_HEALTH = { failureThreshold: 3, openMs: 5_000 };
 // A request that is not a stream holds its reservation for the total timeout plus this grace.
 const COMPLETE_HOLD_GRACE_MS = 60_000;
 
+// How each tier's capacity is divided by lane (ADR 0023, decision 4); undefined when refused.
+function laneShares(getVariable: (name: string) => string | null): LaneShares | undefined {
+  const share = (name: string, fallback: number) => {
+    const value = getVariable(name);
+    if (value === null) return fallback;
+    return SHARE.test(value) ? Number(value) : Number.NaN;
+  };
+  const shares = {
+    reserved: share("tier_reserved_share", DEFAULT_LANE_SHARES.reserved),
+    held: share("tier_held_share", DEFAULT_LANE_SHARES.held),
+    flex: share("tier_flex_share", DEFAULT_LANE_SHARES.flex),
+  };
+  return laneSharesProblem(shares) === undefined ? shares : undefined;
+}
+
 // The connection URL with the proxy password percent-encoded. Never logged.
-function quotaSettings(getVariable: (name: string) => string | null): QuotaSettings | undefined {
+function quotaSettings(
+  getVariable: (name: string) => string | null,
+  tiers: readonly string[],
+): QuotaSettings | undefined {
   const address = QUOTA_ADDRESS.exec(getVariable("quota_store_address") ?? "");
   const password = getVariable("quota_store_password") ?? "";
   const site = getVariable("site_id") ?? "";
@@ -110,10 +140,15 @@ function quotaSettings(getVariable: (name: string) => string | null): QuotaSetti
   if (address === null || password === "" || !SITE_ID.test(site) || !COUNT.test(capacity)) {
     return undefined;
   }
+  const tierCapacity = parseTierCapacity(getVariable("tier_max_in_flight") ?? "", tiers);
+  const shares = laneShares(getVariable);
+  if (!tierCapacity.ok || shares === undefined) return undefined;
   return {
     url: `redis://:${encodeURIComponent(password)}@${address[1] ?? ""}:${address[2] ?? ""}`,
     site,
     siteMaxInFlight: Number(capacity),
+    tierCapacity: tierCapacity.capacity,
+    laneShares: shares,
     streamHoldMs: readMilliseconds(getVariable, "stream_hold_ms", 600_000),
   };
 }
@@ -210,7 +245,7 @@ async function loadSettings(deps: HandlerDeps): Promise<Settings | undefined> {
       freshMs: readMilliseconds(deps.getVariable, "key_cache_fresh_s", 300) * 1000,
       staleMs: readMilliseconds(deps.getVariable, "key_cache_stale_s", 86_400) * 1000,
     };
-    const quota = quotaSettings(deps.getVariable);
+    const quota = quotaSettings(deps.getVariable, Object.keys(deps.config.tiers));
     if (quota === undefined) return undefined;
     const ledger = ledgerSettings(deps.getVariable);
     if (ledger === undefined) return undefined;
@@ -420,6 +455,7 @@ async function handleChat(
       body,
       scopes: auth.claims.scope,
       laneHeader: request.headers.get(HEADER.lane),
+      sessionHeader: request.headers.get(HEADER.session),
     },
     {
       config: settings.config,
@@ -428,6 +464,9 @@ async function handleChat(
         breaker: () => createBreaker(deps.openBreakerStore(), BREAKER, deps.now),
         site: quota.site,
         siteMaxInFlight: quota.siteMaxInFlight,
+        tierCapacity: quota.tierCapacity,
+        laneShares: quota.laneShares,
+        random: deps.random,
         holdMs: body.stream === true ? quota.streamHoldMs : settings.timeouts.totalMs,
         log: deps.log,
         monotonicMs: deps.monotonicMs,
@@ -448,7 +487,7 @@ async function handleChat(
     },
   );
   const ctx = result.ctx;
-  const fields = { ...who, ...laneFields(ctx) };
+  const fields = { ...who, ...laneFields(ctx), ...placementFields(ctx) };
   const logBudget = { ...logBase(scope), ...fields };
 
   // Settles the reservation at the actual cost (plan D6): the provider's usage; 0 when the gateway
@@ -491,7 +530,8 @@ async function handleChat(
     return true;
   };
 
-  // Releases the slot and refunds the tokens admission charged but the request did not use.
+  // Releases the slot, and the tier's if one is held, and refunds the tokens admission charged but
+  // the request did not use.
   const releaseSlot = (end: RequestEnd) => {
     if (ctx.slot === undefined) return;
     const limits = Object.hasOwn(settings.config.tenants, ctx.tenantId)
@@ -499,7 +539,12 @@ async function handleChat(
       : undefined;
     const used =
       end.usage !== undefined ? end.usage.input + end.usage.output : end.forwarded ? undefined : 0;
-    release(open, { tenant: ctx.tenantId, site: quota.site }, ctx.slot, {
+    const held = {
+      tenant: ctx.tenantId,
+      site: quota.site,
+      ...(ctx.tierSlot === undefined ? {} : { tier: ctx.tierSlot }),
+    };
+    release(open, held, ctx.slot, {
       tokens: refundTokens(ctx.charged ?? 0, used),
       tpm: limits?.tokens_per_minute ?? settings.config.quotas.default.tokens_per_minute,
     });
@@ -600,6 +645,17 @@ function laneFields(ctx: RequestContext): Partial<LogFields> {
     ...(ctx.quotaMs === undefined ? {} : { quotaMs: ctx.quotaMs }),
     ...(ctx.budgetOutcome === undefined ? {} : { budgetOutcome: ctx.budgetOutcome }),
     ...(ctx.ledgerMs === undefined ? {} : { ledgerMs: ctx.ledgerMs }),
+  };
+}
+
+// What decide's call to the store did (M6 plan D3, D6).
+function placementFields(ctx: RequestContext): Partial<LogFields> {
+  return {
+    ...(ctx.pin === undefined ? {} : { pin: ctx.pin }),
+    ...(ctx.pinBroken === undefined ? {} : { pinBroken: ctx.pinBroken }),
+    ...(ctx.whenFull === undefined ? {} : { whenFull: ctx.whenFull }),
+    ...(ctx.cheaperHadRoom === undefined ? {} : { cheaperHadRoom: ctx.cheaperHadRoom }),
+    ...(ctx.capacityMs === undefined ? {} : { capacityMs: ctx.capacityMs }),
   };
 }
 

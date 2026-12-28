@@ -13,6 +13,7 @@ import {
   admitKeys,
   bucketCapacity,
   releaseKeys,
+  tierKey,
 } from "./script.ts";
 
 // The subset of @spinframework/spin-redis this package uses, so it does not depend on Spin.
@@ -40,8 +41,14 @@ export type AdmitResult =
   | { ok: false; reason: "STORE_UNAVAILABLE"; failure: QuotaFailure };
 
 const encoder = new TextEncoder();
-const text = (value: string): RedisParameter => ({ tag: "binary", val: encoder.encode(value) });
-const int = (value: number): RedisParameter => ({ tag: "int64", val: BigInt(Math.floor(value)) });
+export const text = (value: string): RedisParameter => ({
+  tag: "binary",
+  val: encoder.encode(value),
+});
+export const int = (value: number): RedisParameter => ({
+  tag: "int64",
+  val: BigInt(Math.floor(value)),
+});
 
 // The EVAL arguments for an admission; exported so the Redis tests run exactly what admit sends.
 export function admitArgs(input: AdmitInput, slot: string, cost: number): RedisParameter[] {
@@ -60,9 +67,10 @@ export function admitArgs(input: AdmitInput, slot: string, cost: number): RedisP
   ];
 }
 
-function integers(results: RedisResult[]): number[] | undefined {
+// A script's reply: exactly `count` integers, or undefined.
+export function integers(results: RedisResult[], count: number): number[] | undefined {
   const values = results.map((r) => (r.tag === "int64" ? Number(r.val) : Number.NaN));
-  return values.length === 3 && values.every(Number.isSafeInteger) ? values : undefined;
+  return values.length === count && values.every(Number.isSafeInteger) ? values : undefined;
 }
 
 export function admit(
@@ -84,7 +92,7 @@ export function admit(
   } catch (error) {
     return { ok: false, reason: "STORE_UNAVAILABLE", failure: classifyQuotaError(error, "call") };
   }
-  const [code, retryAfterS, inFlight] = integers(results) ?? [];
+  const [code, retryAfterS, inFlight] = integers(results, 3) ?? [];
   if (code === undefined || retryAfterS === undefined || inFlight === undefined) {
     return { ok: false, reason: "STORE_UNAVAILABLE", failure: "script" };
   }
@@ -108,15 +116,17 @@ export function refundTokens(charged: number, used: number | undefined): number 
 // Best effort: an unreleased slot expires at its hold time anyway.
 export function release(
   open: () => RedisConn,
-  keys: { tenant: string; site: string },
+  keys: { tenant: string; site: string; tier?: string }, // tier: where a tier slot is held, if any
   slot: string,
   refund: { tokens: number; tpm: number } = { tokens: 0, tpm: 0 },
 ): void {
+  const names: string[] = releaseKeys(keys.tenant, keys.site);
+  if (keys.tier !== undefined) names.push(tierKey(keys.site, keys.tier));
   try {
     open().execute("EVAL", [
       text(RELEASE_SCRIPT),
-      int(3),
-      ...releaseKeys(keys.tenant, keys.site).map(text),
+      int(names.length),
+      ...names.map(text),
       text(slot),
       int(refund.tokens),
       int(refund.tpm),

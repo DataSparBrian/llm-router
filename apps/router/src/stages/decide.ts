@@ -1,5 +1,6 @@
 import type { RouterConfig } from "@llm-router/contracts";
-import type { Stage, StageResult } from "../pipeline.ts";
+import { needsStore, placeRequest, sessionPin } from "../capacity.ts";
+import type { RequestContext, Stage, StageResult } from "../pipeline.ts";
 import { rankTiers, type RankedTier } from "../policy.ts";
 import { capabilityOf, messageBytes, worstCaseFor } from "./budget.ts";
 
@@ -27,20 +28,21 @@ function atFloor(config: RouterConfig, tiers: readonly string[], minTier?: strin
   return tiers.filter((tier) => capabilityOf(config, tier) >= floor);
 }
 
-// Phase 4, tier choice (M6 plan D1, D2, D5, D8; ADRs 0023 and 0024). In order: the tiers the data
-// classes allow, the tenant's floor, ranking, health. When the tier that ranks first is down, or
-// its one probe was just claimed by another request, only tiers no costlier for this request
-// remain, plus those the tenant's own list names, so a provider outage never bills a tenant more
-// than it agreed to. A half-open tier is a candidate; the request it is chosen for claims its probe.
-export const decide: Stage = (ctx, deps): Promise<StageResult> => {
-  const { config, health } = deps;
+// Phase 4, tier choice (M6 plan D1 to D6, D8; ADRs 0023 and 0024). In order: the tiers the data
+// classes allow, the tenant's floor, ranking, health, then capacity and the session's pin. When the
+// tier that ranks first is down, or its one probe was just claimed by another request, only tiers
+// no costlier for this request remain, plus those the tenant's own list names, so a provider outage
+// never bills a tenant more than it agreed to. A half-open tier is a candidate; the request it is
+// chosen for claims its probe.
+export const decide: Stage = async (ctx, deps): Promise<StageResult> => {
+  const { config, health, quota } = deps;
   const byClass = allowedTiers(config, ctx.dataClasses ?? []);
-  if (byClass.length === 0) return Promise.resolve({ ok: false, reason: "NO_ALLOWED_TIER" });
+  if (byClass.length === 0) return { ok: false, reason: "NO_ALLOWED_TIER" };
   const tenant = Object.hasOwn(config.tenants, ctx.tenantId)
     ? config.tenants[ctx.tenantId]
     : undefined;
   const kept = atFloor(config, byClass, tenant?.min_tier);
-  if (kept.length === 0) return Promise.resolve({ ok: false, reason: "NO_TIER_AT_MIN" });
+  if (kept.length === 0) return { ok: false, reason: "NO_TIER_AT_MIN" };
 
   const bytes = messageBytes(ctx.body);
   const priced = kept.map((tier) => ({
@@ -57,30 +59,69 @@ export const decide: Stage = (ctx, deps): Promise<StageResult> => {
         (ranking.isListed(tier) || costMicro <= (first?.costMicro ?? Number.POSITIVE_INFINITY)),
     );
 
+  const session = await sessionPin(quota, ctx);
+  const pinKey = typeof session === "object" ? session.key : undefined;
+  let current: RequestContext = session === "ignored" ? { ...ctx, pin: "ignored" } : ctx;
+
   let candidates = ranking.tiers.filter(({ tier }) => health.status(tier) !== "open");
   if (candidates[0] !== first) candidates = withoutFirst(candidates);
-  while (candidates.length > 0) {
-    const [chosen, ...rest] = candidates;
-    if (chosen === undefined) break;
-    const { tier } = chosen;
+  // Every configured tier that is not a candidate, and the step that removed it.
+  const removed = () =>
+    Object.keys(config.tiers)
+      .filter((tier) => !candidates.some((candidate) => candidate.tier === tier))
+      .map((tier) => ({
+        tier,
+        why: !byClass.includes(tier)
+          ? ("class" as const)
+          : !kept.includes(tier)
+            ? ("below_min" as const)
+            : ("unhealthy" as const),
+      }));
+
+  for (;;) {
+    const [best, ...rest] = candidates;
+    if (best === undefined) break;
+    let tier = best.tier;
+    const calledStore = needsStore(quota, tier, pinKey);
+    if (calledStore) {
+      const whenFull = tenant?.when_full ?? "refuse";
+      const placed = placeRequest(quota, {
+        ctx: current,
+        best,
+        candidates,
+        removed,
+        pinKey,
+        whenFull,
+      });
+      if (!placed.ok) return placed;
+      ({ tier, ctx: current } = placed);
+    }
     const probe = health.status(tier) === "half_open";
     if (probe && !health.claimProbe(tier)) {
-      candidates = chosen === first ? withoutFirst(rest) : rest;
+      // Another request took the probe since the tiers were read. The store is called at most once
+      // per decision, so a request already placed there is refused; its slot is released at the end.
+      if (calledStore) break;
+      candidates = best === first ? withoutFirst(rest) : rest;
       continue;
     }
-    return Promise.resolve({
+    const others = candidates.map((candidate) => candidate.tier).filter((name) => name !== tier);
+    return {
       ok: true,
       ctx: {
-        ...ctx,
-        allowedTiers: candidates.map((candidate) => candidate.tier),
-        decision: { tier, reason: ranking.reasonFor(tier) },
+        ...current,
+        allowedTiers: [tier, ...others],
+        decision: {
+          tier,
+          reason: current.pin === "used" ? "SESSION_PIN" : ranking.reasonFor(tier),
+        },
         ...(probe ? { probe: true } : {}),
       },
-    });
+    };
   }
-  return Promise.resolve({
+  return {
     ok: false,
     reason: "NO_HEALTHY_TIER",
     retryAfterS: NO_HEALTHY_TIER_RETRY_S,
-  });
+    ctx: current,
+  };
 };

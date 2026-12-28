@@ -102,6 +102,7 @@ start_router() {
     SPIN_VARIABLE_QUOTA_STORE_PASSWORD="$quota_password" \
     SPIN_VARIABLE_SITE_ID="$SITE_ID" \
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
+    SPIN_VARIABLE_TIER_MAX_IN_FLIGHT="$TIER_MAX_IN_FLIGHT" \
     SPIN_VARIABLE_LEDGER_ORIGIN="$ledger" \
     SPIN_VARIABLE_LEDGER_KID="$(ledger_signing ledger kid)" \
     SPIN_VARIABLE_LEDGER_KEY="$(ledger_signing ledger key)" \

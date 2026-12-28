@@ -201,6 +201,10 @@ scripts/stack-down.sh && scripts/stack-up.sh && scripts/wait-ready.sh
 
 The tenant's buckets in Redis need no change: a lower limit applies from the next request (a bucket never holds more than the new capacity), a higher one fills at the new rate. A tenant that is not an issuer client is refused by `gen:config`.
 
+### State a tier's capacity
+
+`TIER_MAX_IN_FLIGHT=small:40,large:20 scripts/stack-up.sh` limits how many requests each tier runs at once at the site; the default, empty, sets no limit. A full tier answers 503 `LOAD_SHED`, logged with `whenFull` `refused` and `cheaperHadRoom`. The router README's "Tier choice" gives each lane's share.
+
 ### Read the metrics
 
 Refusals and outages are `llm_router_log_events_total` (see "Metrics"); the cost of the store call is `llm_router_quota_call_duration_milliseconds`. For example, refusals for rate by lane, and the count of store calls over 5 ms:

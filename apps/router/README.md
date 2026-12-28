@@ -30,6 +30,10 @@ flowchart LR
 | `quota_store_password` | required, secret | The router's password to that proxy (not Redis's) |
 | `site_id` | required | This site's name (`[a-z0-9-]{1,32}`); routers of one site share its in-flight count |
 | `site_max_in_flight` | required | Requests the site's backends can run at once, stated by the operator; load bands are fractions of it |
+| `tier_max_in_flight` | empty | Requests each tier can run at once at this site, as `small:40,large:20`; a tier not listed is unbounded; an unknown tier or bad number is 500 `CONFIG_INVALID` |
+| `tier_reserved_share` | 0.1 | Share of each stated capacity that only Reserved may use |
+| `tier_held_share` | 0.2 | Share that Standard may not use; at least the Reserved share, at most 0.5 |
+| `tier_flex_share` | 0.7 | Share that Flex and Batch may use; at most 1 minus the held share |
 | `stream_hold_ms` | 600000 | How long a stream's in-flight slot and reservation last if never released (a client that disconnects) |
 | `ledger_origin` | required | `scheme://host:port` of this region's ledger (ADR 0019) |
 | `ledger_audience` | ledger | The ledger's audience, signed into each ledger request |
@@ -56,7 +60,7 @@ After the token and the body are checked, the `gate` resolves the lane (`x-llm-r
 Two defaults that tenants should know:
 
 - **A request without an output limit is capped at 1,024 tokens** (`router.quotas.default_output_tokens`): the router sets that limit on the request it forwards and charges it against the tenant's tokens per minute. A client that needs longer answers sets `max_tokens` (or `max_completion_tokens`) itself.
-- **429 and 503 refusals carry `Retry-After` and are safe to retry.** A client library that honours `Retry-After` waits that long instead of its own backoff, whatever the status code; 429 means the tenant's own limit, 503 `LOAD_SHED` means the site is full.
+- **429 and 503 refusals carry `Retry-After` and are safe to retry.** A client library that honours `Retry-After` waits that long instead of its own backoff, whatever the status code; 429 means the tenant's own limit, 503 `LOAD_SHED` means the site, or the tier chosen for the request, is full.
 
 ## Tier choice
 
@@ -66,6 +70,12 @@ Two defaults that tenants should know:
 2. **Floor.** With `router.tenants.<tenant>.min_tier` set, remove every tier with a lower `capability`, free tiers included. None left is 503 `NO_TIER_AT_MIN`.
 3. **Ranking.** Low complexity ranks the cheapest first, by the request's worst-case price (`POLICY_CHEAPEST`); high complexity ranks the most capable first (`POLICY_CAPABLE`). The score counts one point each for 2 KiB of message text, 8 KiB, six messages, and a fenced code block; two points or more is high. A tenant's `prefer` replaces that rule: `cheapest`, `capable`, or a list of tiers tried in its order (`POLICY_TENANT_ORDER`), with the tiers it leaves out ranked after it by the default rule.
 4. **Health.** Remove tiers whose breaker is open. If that removes the tier ranked first, only tiers that cost no more for this request remain, plus those the tenant's own `prefer` list names. None left is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`.
+5. **Session pin.** A client that sends `x-llm-router-session` (1 to 64 of `A-Z a-z 0-9 . _ -`) stays on the tier its session last used, for 30 minutes after each use (`SESSION_PIN`). A complex request can move the pin to a more capable tier. The pin breaks, and a new tier is chosen, when an earlier step removes the pinned tier. Only a hash of the tenant and the value is stored; any other value is ignored.
+6. **Capacity.** With `tier_max_in_flight` stated for the chosen tier, Reserved may use all of it, Priority 90%, Standard 80%, Flex and Batch 70% (the default shares, rounded down, at least 1). No room is 503 `LOAD_SHED` with `Retry-After` from 3 to 8 seconds at random. A tenant that sets `when_full: cheaper` is moved instead, only to a tier that costs no more for this request and has room under its Flex limit. When a pinned tier is full, the request takes the normal ranking if that tier costs no more, and the pin stays.
+
+Reserved's own share is small (2 of 20 slots at the default) and every Reserved tenant shares it, so Reserved can still be refused when a tier is completely full.
+
+The pin and the slot take one call to the quota store, made only when the request names a session or the first tier has a stated capacity. If the store cannot answer, `capacity_skipped` is logged, no pin is used, and Flex and Batch are refused 503 `LOAD_SHED` on a tier with a stated capacity; every other request is served uncounted. A budget downgrade moves the slot to the new tier, or is refused `LOAD_SHED` when that tier is full.
 
 By default a simple request therefore goes to a free tier when its class allows one. A tenant that wants a better answer sets `min_tier` or `prefer`.
 

@@ -9,7 +9,8 @@
     "./errors": "./src/errors.ts",
     "./estimate": "./src/estimate.ts",
     "./lane": "./src/lane.ts",
-    "./script": "./src/script.ts"
+    "./script": "./src/script.ts",
+    "./tier": "./src/tier.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"
