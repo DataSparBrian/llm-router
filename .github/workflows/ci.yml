@@ -130,7 +130,7 @@ jobs:
       - run: scripts/wait-ready.sh
       - run: npm run test:e2e
       - run: scripts/install-k6.sh "$RUNNER_TEMP/k6" && echo "$RUNNER_TEMP/k6" >> "$GITHUB_PATH"
-      # Short load run (plan D7): router-added p95 under 50 ms; warns only until 2026-12-23.
+      # Short load runs (M3 plan D7; M6 plan Task 0f): three, judged on the median p95s.
       - run: scripts/ci-load.sh
       - if: always()
         run: scripts/stack-down.sh
