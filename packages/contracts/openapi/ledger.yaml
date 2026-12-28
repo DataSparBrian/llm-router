@@ -393,11 +393,16 @@ components:
                 - overage
             overage:
               type: boolean
+            globalLeftMicro:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
           required:
             - outcome
             - regionTotalMicro
             - policy
             - overage
+            - globalLeftMicro
           additionalProperties: false
         - type: object
           properties:

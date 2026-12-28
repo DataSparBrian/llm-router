@@ -61,11 +61,13 @@ CREATE FUNCTION ledger.ledger_set_budget(
 -- Size: min(remaining, max(shortfall, min(share x allowance, ceil(remaining / 2)))), where share
 -- is p_share_ppm parts per million (the service's lease_chunk_share; 50000 = 5 %), and
 -- remaining = allowance (+ the cap, for overage) - granted to all regions. overage is true once
--- the month's grants exceed the allowance.
+-- the month's grants exceed the allowance. global_left is what remains for every region after this
+-- grant; 0 tells the region the month is used up (M6 plan Task 0b).
 CREATE FUNCTION ledger.ledger_grant_at(
   p_region text, p_tenant text, p_month text, p_shortfall bigint, p_share_ppm integer,
   p_now timestamptz
-) RETURNS TABLE (outcome text, region_total bigint, policy text, overage boolean)
+) RETURNS TABLE (outcome text, region_total bigint, policy text, overage boolean,
+  global_left bigint)
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, ledger
 AS $$
 #variable_conflict use_column
@@ -83,12 +85,12 @@ BEGIN
   END IF;
   IF p_month <> ledger.month_of(p_now)
      AND p_month <> ledger.month_of(p_now - interval '10 minutes') THEN
-    RETURN QUERY SELECT 'closed'::text, 0::bigint, ''::text, false;
+    RETURN QUERY SELECT 'closed'::text, 0::bigint, ''::text, false, 0::bigint;
     RETURN;
   END IF;
   SELECT * INTO v_budget FROM ledger.budgets b WHERE b.tenant = p_tenant;
   IF NOT FOUND THEN
-    RETURN QUERY SELECT 'missing'::text, 0::bigint, ''::text, false;
+    RETURN QUERY SELECT 'missing'::text, 0::bigint, ''::text, false, 0::bigint;
     RETURN;
   END IF;
   -- One row per tenant and month serialises concurrent grants from all regions.
@@ -109,13 +111,14 @@ BEGIN
     ON CONFLICT (tenant, month, region) DO UPDATE SET region_total = g.region_total + v_grant
     RETURNING g.region_total INTO v_total;
   RETURN QUERY SELECT 'granted'::text, v_total, v_budget.policy,
-    v_granted + v_grant > v_budget.allowance;
+    v_granted + v_grant > v_budget.allowance, v_remaining - v_grant;
 END;
 $$;
 
 CREATE FUNCTION ledger.ledger_grant(
   p_region text, p_tenant text, p_month text, p_shortfall bigint, p_share_ppm integer
-) RETURNS TABLE (outcome text, region_total bigint, policy text, overage boolean)
+) RETURNS TABLE (outcome text, region_total bigint, policy text, overage boolean,
+  global_left bigint)
   LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, ledger
   AS $$
     SELECT * FROM ledger.ledger_grant_at(p_region, p_tenant, p_month, p_shortfall, p_share_ppm, now())

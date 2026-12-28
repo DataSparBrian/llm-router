@@ -1,6 +1,7 @@
 // The regional ledger's routes (ADR 0019): reserve against the region's lease, asking the global
 // ledger for more when short; settle; the expiry sweep; spend.
 import {
+  type ExhaustionPolicy,
   type ExpireRequest,
   type GrantRequest,
   type GrantResponse,
@@ -22,7 +23,9 @@ export type RegionalDeps = {
 };
 
 // One reserve, then, if the lease is short, one grant and one more reserve. exhausted and missing
-// are answers, not errors, so the router applies the tenant's policy (plan D2, D8).
+// are answers, not errors, so the router applies the tenant's policy (plan D2, D8). While the
+// global ledger is known to have nothing left, a short reserve is exhausted without asking it
+// (M6 plan Task 0b).
 export async function reserve(request: ReserveRequest, deps: RegionalDeps): Promise<Outcome> {
   const { reservationKey: key, tenant, amountMicro: amount, holdMs } = request;
   let row = await deps.db.reserve(tenant, key, amount, holdMs);
@@ -33,6 +36,9 @@ export async function reserve(request: ReserveRequest, deps: RegionalDeps): Prom
   }
 
   const month = row.month;
+  const knownEmpty = await deps.db.knownEmpty(tenant, month);
+  if (knownEmpty !== null) return exhausted(tenant, amount, knownEmpty, row.available, deps);
+
   const granted = await deps.grant({
     region: deps.region,
     tenant,
@@ -48,7 +54,14 @@ export async function reserve(request: ReserveRequest, deps: RegionalDeps): Prom
     deps.note({ event: "budget_missing", tenant });
     return { status: 200, body: { outcome: "missing" } };
   }
-  await deps.db.setLease(tenant, month, reply.regionTotalMicro, reply.policy, reply.overage);
+  await deps.db.setLease(
+    tenant,
+    month,
+    reply.regionTotalMicro,
+    reply.policy,
+    reply.overage,
+    reply.globalLeftMicro,
+  );
   deps.note({ event: "lease_granted", tenant });
 
   row = await deps.db.reserve(tenant, key, amount, holdMs);
@@ -57,13 +70,20 @@ export async function reserve(request: ReserveRequest, deps: RegionalDeps): Prom
     deps.note({ event: "reservation_created", tenant, reservedMicro: amount });
     return { status: 201, body: { outcome: row.outcome, month: row.month } };
   }
-  // An overage tenant past its cap is stopped (plan D2).
-  const policy = reply.policy === "downgrade" ? "downgrade" : "stop";
+  return exhausted(tenant, amount, reply.policy, row.available, deps);
+}
+
+// An overage tenant past its cap is stopped (plan D2).
+function exhausted(
+  tenant: string,
+  amount: number,
+  leasePolicy: ExhaustionPolicy,
+  available: number,
+  deps: Pick<RegionalDeps, "note">,
+): Outcome {
+  const policy = leasePolicy === "downgrade" ? "downgrade" : "stop";
   deps.note({ event: "budget_exhausted", tenant, reservedMicro: amount });
-  return {
-    status: 200,
-    body: { outcome: "exhausted", policy, availableMicro: row.available },
-  };
+  return { status: 200, body: { outcome: "exhausted", policy, availableMicro: available } };
 }
 
 export async function settle(

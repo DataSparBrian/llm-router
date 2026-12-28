@@ -8,7 +8,13 @@ export type ReserveRow =
   | { outcome: "conflict" };
 
 export type GrantRow =
-  | { outcome: "granted"; regionTotal: number; policy: ExhaustionPolicy; overage: boolean }
+  | {
+      outcome: "granted";
+      regionTotal: number;
+      policy: ExhaustionPolicy;
+      overage: boolean;
+      globalLeft: number;
+    }
   | { outcome: "missing" }
   | { outcome: "closed" };
 
@@ -20,7 +26,11 @@ export type RegionalDb = {
     regionTotal: number,
     policy: ExhaustionPolicy,
     overage: boolean,
+    globalLeft: number,
   ): Promise<void>;
+  // The lease's policy while the global ledger is known to have nothing left for the tenant and
+  // month (its last grant left 0, under 5 seconds ago); null otherwise.
+  knownEmpty(tenant: string, month: string): Promise<ExhaustionPolicy | null>;
   // The amount now charged for the key, or "conflict" when it belongs to another tenant.
   settle(tenant: string, key: string, actual: number): Promise<number | "conflict">;
   expire(maxRows: number): Promise<number>;

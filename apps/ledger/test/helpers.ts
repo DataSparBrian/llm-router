@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { importHmacKey } from "@llm-router/auth/assertion";
 import { signedJson } from "@llm-router/auth/signed-request";
 import { createLogger } from "@llm-router/contracts";
+import type { ExhaustionPolicy } from "@llm-router/contracts";
 import type { GlobalDb, GrantRow, RegionalDb, ReserveRow } from "../src/db.ts";
 import type { HandlerDeps } from "../src/handler.ts";
 
@@ -75,8 +76,12 @@ export function captureLog() {
   return { lines, log, events };
 }
 
-// A regional database whose reserve answers come from a queue, recording every call.
-export function fakeRegional(reserves: ReserveRow[] = []) {
+// A regional database whose reserve answers come from a queue, recording every call. knownEmpty:
+// the policy it answers while the global ledger is marked empty (null: not marked).
+export function fakeRegional(
+  reserves: ReserveRow[] = [],
+  knownEmpty: ExhaustionPolicy | null = null,
+) {
   const calls: string[] = [];
   const db: RegionalDb = {
     reserve: (tenant, key, amount, holdMs) => {
@@ -86,9 +91,15 @@ export function fakeRegional(reserves: ReserveRow[] = []) {
         ? Promise.reject(new Error("no answer queued"))
         : Promise.resolve(next);
     },
-    setLease: (tenant, month, total, policy, overage) => {
-      calls.push(`lease ${tenant} ${month} ${String(total)} ${policy} ${String(overage)}`);
+    setLease: (tenant, month, total, policy, overage, globalLeft) => {
+      calls.push(
+        `lease ${tenant} ${month} ${String(total)} ${policy} ${String(overage)} ${String(globalLeft)}`,
+      );
       return Promise.resolve();
+    },
+    knownEmpty: (tenant, month) => {
+      calls.push(`known ${tenant} ${month}`);
+      return Promise.resolve(knownEmpty);
     },
     settle: (tenant, key, actual) => {
       calls.push(`settle ${tenant} ${String(actual)}`);
@@ -107,7 +118,13 @@ export function fakeRegional(reserves: ReserveRow[] = []) {
 }
 
 export function fakeGlobal(
-  grant: GrantRow = { outcome: "granted", regionTotal: 500, policy: "stop", overage: false },
+  grant: GrantRow = {
+    outcome: "granted",
+    regionTotal: 500,
+    policy: "stop",
+    overage: false,
+    globalLeft: 400,
+  },
 ) {
   const calls: string[] = [];
   const db: GlobalDb = {

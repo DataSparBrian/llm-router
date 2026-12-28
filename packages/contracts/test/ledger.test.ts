@@ -114,8 +114,17 @@ describe("ledger wire schemas", () => {
         regionTotalMicro: 9,
         policy: "stop",
         overage: false,
+        globalLeftMicro: 0,
       }).success,
     ).toBe(true);
+    expect(
+      GrantResponseSchema.safeParse({
+        outcome: "granted",
+        regionTotalMicro: 9,
+        policy: "stop",
+        overage: false,
+      }).success,
+    ).toBe(false);
     expect(GrantResponseSchema.safeParse({ outcome: "missing" }).success).toBe(true);
     expect(
       SpendResponseSchema.safeParse({

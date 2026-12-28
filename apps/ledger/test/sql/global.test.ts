@@ -28,9 +28,9 @@ beforeEach(() => {
 describe("grant sizing (plan D8)", () => {
   test("the larger of the shortfall and 5 % of the allowance", () => {
     budget("t", 1_000_000);
-    expect(grant("region-a", "t", 1)).toEqual(["granted", "50000", "stop", "f"]);
-    expect(grant("region-a", "t", 120_000)).toEqual(["granted", "170000", "stop", "f"]);
-    expect(grant("region-b", "t", 10)).toEqual(["granted", "50000", "stop", "f"]);
+    expect(grant("region-a", "t", 1)).toEqual(["granted", "50000", "stop", "f", "950000"]);
+    expect(grant("region-a", "t", 120_000)).toEqual(["granted", "170000", "stop", "f", "830000"]);
+    expect(grant("region-b", "t", 10)).toEqual(["granted", "50000", "stop", "f", "780000"]);
     expect(granted("t")).toBe(220_000);
   });
 
@@ -41,6 +41,7 @@ describe("grant sizing (plan D8)", () => {
     expect(grant("region-b", "t", 1)?.[1]).toBe("5"); // remaining 3: min(5, 2) = 2
     expect(grant("region-b", "t", 50)?.[1]).toBe("6"); // remaining 1: all of it
     expect(grant("region-b", "t", 50)?.[1]).toBe("6"); // nothing left: unchanged
+    expect(grant("region-b", "t", 50)?.[4]).toBe("0"); // and says so (M6 plan Task 0b)
     expect(granted("t")).toBe(100);
   });
 
@@ -49,9 +50,9 @@ describe("grant sizing (plan D8)", () => {
     grant("region-a", "s", 1000);
     expect(granted("s")).toBe(100);
     budget("o", 100, "overage", "20");
-    expect(grant("region-a", "o", 90)).toEqual(["granted", "90", "overage", "f"]);
-    expect(grant("region-a", "o", 25)).toEqual(["granted", "115", "overage", "t"]);
-    expect(grant("region-a", "o", 25)).toEqual(["granted", "120", "overage", "t"]);
+    expect(grant("region-a", "o", 90)).toEqual(["granted", "90", "overage", "f", "30"]);
+    expect(grant("region-a", "o", 25)).toEqual(["granted", "115", "overage", "t", "5"]);
+    expect(grant("region-a", "o", 25)).toEqual(["granted", "120", "overage", "t", "0"]);
     expect(granted("o")).toBe(120);
   });
 
@@ -89,7 +90,7 @@ describe("months", () => {
   });
 
   test("a tenant without a budget is missing", () => {
-    expect(grant("region-a", "nobody", 10)).toEqual(["missing", "0", "", "f"]);
+    expect(grant("region-a", "nobody", 10)).toEqual(["missing", "0", "", "f", "0"]);
   });
 });
 
