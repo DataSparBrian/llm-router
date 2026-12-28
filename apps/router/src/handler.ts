@@ -496,8 +496,11 @@ async function handleChat(
     if (finished) return;
     finished = true;
     const idle = await settle(end);
-    if (idle) await runModelCheck(end);
+    // The slot is released before the model check: the check is not the provider call and must
+    // not hold in-flight capacity (M6 plan Task 0a). The Redis call is synchronous in Spin, so it
+    // never overlaps an outbound fetch (ADR 0022).
     releaseSlot(end);
+    if (idle) await runModelCheck(end);
   };
   const notForwarded: RequestEnd = { forwarded: false, completed: false };
   const withLane = (response: Response): Response => {
