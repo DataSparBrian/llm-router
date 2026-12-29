@@ -6,6 +6,10 @@ import { TIMED_OUT, withDeadline } from "./deadline.ts";
 export type StreamOutcome =
   "completed" | "ended_with_error_event" | "upstream_error" | "client_cancelled";
 
+// What one upstream event becomes: complete events with their blank lines, possibly none. ended:
+// the upstream's answer is complete ("done", with the last event in `events`) or failed ("error").
+export type TranslatedEvent = { events: string[]; ended?: "done" | "error" };
+
 export type WatchOptions = {
   idleMs: number;
   // Sent when the stream fails; built by the caller with contracts' sseErrorEvent.
@@ -22,6 +26,10 @@ export type WatchOptions = {
   // Called with each complete event other than [DONE] or an error event (without its blank line);
   // false drops it. Lets the router read and remove the provider's usage chunk.
   keepEvent?: (event: string) => boolean;
+  // For an upstream that speaks another protocol: called with each complete event (without its
+  // blank line). Only what it returns is sent, and only it can say that the answer is complete;
+  // [DONE] and error events are then not looked for, and keepEvent is not called.
+  translate?: (event: string) => TranslatedEvent;
 };
 
 // An SSE event ends at a blank line; any of the three line endings is allowed.
@@ -29,6 +37,15 @@ const EVENT_BOUNDARY = /\r\n\r\n|\n\n|\r\r/;
 const DONE_LINE = /^data: ?\[DONE\]$/m;
 const ERROR_LINE = /^data: ?\{"error":/m;
 const encoder = new TextEncoder();
+
+// The data of one SSE event: its data lines joined with newlines.
+export function eventData(event: string): string {
+  return event
+    .split(/\r\n|\n|\r/u)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(line.startsWith("data: ") ? 6 : 5))
+    .join("\n");
+}
 
 export function isEventStream(contentType: string | null): boolean {
   const mediaType = contentType?.split(";")[0]?.trim().toLowerCase();
@@ -71,6 +88,17 @@ export function watchSse(
     return close(controller, "upstream_error");
   };
 
+  // Sends what options.translate makes of one event. Returns false if that was nothing.
+  const relayTranslated = async (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    translated: TranslatedEvent,
+  ): Promise<boolean> => {
+    for (const event of translated.events) controller.enqueue(encoder.encode(event));
+    if (translated.ended === "done") await close(controller, "completed");
+    if (translated.ended === "error") await fail(controller);
+    return translated.events.length > 0 || translated.ended !== undefined;
+  };
+
   // Relays one complete event (with its blank line), unless keepEvent drops it. Returns false
   // only for a dropped event, which enqueued nothing.
   const relay = async (
@@ -78,6 +106,9 @@ export function watchSse(
     event: string,
     raw: string,
   ): Promise<boolean> => {
+    if (options.translate !== undefined) {
+      return relayTranslated(controller, options.translate(event));
+    }
     if (DONE_LINE.test(event)) {
       controller.enqueue(encoder.encode(raw));
       await close(controller, "completed");
@@ -124,12 +155,11 @@ export function watchSse(
         }
         if (result.done) {
           buffer += decoder.decode();
-          // A final [DONE] without its blank line still counts as a proper end.
-          if (DONE_LINE.test(buffer.trim())) {
+          // A final event without its blank line still counts, if it is a proper end.
+          if (options.translate !== undefined || DONE_LINE.test(buffer.trim())) {
             await relay(controller, buffer.trim(), buffer);
-          } else {
-            await fail(controller);
           }
+          if (!ended) await fail(controller);
           return;
         }
         buffer += decoder.decode(result.value, { stream: true });

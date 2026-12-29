@@ -33,6 +33,17 @@ Decisions and their reasons are recorded in [docs/adr](docs/adr/).
 
 `POST /v1/chat/completions` accepts this subset of the OpenAI request: `model`, `messages` (roles `system`, `user`, `assistant`; string content), `stream`, `stream_options.include_usage`, `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `stop`, `n` (1 only) and `user`. Any other field is rejected with 400, so typos never pass silently. The full contract, including every status and reason code, is in [packages/contracts/openapi](packages/contracts/openapi/).
 
+### Claude tiers
+
+A tier with `adapter: anthropic` speaks the Claude Messages API (ADR 0027). Clients see no difference, except:
+
+- `temperature`, `top_p` and `user` are left out and named in the response header `x-llm-router-dropped`. A tenant with `unsupported_fields: refuse` gets 400 `UNSUPPORTED_REQUEST` instead.
+- A request without a user message, or with an assistant message last, is refused with the same code.
+- System messages are joined and sent first, wherever they were in the conversation.
+- A model that thinks spends part of the output limit on thinking, which is never shown. With a small limit the answer can be cut short, or empty, with `finish_reason: length`. Set `effort: low` on the tier, or a higher `max_tokens`.
+
+`node scripts/claude-check.ts <model> < key` tries the adapter against the real API: 18 requests, under 0.02 USD at the smallest model's list price. Last results: [docs/results/m7-claude-check.md](docs/results/m7-claude-check.md). It is never run in CI.
+
 ## Quick start
 
 Requires Node.js 22.18 or later.

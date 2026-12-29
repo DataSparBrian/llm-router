@@ -53,9 +53,34 @@ async function expectError(response: Response, status: number, code: string, id:
   expect(await response.json()).toEqual(errorBody(code as never, id));
 }
 
+describe("a tenant that refuses unsupported fields (ADR 0027)", () => {
+  it("is refused before the provider is called; only the exact header value counts", async () => {
+    const claude = {
+      origin_variable: "tier_small_origin",
+      base_path: "/v1",
+      model: "m",
+      adapter: "anthropic",
+    } as const;
+    const body = { ...VALID, max_tokens: 8, temperature: 0 };
+    for (const [value, calls] of [
+      ["refuse", 0],
+      ["other", 1],
+    ] as const) {
+      const { deps, fetchStub } = setup({ config: { tiers: { small: claude } } });
+      const response = await handleRequest(
+        await chat(body, { "x-llm-router-unsupported": value }),
+        deps,
+      );
+      await response.text();
+      expect(response.status).toBe(calls === 0 ? 400 : 200);
+      expect(fetchStub).toHaveBeenCalledTimes(calls);
+    }
+  });
+});
+
 describe("readTimeouts", () => {
   it("uses the defaults when the variables are unset", () => {
-    expect(readTimeouts(() => null)).toEqual({ headersMs: 10000, idleMs: 30000, totalMs: 120000 });
+    expect(readTimeouts(() => null)).toEqual({ headersMs: 10000, idleMs: 45000, totalMs: 120000 });
   });
 
   it("reads positive whole numbers of milliseconds", () => {

@@ -13,7 +13,7 @@ tier_frontier_origin = { required = true }
 tier_economy_origin = { required = true }
 tier_frontier_key = { default = "", secret = true }
 upstream_headers_timeout_ms = { default = "10000" }
-upstream_idle_timeout_ms = { default = "30000" }
+upstream_idle_timeout_ms = { default = "45000" } # above the 30 s between a thinking Claude model's pings
 upstream_total_timeout_ms = { default = "120000" }
 # Router-to-gateway assertion (ADR 0016): accepted HMAC keys as kid:base64url,kid:base64url
 # (two during a rotation), each at least 32 bytes; the audience and region signed into each one.

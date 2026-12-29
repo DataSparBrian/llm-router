@@ -8,7 +8,7 @@ description = "Edge router: validates, classifies and routes chat requests to th
 [variables]
 gateway_origin = { required = true } # scheme://host:port of the provider gateway, no path
 gateway_headers_timeout_ms = { default = "12000" }
-gateway_idle_timeout_ms = { default = "35000" }
+gateway_idle_timeout_ms = { default = "50000" }
 gateway_total_timeout_ms = { default = "125000" }
 issuer_origin = { required = true } # scheme://host:port of the token issuer; https except loopback
 region = { required = true }        # must equal the token's region claim

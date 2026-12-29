@@ -94,6 +94,7 @@ export const LOG_EVENTS = [
   "capacity_skipped",
   // Provider attempts (M7, ADR 0026).
   "attempt_failed", // a provider call failed before the answer started
+  "stop_reason_unknown", // a provider ended its answer for a reason its adapter does not know
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
