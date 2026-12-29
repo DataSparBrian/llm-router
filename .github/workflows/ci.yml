@@ -113,9 +113,11 @@ jobs:
   integration:
     needs: spin
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the load check may build the base commit, HEAD^
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -130,7 +132,8 @@ jobs:
       - run: scripts/wait-ready.sh
       - run: npm run test:e2e
       - run: scripts/install-k6.sh "$RUNNER_TEMP/k6" && echo "$RUNNER_TEMP/k6" >> "$GITHUB_PATH"
-      # Short load runs (M3 plan D7; M6 plan Task 0f): three, judged on the median p95s.
+      # Short load runs (M3 plan D7; M6 plan Task 0f): three, judged on the median p95s; a
+      # miss is judged again against the base commit on the same runner.
       - run: scripts/ci-load.sh
       - if: always()
         run: scripts/stack-down.sh

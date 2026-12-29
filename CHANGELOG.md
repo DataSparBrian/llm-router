@@ -15,7 +15,7 @@ M6 (decide and health), in progress for 0.6.0.
 - Session pins: requests with the same `x-llm-router-session` value stay on one tier for 30 minutes (ADR 0024). Only a hash of the value is stored.
 - Metrics `llm_router_decisions_total`, `llm_router_tier_outcomes_total` and `llm_router_tier_breaker_events_total`, and the log event `health_store_error`: the breaker store could not be read or written, so every tier counts as healthy. The exit proof `tests/integration/decide.test.ts`, on a seventh local router with tier capacities.
 - Fixed: with the ledger unreachable, a freshly started router on a busy machine could answer a paid request 500 instead of 503 `BUDGET_UNAVAILABLE`. The Spin runtime ended the request when the connection failed while its body was being sent; the router now lets the event loop turn once before it sends a body.
-- A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs.
+- A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs, and when the runner is too slow for the 50 ms target, compares the change with its base commit on the same runner.
 
 ## [0.5.0] - 2026-12-28
 

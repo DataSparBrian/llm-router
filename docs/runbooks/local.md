@@ -389,6 +389,8 @@ The compiled detectors are part of the router's Wasm file, and each of these two
 
 CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a second for 10 s against the CI stack, three times. A run with errors or dropped requests fails the job at once; latency is judged on the median of the three runs (`scripts/ci-load-median.ts`): router-added p95 and the burst test's 429 p95, each under 50 ms. One run's p95 is only its tenth-worst request, so a single slow run on a shared runner does not fail the job.
 
+Shared runners also differ in speed: the same commit has given a median of 56.49 ms on one and 32.75 ms on another. When the 50 ms target is missed, `scripts/ci-load-compare.sh` builds the base commit's router (`HEAD^`, main before the change), starts it beside the changed one and loads the two in turn, three times each. The job then fails only if the change's median added p95 or 429 p95 is more than 1.25 times the base's, or if the base cannot be built with the change's config. It adds about 4 minutes. A slowdown under a quarter passes on a slow runner, so the SLO is still judged on the test machine, never in CI.
+
 ### Detectors and the router's size
 
 The router build refuses a Wasm file larger than `router.max_wasm_mb` (default 150, a placeholder until start-up time is measured against tenant count, which M5 did not do) and names the size. Detectors move out of the router, in a new ADR superseding ADR 0021's decision 1, when either holds: the limit is reached with the detectors tenants need, or start-up p95 passes a target, still to be set from that measurement.
