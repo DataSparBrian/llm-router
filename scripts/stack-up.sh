@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the mock provider, the token issuer, a gateway per region and seven routers in the
+# Starts the mock provider, the token issuer, a gateway per region and eight routers in the
 # background:
 #   router                (ROUTER_PORT)             normal path, traced, region-a
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
@@ -8,6 +8,9 @@
 #   router-no-ledger      (ROUTER_NO_LEDGER_PORT)   region-a ledger unreachable
 #   router-b              (ROUTER_B_PORT)           region-b: gateway-b (GATEWAY_B_PORT), ledger-b
 #   router-decide         (ROUTER_DECIDE_PORT)      its own site, with tier capacities (M6)
+#   router-provider       (ROUTER_PROVIDER_PORT)    its own site and gateway (gateway-provider), whose
+#                         tiers each have a provider of their own (PROVIDER_*_PORT). Nothing listens
+#                         there until tests/integration/provider.test.ts starts them (M7)
 # a classifier service per region (ADR 0021): classifier-a and classifier-b (CLASSIFIER_*_PORT),
 # whose model server is the mock provider's decision endpoint,
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
@@ -174,14 +177,16 @@ start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
 scripts/issuer.sh start current
 start_gateway() {
   local name="$1" port="$2" region="$3"
+  local small="${4:-$mock}" large="${5:-$mock}" frontier="${6:-$mock}" economy="${7:-$mock}"
   otel_env "$otlp"
   start "$name" env \
     OTEL_SERVICE_NAME=llm-router-gateway \
     "${otel[@]}" \
-    SPIN_VARIABLE_TIER_SMALL_ORIGIN="$mock" \
-    SPIN_VARIABLE_TIER_LARGE_ORIGIN="$mock" \
-    SPIN_VARIABLE_TIER_FRONTIER_ORIGIN="$mock" \
-    SPIN_VARIABLE_TIER_ECONOMY_ORIGIN="$mock" \
+    SPIN_VARIABLE_TIER_SMALL_ORIGIN="$small" \
+    SPIN_VARIABLE_TIER_LARGE_ORIGIN="$large" \
+    SPIN_VARIABLE_TIER_FRONTIER_ORIGIN="$frontier" \
+    SPIN_VARIABLE_TIER_ECONOMY_ORIGIN="$economy" \
+    SPIN_VARIABLE_TIER_FRONTIER_KEY=mock \
     SPIN_VARIABLE_UPSTREAM_HEADERS_TIMEOUT_MS="$GATEWAY_HEADERS_MS" \
     SPIN_VARIABLE_UPSTREAM_IDLE_TIMEOUT_MS="$GATEWAY_IDLE_MS" \
     SPIN_VARIABLE_UPSTREAM_TOTAL_TIMEOUT_MS="$GATEWAY_TOTAL_MS" \
@@ -193,6 +198,9 @@ start_gateway() {
 start_gateway gateway "$GATEWAY_PORT" "$REGION"
 wait_healthy gateway "$GATEWAY_PORT"
 start_gateway gateway-b "$GATEWAY_B_PORT" region-b
+start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" \
+  "http://127.0.0.1:$PROVIDER_SMALL_PORT" "http://127.0.0.1:$PROVIDER_LARGE_PORT" \
+  "http://127.0.0.1:$PROVIDER_FRONTIER_PORT" "http://127.0.0.1:$PROVIDER_ECONOMY_PORT"
 
 start_ledger() {
   local name="$1" port="$2" role="$3" region="$4" database="$5" caller_audience="$6"
@@ -250,3 +258,5 @@ ROUTER_REGION=region-b ROUTER_LEDGER="http://127.0.0.1:$LEDGER_B_PORT" \
   start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp"
 ROUTER_SITE="$DECIDE_SITE_ID" ROUTER_TIER_CAPACITY="$DECIDE_TIER_MAX_IN_FLIGHT" \
   start_router router-decide "$ROUTER_DECIDE_PORT" "$gateway" "$otlp"
+ROUTER_SITE=local-provider \
+  start_router router-provider "$ROUTER_PROVIDER_PORT" "http://127.0.0.1:$GATEWAY_PROVIDER_PORT" "$otlp"

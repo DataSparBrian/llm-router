@@ -213,9 +213,11 @@ As built: the claim's owner is a random id of its own, because the claim comes b
 
 Files: `deploy/local/` metrics config, `tests/integration/provider.test.ts`, `docs/runbooks/local.md`.
 
-- [ ] **Step 1:** Metrics: attempts by tier, class and result; requests saved by a retry and by a move; unbilled worst-case amount; idempotency outcomes.
-- [ ] **Step 2: Exit proof**, end to end, with a separate mock process per provider so that one can really be killed: (a) killed before content: 200 from the other tier, one whole answer, one settle; (b) killed after content: the text so far, one error event, no `[DONE]`, one provider call; (c) every provider killed: 502, nothing charged, breakers open; (d) the same with the Claude-format provider; (e) `restricted` text is never sent to a tier its class forbids during any of these; (f) a repeated key makes no second provider call.
-- [ ] **Step 3:** Runbook: a tier that keeps being retried, a revoked provider key, reading `unbilledMicro`. Commit `test: provider gateway exit proof`.
+- [x] **Step 1:** Metrics: attempts by tier, class and result; requests saved by a retry and by a move; unbilled worst-case amount; idempotency outcomes.
+- [x] **Step 2: Exit proof**, end to end, with a separate mock process per provider so that one can really be killed: (a) killed before content: 200 from the other tier, one whole answer, one settle; (b) killed after content: the text so far, one error event, no `[DONE]`, one provider call; (c) every provider killed: 502, nothing charged, breakers open; (d) the same with the Claude-format provider; (e) `restricted` text is never sent to a tier its class forbids during any of these; (f) a repeated key makes no second provider call.
+- [x] **Step 3:** Runbook: a tier that keeps being retried, a revoked provider key, reading `unbilledMicro`. Commit `test: provider gateway exit proof`.
+
+As built: the router's `upstream_started` line carries `attempt`, so its calls are counted apart from the gateway's own line. Idempotency outcomes need no new series: they are `llm_router_log_events_total` by `reason`. The proof has its own router and gateway (ports 3015 and 3016), and starts and kills the four providers (8091 to 8094) itself.
 
 ### Task 7: SLO, real provider, gates, release
 

@@ -126,6 +126,12 @@ describe("retry and move", () => {
       expect(response.headers.get("x-llm-router-tier")).toBe("economy");
       expect(response.headers.get("x-llm-router-reason")).toBe("MOVED_AFTER_FAILURE");
       expect(s.tiers()).toEqual(["small", "small", "economy"]);
+      const calls = s.events().filter((line) => line.event === "upstream_started");
+      expect(calls.map((line) => [line.attempt, line.tier])).toEqual([
+        [1, "small"],
+        [2, "small"],
+        [3, "economy"],
+      ]);
       expect(s.events().at(-1)).toMatchObject({
         event: "request_completed",
         tier: "economy",

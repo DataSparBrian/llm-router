@@ -320,7 +320,11 @@ export async function serve(input: ServeInput, deps: ServeDeps): Promise<Respons
   for (;;) {
     current = { ...current, attempts: current.attempts + 1 };
     const { tier, probe } = current;
-    deps.log.info({ ...logBase(input, current), event: "upstream_started" });
+    deps.log.info({
+      ...logBase(input, current),
+      event: "upstream_started",
+      attempt: current.attempts,
+    });
     const result = await callGateway(
       {
         requestId: input.requestId,

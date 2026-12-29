@@ -62,6 +62,8 @@ export const CLIENTS = {
     scopes: ["chat", "lane:reserved", "lane:priority", "lane:flex"],
   },
   "dev-client-cheaper": { tenant: "dev-tenant-cheaper", region: "region-a", scopes: ["chat"] },
+  // M7 exit proof (plan Task 6): may use every tier, so a complex request goes to the Claude tier.
+  "dev-client-provider": { tenant: "dev-tenant-provider", region: "region-a", scopes: ["chat"] },
   // Load tests on a free tier (M5 Task 7): baseline free_first, otherwise like dev-client-load.
   "dev-client-load-free": { tenant: "dev-tenant-load-free", region: "region-a", scopes: ["chat"] },
   // The downgrade load run (M6 Task 7): large first, over budget there, then small.
@@ -223,6 +225,11 @@ export const DECIDE_TENANTS = {
   },
 };
 
+// M7 exit proof (plan Task 6): the default order over every tier, the Claude-format one included.
+export const PROVIDER_TENANTS = {
+  "dev-tenant-provider": { baseline_data_class: "public", detectors: [restrictedDetector] },
+};
+
 // Each tenant with a baseline class prefers that class's tiers in its order. By the default rule
 // simple requests go to the free tier (ADR 0024), and the tenants that test budgets and the priced
 // load runs would never reach the ledger.
@@ -280,6 +287,7 @@ export function stackConfig(
   document.setIn(["router", "tenants"], {
     ...withTierOrder(tenants),
     ...DECIDE_TENANTS,
+    ...PROVIDER_TENANTS,
     "dev-tenant-load-down": loadDown,
   });
   document.setIn(["router", "data_classes"], STACK_DATA_CLASSES);
