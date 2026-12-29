@@ -9,7 +9,7 @@
 | [0005](0005-signed-short-lived-tokens-verified-locally.md) | Signed short-lived tokens, verified locally | Accepted |
 | [0006](0006-reserve-then-settle-budgets.md) | Reserve then settle budgets | Accepted; store chosen in 0019 |
 | [0007](0007-fail-closed-for-restricted-data.md) | Fail closed for restricted data | Accepted; partly superseded by 0020 |
-| [0008](0008-retry-only-before-the-first-token.md) | Retry only before the first token | Accepted |
+| [0008](0008-retry-only-before-the-first-token.md) | Retry only before the first token | Accepted; detailed by 0026 and 0028 |
 | [0009](0009-no-tls-early-data-for-inference.md) | No TLS early data for inference | Accepted |
 | [0010](0010-no-semantic-response-cache.md) | No semantic response cache | Accepted |
 | [0011](0011-lanes-are-token-scoped-entitlements.md) | Lanes are token-scoped entitlements | Accepted; addendum partly superseded by 0023 |
@@ -20,12 +20,15 @@
 | [0016](0016-router-to-gateway-hmac-assertion.md) | The router signs each request to the gateway with an HMAC assertion | Accepted |
 | [0017](0017-signing-keys-cached-in-key-value-store.md) | The issuer's public keys are cached in the Spin key-value store | Accepted |
 | [0018](0018-quota-state-in-regional-redis.md) | Quota state lives in one Redis per region, reached through a local proxy | Accepted |
-| [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted; extended by the M6 plan, Task 0b |
+| [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted; extended by the M6 plan, Task 0b, and by 0026 |
 | [0020](0020-data-class-from-tenant-detectors.md) | A request's data class comes from tenant detectors, before routing | Accepted; decision 7 superseded by 0024 |
 | [0021](0021-detectors-in-the-router-model-beside-the-call.md) | Detectors run in the router; an optional model runs beside the provider call | Accepted; timing superseded by 0022 |
 | [0022](0022-model-check-after-the-answer.md) | The model check runs after the answer, one outbound call at a time | Accepted |
-| [0023](0023-funnel-health-and-capacity.md) | decide is a funnel, with tier health per node and tier capacity by lane | Accepted; decision 3 amended by 0025 |
+| [0023](0023-funnel-health-and-capacity.md) | decide is a funnel, with tier health per node and tier capacity by lane | Accepted; decision 2 amended by 0026, decision 3 by 0025 |
 | [0024](0024-policy-pins-and-floor.md) | Tiers are ranked by price or capability, sessions are pinned, tenants may set a floor | Accepted; decision 3 amended by 0025 |
 | [0025](0025-a-pinned-session-keeps-a-healthy-tier.md) | A pinned session keeps its healthy tier when a cheaper one is down | Accepted |
+| [0026](0026-the-router-retries-and-who-pays.md) | The router retries before the answer starts; quick failures are free to the tenant | Accepted |
+| [0027](0027-one-common-schema-one-adapter-per-protocol.md) | One common chat schema, one gateway adapter per provider protocol | Accepted |
+| [0028](0028-idempotency-keys-without-stored-answers.md) | An idempotency key allows one started answer; no answer is stored | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

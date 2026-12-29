@@ -11,6 +11,7 @@ import {
   parseGatewayConfig,
   parseIssuerConfig,
   parseRouterConfig,
+  type GatewayConfig,
   type RouterConfig,
 } from "../packages/contracts/src/config.ts";
 import { adversarialTexts, patternTexts } from "../packages/contracts/src/detectors.ts";
@@ -97,13 +98,52 @@ function checkClassifier(
 }
 
 const root = new URL("../", import.meta.url);
+const GATEWAY_MANIFEST = new URL("apps/gateway/spin.toml", root);
+
+// The lines of one [section] of a Spin manifest, up to the next section.
+function manifestSection(manifest: string, section: string): string[] {
+  const lines = manifest.split("\n");
+  const start = lines.indexOf(`[${section}]`);
+  if (start === -1) return [];
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => line.startsWith("["));
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+// Every variable a gateway tier names must reach the gateway, and its origin must be one the
+// gateway may call (M7 plan D10). Without this check the tier's first request would fail instead.
+function checkGatewayVariables(config: GatewayConfig, manifest: string): void {
+  const declared = new Set(
+    manifestSection(manifest, "component.gateway.variables").map((line) => line.split(" ")[0]),
+  );
+  const component = manifestSection(manifest, "component.gateway").join("\n");
+  for (const [tier, row] of Object.entries(config.tiers)) {
+    for (const field of ["origin_variable", "api_key_variable"] as const) {
+      const variable = row[field];
+      if (variable === undefined || declared.has(variable)) continue;
+      throw new ConfigError(
+        `gateway.tiers.${tier}.${field}`,
+        `"${variable}" is not a variable in apps/gateway/spin.toml`,
+      );
+    }
+    if (!component.includes(`"{{ ${row.origin_variable} }}"`)) {
+      throw new ConfigError(
+        `gateway.tiers.${tier}.origin_variable`,
+        `"${row.origin_variable}" is not in allowed_outbound_hosts in apps/gateway/spin.toml`,
+      );
+    }
+  }
+}
 
 // The apps load separate files, so this is where the cross-file rules are enforced: every tier
 // the router can choose must be one the gateway knows how to reach (ADR 0013), and the router
 // must expect the issuer and audience the issuer actually puts in its tokens, a tenant's settings
 // must name a tenant that exists (a typo would otherwise silently leave the defaults in force),
-// tenant patterns must be fast on adversarial text, and model checks must raise known flags.
-export function splitConfig(yamlText: string): {
+// a gateway tier may name only variables its manifest declares, tenant patterns must be fast on adversarial text, and model checks must raise known flags.
+export function splitConfig(
+  yamlText: string,
+  gatewayManifest = readFileSync(GATEWAY_MANIFEST, "utf8"),
+): {
   router: string;
   gateway: string;
   issuer: string;
@@ -129,6 +169,7 @@ export function splitConfig(yamlText: string): {
       throw new ConfigError(`gateway.tiers.${tier}`, "router tier is missing from the gateway");
     }
   }
+  checkGatewayVariables(gatewayConfig, gatewayManifest);
   checkPatternTimes(routerConfig);
   const document = parse(yamlText) as Record<string, unknown>;
   const classifier = checkClassifier(yamlText, routerConfig, document);

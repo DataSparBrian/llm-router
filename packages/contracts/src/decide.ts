@@ -35,8 +35,16 @@ export const PREFER_RULES = ["cheapest", "capable"] as const;
 export type PreferRule = (typeof PREFER_RULES)[number];
 
 // How the gateway classes a failed provider call, in its x-llm-router-upstream header (plan D2).
-// Only client never counts against the tier's health.
-export const UPSTREAM_CLASSES = ["server", "rate", "connect", "timeout", "client"] as const;
+// account: the provider refused our key, account or model name (ADR 0026), so every request on the
+// tier fails until an operator acts. Only client never counts against the tier's health.
+export const UPSTREAM_CLASSES = [
+  "server",
+  "rate",
+  "connect",
+  "timeout",
+  "account",
+  "client",
+] as const;
 export type UpstreamClass = (typeof UPSTREAM_CLASSES)[number];
 
 // The x-llm-router-session value (plan D6): opaque to the router, which stores only a hash.

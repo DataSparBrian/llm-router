@@ -363,6 +363,7 @@ describe("screening settings (M5, ADRs 0020 and 0021)", () => {
       safety_action: "flag",
       detectors: [],
       when_full: "refuse",
+      unsupported_fields: "drop",
     });
   });
 
@@ -635,6 +636,38 @@ describe("decide settings (M6 plan D3, D5, D8; ADRs 0023 and 0024)", () => {
     ).toBe("cheaper");
     expect(errorPath(() => parseRouterConfig(withTenant({ when_full: "anywhere" })))).toBe(
       "router.tenants.example-tenant.when_full",
+    );
+  });
+});
+
+describe("provider adapters (M7, ADR 0027)", () => {
+  const frontier = "model: frontier-model,";
+
+  test("adapter defaults to openai; anthropic is accepted, others are refused", () => {
+    expect(parseGatewayConfig(example).tiers.small?.adapter).toBe("openai");
+    const claude = example.replace(frontier, `${frontier} adapter: anthropic, effort: low,`);
+    expect(parseGatewayConfig(claude).tiers.frontier).toMatchObject({
+      adapter: "anthropic",
+      effort: "low",
+    });
+    const other = example.replace(frontier, `${frontier} adapter: gemini,`);
+    expect(errorPath(() => parseGatewayConfig(other))).toBe("gateway.tiers.frontier.adapter");
+  });
+
+  test("effort is only for the anthropic adapter", () => {
+    const wrong = example.replace(frontier, `${frontier} effort: low,`);
+    expect(errorPath(() => parseGatewayConfig(wrong))).toBe("gateway.tiers.frontier.effort");
+  });
+
+  test("a tenant may refuse unsupported fields; by default they are dropped", () => {
+    const setting = "unsupported_fields: drop";
+    const rule = (yaml: string) =>
+      parseRouterConfig(yaml).tenants["example-tenant"]?.unsupported_fields;
+    expect(rule(example.replace(setting, ""))).toBe("drop");
+    expect(rule(example.replace(setting, "unsupported_fields: refuse"))).toBe("refuse");
+    const wrong = example.replace(setting, "unsupported_fields: ignore");
+    expect(errorPath(() => parseRouterConfig(wrong))).toBe(
+      "router.tenants.example-tenant.unsupported_fields",
     );
   });
 });

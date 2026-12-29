@@ -8,6 +8,12 @@ export const HEADER = {
   // The gateway's class of a failed provider call (M6 plan D2): server, rate, connect, timeout or
   // client. Router-internal: the router reads it and does not pass it on.
   upstream: "x-llm-router-upstream",
+  // Request fields the serving tier's provider refuses and the gateway left out (ADR 0027).
+  dropped: "x-llm-router-dropped",
+  // Router to gateway: "refuse" when the tenant wants a refusal instead of dropped fields.
+  unsupported: "x-llm-router-unsupported",
+  // The client's key for one answer (ADR 0028). Never echoed or logged.
+  idempotencyKey: "idempotency-key",
 } as const;
 
 // Request ids are echoed in headers and logs, so only this shape is ever accepted.
@@ -53,6 +59,13 @@ export const REASONS = {
     emittedBy: ["router"],
     passedThroughBy: [],
   },
+  // The first tier failed before its answer started, and another one served (M7, ADR 0026).
+  MOVED_AFTER_FAILURE: {
+    status: 200,
+    message: "Served by another tier after the first one failed.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
   FORWARDED: {
     status: 200,
     message: "Forwarded to the provider.",
@@ -64,6 +77,13 @@ export const REASONS = {
     message: "The request body is not valid JSON or does not match the schema.",
     emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
+  },
+  // The tier's provider cannot take this request; it was not called (M7, ADR 0027).
+  UNSUPPORTED_REQUEST: {
+    status: 400,
+    message: "The chosen tier's provider does not support this request.",
+    emittedBy: ["gateway"],
+    passedThroughBy: ["router"],
   },
   NOT_FOUND: {
     status: 404,
@@ -220,6 +240,38 @@ export const REASONS = {
     status: 503,
     message: "The ledger's database or the global ledger is unavailable.",
     emittedBy: ["ledger"],
+    passedThroughBy: [],
+  },
+  // Idempotency keys (M7, ADR 0028). No answer is stored, so a repeat never gets the first one.
+  IDEMPOTENCY_IN_PROGRESS: {
+    status: 409,
+    message: "A request with this idempotency key is still running. Retry after the given delay.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  IDEMPOTENCY_ANSWERED: {
+    status: 409,
+    message: "This idempotency key already got an answer. Use a new key for a new answer.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  IDEMPOTENCY_UNKNOWN: {
+    status: 409,
+    message:
+      "The outcome of the first request with this idempotency key is unknown. Use a new key to ask again.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  IDEMPOTENCY_KEY_REUSED: {
+    status: 422,
+    message: "This idempotency key was used with a different request.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  IDEMPOTENCY_UNAVAILABLE: {
+    status: 503,
+    message: "Idempotency keys cannot be checked right now. Retry after the given delay.",
+    emittedBy: ["router"],
     passedThroughBy: [],
   },
   // Screening (M5, ADR 0020). Only for tenants whose safety action is block; no reply says which

@@ -10,6 +10,7 @@ import {
   worstCaseMicro,
 } from "./ledger.ts";
 import { LANES } from "./quota.ts";
+import { ADAPTERS, EFFORTS, UNSUPPORTED_FIELD_RULES } from "./provider.ts";
 import { MAX_TIERS, PREFER_RULES, WHEN_FULL_POLICIES } from "./decide.ts";
 import {
   DEFAULT_MAX_SCAN_BYTES,
@@ -99,6 +100,9 @@ const TenantSchema = z.strictObject({
   prefer: z.union([z.enum(PREFER_RULES), z.array(name).min(1).max(MAX_TIERS)]).optional(),
   min_tier: name.optional(),
   when_full: z.enum(WHEN_FULL_POLICIES).default("refuse"),
+  // A request field the chosen provider refuses, such as temperature (M7, ADR 0027): left out and
+  // named in x-llm-router-dropped, or the request is refused 400 before the call.
+  unsupported_fields: z.enum(UNSUPPORTED_FIELD_RULES).default("drop"),
 });
 
 // Screening limits (plan D6, D10) and the optional model check (plan D7).
@@ -391,12 +395,20 @@ export const ClassifierConfigSchema = z.strictObject({
 export const GatewayConfigSchema = z.strictObject({
   tiers: z.record(
     name,
-    z.strictObject({
-      origin_variable: name,
-      base_path: z.string().regex(/^\/[A-Za-z0-9/_-]*$/),
-      model: z.string().min(1),
-      api_key_variable: name.optional(),
-    }),
+    z
+      .strictObject({
+        origin_variable: name,
+        base_path: z.string().regex(/^\/[A-Za-z0-9/_-]*$/),
+        model: z.string().min(1),
+        api_key_variable: name.optional(),
+        // The protocol the tier's provider speaks (M7, ADR 0027).
+        adapter: z.enum(ADAPTERS).default("openai"),
+        effort: z.enum(EFFORTS).optional(),
+      })
+      .refine((tier) => tier.effort === undefined || tier.adapter === "anthropic", {
+        error: "only for adapter: anthropic",
+        path: ["effort"],
+      }),
   ),
 });
 

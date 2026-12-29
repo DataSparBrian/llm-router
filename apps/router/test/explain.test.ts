@@ -16,7 +16,12 @@ import {
 } from "./helpers.ts";
 
 type Tenant = RouterConfig["tenants"][string];
-const TENANT: Tenant = { safety_action: "off", detectors: [], when_full: "refuse" };
+const TENANT: Tenant = {
+  safety_action: "off",
+  detectors: [],
+  when_full: "refuse",
+  unsupported_fields: "drop",
+};
 
 type Options = {
   tenant?: Partial<Tenant>;

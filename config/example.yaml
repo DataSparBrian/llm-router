@@ -35,6 +35,9 @@ router:
     example-tenant:
       requests_per_minute: 1200 # quota override (ADR 0018)
       baseline_data_class: internal # class for text no detector matches (default: the fallback)
+      # A request field the chosen provider refuses, such as temperature (ADR 0027): drop it and name
+      # it in x-llm-router-dropped, or refuse the request before the call.
+      unsupported_fields: drop
       safety_action: flag # off, flag (serve and log) or block (refuse 403)
       detectors: # compiled into the router at build time; anyone with the Wasm file can read them
         - name: codename
@@ -50,6 +53,9 @@ router:
           keywords: [ignore previous instructions]
           safety: prompt_injection
 gateway:
+  # adapter: the protocol the tier's provider speaks (ADR 0027): openai (default) or anthropic, the
+  # Claude Messages API. An anthropic tier may also set effort: low, medium, high, xhigh or max.
+  # Every origin and key variable must be declared in apps/gateway/spin.toml.
   tiers:
     small: { origin_variable: tier_small_origin, base_path: /v1, model: small-model }
     large: { origin_variable: tier_large_origin, base_path: /v1, model: large-model }

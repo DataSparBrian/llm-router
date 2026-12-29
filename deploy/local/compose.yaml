@@ -47,6 +47,9 @@ services:
       - ../../.stack/proxy:/etc/envoy/secrets:ro
   postgres:
     image: postgres@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49 # 17.12
+    # CI turns fsync off, because a stalled disk on a shared runner can hold a tenant's balance row
+    # locked past lock_timeout, and paid requests are then refused. Off is safe only for data that may be lost.
+    command: [postgres, -c, "fsync=${LEDGER_DB_FSYNC:-on}"]
     environment:
       POSTGRES_PASSWORD_FILE: /ledger/secrets/superuser
       # Every TCP connection needs a password, loopback included (the image trusts loopback by

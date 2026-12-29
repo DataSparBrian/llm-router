@@ -16,11 +16,17 @@ export function captureLog() {
 
 export const CONFIG: GatewayConfig = {
   tiers: {
-    small: { origin_variable: "tier_small_origin", base_path: "/v1", model: "small-model" },
+    small: {
+      origin_variable: "tier_small_origin",
+      base_path: "/v1",
+      model: "small-model",
+      adapter: "openai",
+    },
     frontier: {
       origin_variable: "tier_frontier_origin",
       base_path: "/v1/",
       model: "frontier-model",
+      adapter: "openai",
       api_key_variable: "tier_frontier_key",
     },
   },

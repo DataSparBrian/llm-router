@@ -20,5 +20,6 @@ for log in "$LOGS"/ledger-a.log "$LOGS"/ledger-global.log; do
   grep -E '"level":"(warn|error)"' "$log" | tail -10 || true
 done
 
-echo "== PostgreSQL: statements over 100 ms, and how long checkpoints took"
-grep -E 'duration: |checkpoint complete' "$LOGS/containers.log" | cut -c1-250 | tail -30 || true
+# A statement's duration leaves out its commit, so a slow disk shows up as lock timeouts instead.
+echo "== PostgreSQL: cancelled statements, statements over 100 ms, and how long checkpoints took"
+grep -E 'canceling statement|duration: |checkpoint complete' "$LOGS/containers.log" | cut -c1-250 | tail -30 || true

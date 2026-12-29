@@ -143,6 +143,16 @@ export type {
 } from "./decide.ts";
 export type { Lane, QuotaFailure } from "./quota.ts";
 export {
+  ADAPTERS,
+  DROPPABLE_FIELDS,
+  EFFORTS,
+  UNSUPPORTED_FIELD_RULES,
+  droppedFieldsHeader,
+  isIdempotencyKey,
+  parseDroppedFields,
+} from "./provider.ts";
+export type { AdapterName, DroppedField, Effort, UnsupportedFieldRule } from "./provider.ts";
+export {
   BUDGET_OUTCOMES,
   BudgetRequestSchema,
   DEFAULT_RESERVE_OVERHEAD_TOKENS,

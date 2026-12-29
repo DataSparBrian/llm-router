@@ -165,6 +165,25 @@ describe("faults armed out of band, each firing exactly once", () => {
     await expectNormalStream();
   });
 
+  test("drop-before-headers closes the connection without an answer", async () => {
+    for (const stream of [true, false]) {
+      await arm("drop-before-headers");
+      await expect(chat(stream)).rejects.toThrow();
+    }
+  });
+
+  test("drop-before-content sends a role-only chunk, then breaks the connection", async () => {
+    await arm("drop-before-content");
+    const response = await chat(true);
+    expect(response.status).toBe(200);
+    const reader = response.body?.getReader();
+    const first = await reader?.read();
+    const text = new TextDecoder().decode(first?.value);
+    expect(text).toContain('"delta":{"role":"assistant"}');
+    expect(text).not.toContain("mock-0");
+    await expect(reader?.read()).rejects.toThrow();
+  });
+
   test("mid-stream breaks the connection after content chunk 2", async () => {
     await arm("mid-stream");
     const { text, broke } = await drain(await chat(true));

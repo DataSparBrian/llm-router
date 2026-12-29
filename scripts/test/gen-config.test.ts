@@ -150,3 +150,23 @@ test("patterns with two quantifiers over the same character are refused (M5 revi
     );
   }
 }, 30_000);
+
+test("a tier's origin and key variables must be declared in the gateway's manifest (M7 plan D10)", () => {
+  const origin = example.replace("tier_large_origin", "tier_huge_origin");
+  expect(() => splitConfig(origin)).toThrow(
+    /gateway\.tiers\.large\.origin_variable: .*tier_huge_origin/,
+  );
+  const key = example.replace("tier_frontier_key", "tier_other_key");
+  expect(() => splitConfig(key)).toThrow(
+    /gateway\.tiers\.frontier\.api_key_variable: .*tier_other_key/,
+  );
+});
+
+test("an origin the manifest declares but does not allow calls to is refused", () => {
+  const manifest = readFileSync(new URL("../../apps/gateway/spin.toml", import.meta.url), "utf8");
+  const blocked = manifest.replace('  "{{ tier_large_origin }}",\n', "");
+  expect(blocked).not.toBe(manifest);
+  expect(() => splitConfig(example, blocked)).toThrow(
+    /gateway\.tiers\.large\.origin_variable: .*allowed_outbound_hosts/,
+  );
+});
