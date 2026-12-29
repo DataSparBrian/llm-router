@@ -148,7 +148,7 @@ As built: Step 1 is in `docs/results/m6-baseline.md`. `decide` fits its share: M
 | Observability | Met | One `route_decided` line for every request that reaches `decide`, refused or served, with one outcome for every configured tier (checked over all lines of the end-to-end run); decision, tier-outcome and breaker metrics, checked end to end |
 | Tests in CI | Met | All seven CI jobs green on #75: 839 unit tests, 34 Spin smoke tests, 40 SQL tests, 60 Redis tests and 65 end-to-end tests, including the exit proof |
 | Least privilege, no secrets | Met | The router's Redis user gained only the `~pin:*` keys, with its ACL test; pins store a hash of the tenant and session, never the value; no new outbound host or dependency; gitleaks clean. Secret store still in M9 |
-| Versioned deploys | Met with the tag | Changelog, runbook, READMEs and ADRs are up to date; `v0.6.0` is tagged with a GitHub release once the owner approves |
+| Versioned deploys | Met | Changelog, runbook, READMEs and ADRs are up to date; the owner released `v0.6.0` on 2026-12-29 (`c3303c9`) |
 
 The complexity outcome check (Task 7, Step 2) has its tool but no real traffic to run on, so a score of 1 ranks as low until the owner decides otherwise.
 
