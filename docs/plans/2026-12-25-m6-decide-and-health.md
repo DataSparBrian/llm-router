@@ -132,9 +132,11 @@ Files: `tests/integration/decide.test.ts` (new), `deploy/local/otel-collector.ya
 
 Files: `tests/load/router.k6.js` (tier mix), `scripts/bench-m6.sh` (new), `scripts/complexity-report.ts` (new), `docs/results/m6-baseline.md`, `apps/router/README.md`, `CHANGELOG.md`.
 
-- [ ] **Step 1: SLO.** Decide's added time under load on the test machine, healthy, with one tier open, and with tiers near capacity, against M6's share of the latency budget. Rerun M4's downgrade bench after Task 0b. If decide's Redis round trip does not fit its share, stop for the owner.
+- [x] **Step 1: SLO.** Decide's added time under load on the test machine, healthy, with one tier open, and with tiers near capacity, against M6's share of the latency budget. Rerun M4's downgrade bench after Task 0b. If decide's Redis round trip does not fit its share, stop for the owner.
 - [ ] **Step 2: Complexity outcome check** (M5 D5's promise). `complexity-report.ts` reads `route_decided` and request-end lines and reports, per complexity score, the share of requests, the tier used and output tokens. On the dev stack this proves the report works; whether a score of 1 should rank as high is decided by the owner from a run on real traffic, recorded in a new ADR.
 - [ ] **Step 3:** Gate table; changelog with the breaking `capability` change and the changed defaults (near ranks low, downgrade by capability, Reserved share); `v0.6.0`.
+
+As built: Step 1 is in `docs/results/m6-baseline.md`. `decide` fits its share: M5 left 3.2 ms on a priced tier with the model check off, and M6 uses about 2.2 ms, 0.9 ms of it the store call. With the model check on it was not measured.
 
 ## Changes
 

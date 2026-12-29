@@ -16,6 +16,8 @@ M6 (decide and health), in progress for 0.6.0.
 - `request_completed` lines carry `outputTokens` when the provider reported its usage, and `scripts/complexity-report.ts` reports output length per complexity score.
 - Metrics `llm_router_decisions_total`, `llm_router_tier_outcomes_total` and `llm_router_tier_breaker_events_total`, and the log event `health_store_error`: the breaker store could not be read or written, so every tier counts as healthy. The exit proof `tests/integration/decide.test.ts`, on a seventh local router with tier capacities.
 - Fixed: with the ledger unreachable, a freshly started router on a busy machine could answer a paid request 500 instead of 503 `BUDGET_UNAVAILABLE`. The Spin runtime ended the request when the connection failed while its body was being sent; the router now lets the event loop turn once before it sends a body.
+- Measured at 1 KiB with the model check off (`docs/results/m6-baseline.md`): the router adds 33.79 to 34.24 ms at p95 on a priced tier (target 35 ms), also with a tier down or nearly full, and 20.25 to 20.39 ms on a free one (target 25 ms). A budget downgrade adds 48.42 to 48.74 ms (M4: 61.65 ms).
+- Fixed: the log report scripts crashed on, or skipped, log lines holding two records.
 - A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs, and when the runner is too slow for the 50 ms target, compares the change with its base commit on the same runner.
 
 ## [0.5.0] - 2026-12-28
