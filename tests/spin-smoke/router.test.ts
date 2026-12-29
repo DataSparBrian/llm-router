@@ -87,13 +87,18 @@ afterAll(async () => {
   await mock.close();
 });
 
-const chat = (body: Record<string, unknown>, url = router.url) =>
+const chat = (
+  body: Record<string, unknown>,
+  url = router.url,
+  headers: Record<string, string> = {},
+) =>
   fetch(`${url}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       "x-request-id": REQUEST_ID,
       authorization: `Bearer ${token}`,
+      ...headers,
     },
     body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }], ...body }),
   });
@@ -196,6 +201,15 @@ describe("router in front of the gateway under Spin", () => {
       expect.objectContaining({ event: "quota_store_unavailable", quotaFailure: "connect" }),
     );
     expect(lines).toContainEqual(expect.objectContaining({ event: "quota_breaker_open" }));
+  });
+
+  it("refuses a request with an idempotency key when there is no quota store", async () => {
+    const before = await chatRequests();
+    const response = await chat({}, router.url, { "idempotency-key": "key-1" });
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-llm-router-reason")).toBe("IDEMPOTENCY_UNAVAILABLE");
+    expect(response.headers.get("retry-after")).toBe("2");
+    expect(await chatRequests()).toBe(before);
   });
 
   it("reserves before the call and settles before the stream's last byte", async () => {

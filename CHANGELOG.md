@@ -8,6 +8,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 - Tiers that speak the Claude Messages API: `adapter: anthropic` and an optional `effort` (ADR 0027). Request fields the provider refuses are left out and named in `x-llm-router-dropped`; a tenant can set `unsupported_fields: refuse` to get 400 `UNSUPPORTED_REQUEST` instead.
 - Retries before the answer starts (ADR 0026): a refused or dropped connection or a 5xx is tried once more on the same tier, then on one other tier that costs no more; a 429, a timeout or a refused key goes to the other tier at once. At most three calls, none later than 15 s after the request arrived (`retry_window_ms`). A moved answer has reason `MOVED_AFTER_FAILURE`.
+- Idempotency keys (ADR 0028): with an `Idempotency-Key` header, a repeated request never buys a second answer in the same region. It gets 409 while the first runs, after its answer started, or when its outcome is unknown, and 422 for another body. The answer itself is not stored or sent again. While the quota store cannot be reached, a request with a key is refused 503.
 - Two limits for streams: 60 s from headers to the start of the answer (`gateway_first_content_timeout_ms`), and 600 s in all (`stream_total_timeout_ms`), so a provider that only sends pings no longer holds a request for ever.
 
 ### Changed

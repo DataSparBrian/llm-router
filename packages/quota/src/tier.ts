@@ -3,9 +3,9 @@
 // budget downgrade changes the tier. Like admit, nothing here throws: a store that cannot answer
 // is a result.
 import type { PinBreak, PinOutcome, QuotaFailure, WhenFullPolicy } from "@llm-router/contracts";
-import { int, integers, text, type RedisConn, type RedisParameter } from "./admit.ts";
+import { evaluate, int, integers, text, type RedisConn, type RedisParameter } from "./admit.ts";
 import type { RedisResult } from "./admit.ts";
-import { classifyQuotaError } from "./errors.ts";
+import { hashText } from "./hash.ts";
 import {
   ADMITTED,
   LOAD_SHED,
@@ -66,10 +66,7 @@ const PINS = new Map<number, PinOutcome>([
 // The store key of a session's pin. The newline cannot occur in a tenant or a session, so two
 // tenants never share a key; the hash keeps the client's value out of the store.
 export async function pinKey(tenant: string, session: string): Promise<string> {
-  const bytes = new TextEncoder().encode(`${tenant}\n${session}`);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const base64 = btoa(String.fromCharCode(...digest));
-  return `pin:${base64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "")}`;
+  return `pin:${await hashText(`${tenant}\n${session}`)}`;
 }
 
 function pinRule(candidate: PlaceCandidate): number {
@@ -130,22 +127,6 @@ export function parsePlacement(input: PlaceInput, results: RedisResult[]): Place
   if (code === ADMITTED) return { ok: true, tier, moved: moved === 1, ...report };
   if (code === LOAD_SHED) return { ok: false, tier, cheaperHadRoom: room === 1, ...report };
   return { ok: false, failure: "script" };
-}
-
-type Reply = { results: RedisResult[] } | { failure: QuotaFailure };
-
-function evaluate(open: () => RedisConn, args: RedisParameter[]): Reply {
-  let conn: RedisConn;
-  try {
-    conn = open();
-  } catch (error) {
-    return { failure: classifyQuotaError(error, "open") };
-  }
-  try {
-    return { results: conn.execute("EVAL", args) };
-  } catch (error) {
-    return { failure: classifyQuotaError(error, "call") };
-  }
 }
 
 export function place(open: () => RedisConn, input: PlaceInput): PlaceResult {

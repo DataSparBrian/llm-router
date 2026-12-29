@@ -206,6 +206,10 @@ scripts/stack-down.sh && scripts/stack-up.sh && scripts/wait-ready.sh
 
 The tenant's buckets in Redis need no change: a lower limit applies from the next request (a bucket never holds more than the new capacity), a higher one fills at the new rate. A tenant that is not an issuer client is refused by `gen:config`.
 
+### A closed idempotency key
+
+A key whose request died stays closed for 24 h (409 `IDEMPOTENCY_UNKNOWN`), because an answer may have been paid for. The client should send a new key; there is no need to touch the store, which holds only hashes. Many `IDEMPOTENCY_UNKNOWN` replies mean that routers die mid-request, or that the store fails between the claim and the answer: look for `quota_store_unavailable` lines.
+
 ### State a tier's capacity
 
 `TIER_MAX_IN_FLIGHT=small:40,large:20 scripts/stack-up.sh` limits how many requests each tier runs at once at the site; the default, empty, sets no limit. A full tier answers 503 `LOAD_SHED`, logged with `whenFull` `refused` and `cheaperHadRoom`. The router README's "Tier choice" gives each lane's share.

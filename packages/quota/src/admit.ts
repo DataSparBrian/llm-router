@@ -73,6 +73,23 @@ export function integers(results: RedisResult[], count: number): number[] | unde
   return values.length === count && values.every(Number.isSafeInteger) ? values : undefined;
 }
 
+export type Reply = { results: RedisResult[] } | { failure: QuotaFailure };
+
+// Runs one script. A store that cannot answer is a result, never an exception.
+export function evaluate(open: () => RedisConn, args: RedisParameter[]): Reply {
+  let conn: RedisConn;
+  try {
+    conn = open();
+  } catch (error) {
+    return { failure: classifyQuotaError(error, "open") };
+  }
+  try {
+    return { results: conn.execute("EVAL", args) };
+  } catch (error) {
+    return { failure: classifyQuotaError(error, "call") };
+  }
+}
+
 export function admit(
   open: () => RedisConn,
   input: AdmitInput,
