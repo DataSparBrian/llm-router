@@ -17,6 +17,7 @@
 // BASE_P95_MS + TARGET_MS. Every run fails if more than 1% of requests fail, if more than 1% of
 // streams do not end with [DONE] (an error event inside a 200 counts as a failure), or if k6
 // could not keep the arrival rate (dropped iterations). k6 then exits non-zero.
+// -e MAX_FAILED=<share> allows more of both failures than 1% (scripts/bench-m6.sh, a tier down).
 // With -e SUMMARY_FILE=<path>, the end-of-test summary is also written there as JSON.
 // -e PROMPT_BYTES=<n> sends a prompt of n bytes of ordinary prose instead of "load test" (M5: the
 // router scans it). The summary also prints the time to the end of the answer (http_req_duration),
@@ -30,10 +31,11 @@ if (!url) throw new Error("set TARGET_URL");
 const base = Number(__ENV.BASE_P95_MS);
 const rate = Number(__ENV.RATE ?? "50");
 const target = Number(__ENV.TARGET_MS);
+const maxFailed = Number(__ENV.MAX_FAILED ?? "0.01");
 
 const thresholds = {
-  http_req_failed: ["rate<0.01"],
-  checks: ["rate>0.99"],
+  http_req_failed: [`rate<${String(maxFailed)}`],
+  checks: [`rate>${String(1 - maxFailed)}`],
   dropped_iterations: ["count==0"],
 };
 if (Number.isFinite(base) && Number.isFinite(target)) {
