@@ -1,16 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { compileDetectors } from "@llm-router/detect/detectors";
-import {
-  MAX_REQUEST_BODY_BYTES,
-  createLogger,
-  errorBody,
-  sseErrorEvent,
-} from "@llm-router/contracts";
-import { BREAK, HANG, readText, scripted, type Step } from "@llm-router/spin-support/testing";
-import { describe, expect, it, vi } from "vitest";
-import type { RouterConfig } from "@llm-router/contracts";
-import { handleRequest, type HandlerDeps } from "../src/handler.ts";
-import type { KeyStore } from "@llm-router/spin-support/key-store";
+import { MAX_REQUEST_BODY_BYTES, errorBody, sseErrorEvent } from "@llm-router/contracts";
+import { BREAK, HANG, readText, scripted } from "@llm-router/spin-support/testing";
+import { describe, expect, it } from "vitest";
+import { handleRequest } from "../src/handler.ts";
 import {
   checkAssertion,
   checkAssertionHeader,
@@ -29,152 +21,18 @@ import {
   TOKEN,
   routerConfig,
   unvalidatedRouterConfig,
-  seededStore,
 } from "./helpers.ts";
-
-const PROMPT = "SECRET-PROMPT-7f3a";
-const CHAT = "http://router.test/v1/chat/completions";
-const SSE_OK = ['data: {"choices":[{"delta":{"content":"mock-0 "}}]}\n\n', "data: [DONE]\n\n"];
-const VALID = { messages: [{ role: "user", content: PROMPT }], stream: true };
-
-const gatewaySse = (steps: Step[] = SSE_OK) =>
-  new Response(scripted(steps).stream, {
-    status: 200,
-    headers: { "content-type": "text/event-stream", "x-llm-router-reason": "FORWARDED" },
-  });
-
-const gatewayError = (status: number, reason: string) =>
-  new Response(JSON.stringify({ error: { code: reason, message: PROMPT } }), {
-    status,
-    headers: { "content-type": "application/json", "x-llm-router-reason": reason },
-  });
-
-type FetchCall = { url: string; init: RequestInit };
-type LedgerCall = { path: string; body: Record<string, unknown>; headers: Headers };
-
-// The region's ledger over HTTP: reserves answer `reserve` (in order, then reserved), settles 200.
-type LedgerAnswer = Record<string, unknown> | "connect" | "timeout" | "unavailable" | "auth";
-function ledgerResponse(answer: LedgerAnswer, status: number): Promise<Response> {
-  if (answer === "connect") return Promise.reject(new TypeError("connection refused"));
-  if (answer === "timeout") return new Promise(() => undefined);
-  if (answer === "unavailable") return Promise.resolve(new Response("{}", { status: 503 }));
-  if (answer === "auth") return Promise.resolve(new Response("{}", { status: 401 }));
-  return Promise.resolve(Response.json(answer, { status }));
-}
-
-function setup(
-  options: {
-    respond?: () => Promise<Response>;
-    variables?: Record<string, string>;
-    config?: RouterConfig;
-    store?: () => KeyStore;
-    redis?: FakeRedis;
-    breakerStore?: MemoryStore;
-    reserve?: LedgerAnswer[];
-    settle?: LedgerAnswer;
-    classify?: () => Promise<Response>;
-    random?: () => number;
-  } = {},
-) {
-  const classifierCalls: FetchCall[] = [];
-  const reserveAnswers = [...(options.reserve ?? [])];
-  const ledgerCalls: LedgerCall[] = [];
-  const lines: string[] = [];
-  const redis = options.redis ?? new FakeRedis();
-  const breakerStore = options.breakerStore ?? new MemoryStore();
-  const calls: FetchCall[] = [];
-  const variables: Record<string, string> = {
-    ...AUTH_VARIABLES,
-    ...(options.variables ?? {
-      gateway_origin: "http://gateway.test:3001",
-      gateway_headers_timeout_ms: "1000",
-      gateway_idle_timeout_ms: "1000",
-      gateway_total_timeout_ms: "1000",
-    }),
-  };
-  const fetchStub = vi.fn((url: string | URL | Request, init?: RequestInit) => {
-    const target = url instanceof Request ? url.url : url.toString();
-    if (target.startsWith(CLASSIFIER_ORIGIN)) {
-      classifierCalls.push({ url: target, init: init ?? {} });
-      return options.classify
-        ? options.classify()
-        : Promise.resolve(
-            Response.json({ complete: true, flags: { dataClasses: [], safetyCategories: [] } }),
-          );
-    }
-    if (target.startsWith(LEDGER_ORIGIN)) {
-      const path = target.slice(LEDGER_ORIGIN.length);
-      const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as Record<
-        string,
-        unknown
-      >;
-      ledgerCalls.push({ path, body, headers: new Headers(init?.headers) });
-      if (path.endsWith("/settle")) {
-        return ledgerResponse(options.settle ?? { settledMicro: body.actualMicro }, 200);
-      }
-      return ledgerResponse(
-        reserveAnswers.shift() ?? { outcome: "reserved", month: "2026-12" },
-        201,
-      );
-    }
-    calls.push({ url: target, init: init ?? {} });
-    return options.respond ? options.respond() : Promise.resolve(gatewaySse());
-  });
-  const config = options.config ?? routerConfig();
-  const deps: HandlerDeps = {
-    config,
-    detectors: compileDetectors(config),
-    getVariable: vi.fn((name: string) =>
-      Object.hasOwn(variables, name) ? (variables[name] ?? null) : null,
-    ),
-    fetch: fetchStub,
-    log: createLogger((line) => lines.push(line)),
-    newId: () => "generated-id-0001",
-    now: () => 0,
-    openStore: options.store ?? seededStore,
-    openBreakerStore: () => breakerStore,
-    openRedis: redis.open,
-    monotonicMs: () => 0,
-    random: options.random ?? (() => 0),
-  };
-  const events = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  const reserves = () => ledgerCalls.filter((c) => c.path === "/v1/reservations");
-  const settles = () => ledgerCalls.filter((c) => c.path.endsWith("/settle"));
-  return {
-    deps,
-    calls,
-    lines,
-    events,
-    fetchStub,
-    redis,
-    breakerStore,
-    ledgerCalls,
-    reserves,
-    settles,
-    classifierCalls,
-  };
-}
-
-const chat = (body: unknown, headers: Record<string, string> = {}) =>
-  new Request(CHAT, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${TOKEN}`,
-      ...headers,
-    },
-    body: typeof body === "string" ? body : JSON.stringify(body),
-  });
-
-async function expectError(response: Response, status: number, code: string) {
-  expect(response.status).toBe(status);
-  expect(response.headers.get("x-llm-router-reason")).toBe(code);
-  expect(response.headers.get("x-request-id")).toBe("generated-id-0001");
-  expect(response.headers.has("x-llm-router-tier")).toBe(false);
-  const text = await response.text();
-  expect(text).not.toContain(PROMPT);
-  expect(JSON.parse(text)).toEqual(errorBody(code as never, "generated-id-0001"));
-}
+import {
+  PROMPT,
+  CHAT,
+  SSE_OK,
+  VALID,
+  gatewaySse,
+  gatewayError,
+  setup,
+  chat,
+  expectError,
+} from "./harness.ts";
 
 describe("routing and health", () => {
   it("answers GET /healthz without reading any setting", async () => {
@@ -753,13 +611,14 @@ describe("quotas and lanes (gate)", () => {
     expect(released(redis)).toEqual([slotOf(redis)]);
   });
 
-  it("holds a stream's slot for stream_hold_ms and a complete request's for the total timeout", async () => {
+  it("holds a stream's slot for stream_hold_ms and a complete request's for the retry window and one attempt", async () => {
     // A client that disconnects is not reported by Spin 4.3.1: the slot then expires at this time.
     const streaming = setup({
       variables: {
         gateway_origin: "http://gateway.test:3001",
         gateway_total_timeout_ms: "4000",
         stream_hold_ms: "90000",
+        stream_total_timeout_ms: "90000",
       },
     });
     await readText((await handleRequest(chat(VALID), streaming.deps)).body);
@@ -769,7 +628,7 @@ describe("quotas and lanes (gate)", () => {
       respond: () => Promise.resolve(Response.json({ choices: [] })),
     });
     await handleRequest(chat({ ...VALID, stream: false }), complete.deps);
-    expect(complete.redis.admits[0]?.[11]).toBe("4000");
+    expect(complete.redis.admits[0]?.[11]).toBe("19000");
   });
 
   it("never reaches the gate for an unauthenticated request", async () => {
@@ -913,10 +772,9 @@ describe("budgets: reserve, settle and refund (M4)", () => {
     }
   });
 
-  it("a failure after the request was sent settles the reserved amount", async () => {
+  it("a failure after the answer started settles the worst case", async () => {
     for (const respond of [
       () => Promise.resolve(gatewayError(502, "UPSTREAM_ERROR")),
-      () => Promise.reject(new TypeError("connection reset")),
       () => Promise.resolve(gatewaySse([SSE_OK[0] ?? "", BREAK])),
     ]) {
       const s = setup({ respond });
@@ -1380,21 +1238,21 @@ describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
   it("three counted provider failures open the tier; the next request goes to a tier no costlier", async () => {
     for (const upstream of ["server", "rate", "connect", "timeout", "account"]) {
       const breakerStore = new MemoryStore();
-      let fail = true;
       const s = setup({
         breakerStore,
-        respond: () => (fail ? upstreamError(upstream) : Promise.resolve(gatewaySse())),
+        respond: (url) =>
+          url.includes("/small/") ? upstreamError(upstream) : Promise.resolve(gatewaySse()),
       });
-      for (let i = 0; i < 3; i += 1) expect((await send(s)).status, upstream).toBe(502);
-      expect(
-        s.events().some((e) => e.event === "tier_breaker_open"),
-        upstream,
-      ).toBe(true);
-      fail = false;
+      // restricted: small, economy. Each request is served by economy (free), no costlier.
+      for (let i = 0; i < 3; i += 1) expect((await send(s)).status, upstream).toBe(200);
+      const opened = s.events().filter((e) => e.event === "tier_breaker_open");
+      expect(opened, upstream).toMatchObject([{ tier: "small" }]);
+      const callsBefore = s.calls.length;
       const next = await send(s);
       expect(next.status, upstream).toBe(200);
-      // restricted: small, economy. small is open; economy (free) is no costlier.
-      expect(tierOf(s), upstream).toEqual(["small", "small", "small", "economy"]);
+      // small is open: it is not called at all, so the request did not have to move.
+      expect(next.headers.get("x-llm-router-reason"), upstream).not.toBe("MOVED_AFTER_FAILURE");
+      expect(tierOf(s).slice(callsBefore), upstream).toEqual(["economy"]);
     }
   });
 
@@ -1422,7 +1280,8 @@ describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
       respond: () => Promise.reject(new TypeError("connection refused")),
     });
     for (let i = 0; i < 4; i += 1) expect((await send(s)).status).toBe(502);
-    expect(tierOf(s)).toEqual(["small", "small", "small", "small"]);
+    // Each request tries once more, on the same tier only, and counts once.
+    expect(tierOf(s)).toEqual(Array.from({ length: 8 }, () => "small"));
     const names = s.events().map((e) => e.event);
     expect(names).toContain("gateway_breaker_open");
     expect(names).not.toContain("tier_breaker_open");
@@ -1440,7 +1299,8 @@ describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
     for (const breakerStore of [unusable, unwritable]) {
       const s = setup({ breakerStore, respond: () => upstreamError("server") });
       for (let i = 0; i < 4; i += 1) expect((await send(s)).status).toBe(502);
-      expect(tierOf(s)).toEqual(["small", "small", "small", "small"]);
+      const each = ["small", "small", "economy"];
+      expect(tierOf(s)).toEqual([...each, ...each, ...each, ...each]);
       const failures = s.events().filter((e) => e.event === "health_store_error");
       expect(failures).toHaveLength(4);
       expect(failures[0]).toMatchObject({ level: "error", tenant: "tenant-a" });

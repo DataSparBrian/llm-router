@@ -172,14 +172,15 @@ grep -c key_cache_refreshed .stack/logs/router.log
 
 ## What each fault looks like
 
-These examples and the curl commands below need a token in `$TOKEN` (see "Get a token"). Arm a fault for the next chat request with `curl -s -X POST localhost:8090/__control/next-fault -d '{"mode":"<mode>"}'`. A fault that does not apply to the next request (for example `stall` on a `stream:false` request) is not used: the mock answers that request with 409, which the client sees as 502 `UPSTREAM_ERROR`, and the fault stays armed (`armed` in `/__control/stats`). Reset with `POST /__control/reset`. Observed on the stack above, 2026-12-15 (timings for `stream:true`):
+These examples and the curl commands below need a token in `$TOKEN` (see "Get a token"). Arm a fault for the next chat request with `curl -s -X POST localhost:8090/__control/next-fault -d '{"mode":"<mode>"}'`. A fault that does not apply to the next request (for example `stall` on a `stream:false` request) is not used: the mock answers that request with 409, which the client sees as 502 `UPSTREAM_ERROR`, and the fault stays armed (`armed` in `/__control/stats`). Reset with `POST /__control/reset`. Observed on the stack above, 2026-12-15, except the retried modes, which the end-to-end tests check since M7 (timings for `stream:true`):
 
 | Mode | Request | Client sees | Gateway log | Router log | Trace |
 |---|---|---|---|---|---|
-| `before-first-token` | either | 502, `UPSTREAM_ERROR` | `request_failed` `UPSTREAM_ERROR` 502 | `request_failed` `UPSTREAM_ERROR` 502 | server spans 502, short |
+| `before-first-token`, `drop-before-headers` | either | 200: the router calls the tier again after 100 to 400 ms (ADR 0026) | `request_failed` `UPSTREAM_ERROR` 502, then `request_completed` | `attempt_failed`, then `request_completed` with `attempts` 2 | two gateway calls in one trace |
+| `drop-before-content` | `stream:true` | the same | `request_failed` `UPSTREAM_ERROR` 200, then `request_completed` | the same | the same |
 | `mid-stream` | `stream:true` | 200, some chunks, then `data: {"error":{"code":"UPSTREAM_ERROR",..}}`, no `[DONE]` | `request_failed` `UPSTREAM_ERROR` 200 | `request_failed` `UPSTREAM_ERROR` 200 | server spans 200, short |
 | `stall` | `stream:true` | 200, first chunk, then the error event after the gateway idle timeout (2 s) | `request_failed` `UPSTREAM_ERROR` 200, ~2,030 ms | `request_failed` `UPSTREAM_ERROR` 200, ~2,050 ms | component spans last ~2 s |
-| `slow-headers` | either | 502, `UPSTREAM_ERROR` after the gateway headers timeout (1 s) for `stream:true`, or its total timeout (5 s) for `stream:false` | `request_failed` `UPSTREAM_ERROR` 502, ~1,020 ms | `request_failed` `UPSTREAM_ERROR` 502, ~1,040 ms | gateway's client span to the mock has no status; server spans 502, ~1 s |
+| `slow-headers` | either | 502, `UPSTREAM_ERROR` after the gateway headers timeout (1 s) for `stream:true`, or its total timeout (5 s) for `stream:false`; a request that may use another tier gets its answer from there instead | `request_failed` `UPSTREAM_ERROR` 502, ~1,020 ms | `request_failed` `UPSTREAM_ERROR` 502, ~1,040 ms | gateway's client span to the mock has no status; server spans 502, ~1 s |
 | `truncated-json` | `stream:false` | 502, `UPSTREAM_ERROR`, never a partial body | `request_failed` `UPSTREAM_ERROR` 502 | `request_failed` `UPSTREAM_ERROR` 502 | server spans 502, short |
 
 Two failures need no fault: a request to the router on 3002 gets 502 `GATEWAY_UNAVAILABLE` (its gateway is unreachable), and a request to the router on 3003 succeeds normally although its traces cannot be exported.
@@ -258,7 +259,7 @@ curl -s localhost:8889/metrics | grep -E 'llm_router_tier_outcomes_total\{.*tier
 
 ### A tier down
 
-Three provider failures in a row (5xx, 429, a refused connection or a timeout; never another 4xx) open the tier's breaker on that router node, logged once as `tier_breaker_open` with `upstreamClass`. For 5 s the tier's outcome is `unhealthy`; then one request probes it, and a success logs `tier_breaker_closed`. When the tier that ranked first is down, only tiers that cost no more take its traffic, plus those in the tenant's `prefer` list; a session already pinned to a healthy tier stays there. If none is left the answer is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`: with the default order that is what a simple request gets when the free tier is down. Rehearse it by failing one model, then clear it with status 0:
+Three requests in a row whose last call to a tier failed (5xx, 429, 401 to 404, a refused connection or a timeout; never another 4xx) open the tier's breaker on that router node, logged once as `tier_breaker_open` with `upstreamClass`. For 5 s the tier's outcome is `unhealthy`; then one request probes it, and a success logs `tier_breaker_closed`. When the tier that ranked first is down, only tiers that cost no more take its traffic, plus those in the tenant's `prefer` list; a session already pinned to a healthy tier stays there. If none is left the answer is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`: with the default order that is what a simple request gets when the free tier is down. Rehearse it by failing one model, then clear it with status 0:
 
 ```sh
 curl -s -X POST localhost:8090/__control/model-fault -d '{"model":"economy-model","status":500}'

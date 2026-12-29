@@ -31,15 +31,11 @@ import { createHealth, upstreamCount } from "./health.ts";
 import { refundTokens, release, type RedisConn } from "@llm-router/quota/admit";
 import { createKeyCache, parseIssuerOrigin } from "./keys.ts";
 import { ledgerClient } from "./ledger.ts";
-import { runPipeline, type RequestContext } from "./pipeline.ts";
-import {
-  serve,
-  type AssertionSigning,
-  type GatewayAnswer,
-  type RequestEnd,
-  type Timeouts,
-} from "./serve.ts";
-import { actualCostFor } from "./stages/budget.ts";
+import { moveToTier } from "./capacity.ts";
+import type { AssertionSigning, GatewayAnswer, Timeouts } from "./gateway-call.ts";
+import { runPipeline, type QuotaDeps, type RequestContext } from "./pipeline.ts";
+import { serve, type RequestEnd } from "./serve.ts";
+import { actualCostFor, worstCaseFor } from "./stages/budget.ts";
 import { STAGES } from "./stages/index.ts";
 import { isSampled, startModelCheck, type ClassifierSettings } from "./classifier.ts";
 import { scannedTexts } from "@llm-router/detect/texts";
@@ -65,7 +61,10 @@ const TIMEOUT_VARIABLES = {
   headersMs: { name: "gateway_headers_timeout_ms", fallback: 12_000 },
   idleMs: { name: "gateway_idle_timeout_ms", fallback: 50_000 },
   totalMs: { name: "gateway_total_timeout_ms", fallback: 125_000 },
+  firstContentMs: { name: "gateway_first_content_timeout_ms", fallback: 60_000 },
+  streamTotalMs: { name: "stream_total_timeout_ms", fallback: 600_000 },
 } as const;
+const RETRY_WINDOW = { name: "retry_window_ms", fallback: 15_000 };
 
 type AuthSettings = { issuerOrigin: string; region: string; freshMs: number; staleMs: number };
 type AssertionSettings = { kid: string; raw: Uint8Array<ArrayBuffer>; audience: string };
@@ -90,6 +89,7 @@ type Settings = {
   config: RouterConfig;
   gatewayOrigin: string;
   timeouts: Timeouts;
+  retryWindowMs: number; // a new attempt may start only this long after the request arrived
   auth: AuthSettings;
   assertion: AssertionSettings;
   quota: QuotaSettings;
@@ -229,6 +229,8 @@ async function loadSettings(deps: HandlerDeps): Promise<Settings | undefined> {
       headersMs: read(TIMEOUT_VARIABLES.headersMs),
       idleMs: read(TIMEOUT_VARIABLES.idleMs),
       totalMs: read(TIMEOUT_VARIABLES.totalMs),
+      firstContentMs: read(TIMEOUT_VARIABLES.firstContentMs),
+      streamTotalMs: read(TIMEOUT_VARIABLES.streamTotalMs),
     };
     const issuerOrigin = parseIssuerOrigin(deps.getVariable("issuer_origin"));
     const region = deps.getVariable("region") ?? "";
@@ -248,6 +250,8 @@ async function loadSettings(deps: HandlerDeps): Promise<Settings | undefined> {
     };
     const quota = quotaSettings(deps.getVariable, Object.keys(deps.config.tiers));
     if (quota === undefined) return undefined;
+    // A stream must not outlive the slot it holds.
+    if (timeouts.streamTotalMs > quota.streamHoldMs) return undefined;
     const ledger = ledgerSettings(deps.getVariable);
     if (ledger === undefined) return undefined;
     let classifier: ClassifierSettings | undefined;
@@ -260,6 +264,7 @@ async function loadSettings(deps: HandlerDeps): Promise<Settings | undefined> {
       config: deps.config,
       gatewayOrigin,
       timeouts,
+      retryWindowMs: read(RETRY_WINDOW),
       auth,
       assertion: { ...key, audience },
       quota,
@@ -417,15 +422,19 @@ async function handleChat(
     requestId: scope.requestId,
     nowMs: deps.now,
   });
-  const holdMs =
-    body.stream === true ? quota.streamHoldMs : settings.timeouts.totalMs + COMPLETE_HOLD_GRACE_MS;
+  // The longest a request can run: a complete one's last attempt may start at the end of the retry
+  // window.
+  const stream = body.stream === true;
+  const longestMs = stream
+    ? quota.streamHoldMs
+    : settings.retryWindowMs + settings.timeouts.totalMs;
   const health = createHealth(
     deps.openBreakerStore(),
     { ...TIER_HEALTH, probeClaimMs: settings.timeouts.headersMs },
     deps.now,
   );
-  // Counts the gateway's answer once (ADR 0023, decision 2): a success when headers arrive; a
-  // provider failure the gateway classed as the tier's; the router's own failure to reach the
+  // Counts a request's last outcome on a tier (ADR 0026, decision 7): a success when the answer
+  // started; a provider failure the gateway classed as the tier's; the router's own failure to reach the
   // gateway on the gateway's breaker, which removes no tier.
   const recordHealth = (answer: GatewayAnswer, tier: string, probe: boolean): void => {
     const base = { ...logBase(scope), ...who, tier };
@@ -448,6 +457,18 @@ async function handleChat(
       }
     }
   };
+  const quotaDeps: QuotaDeps = {
+    open,
+    breaker: () => createBreaker(deps.openBreakerStore(), BREAKER, deps.now),
+    site: quota.site,
+    siteMaxInFlight: quota.siteMaxInFlight,
+    tierCapacity: quota.tierCapacity,
+    laneShares: quota.laneShares,
+    random: deps.random,
+    holdMs: longestMs,
+    log: deps.log,
+    monotonicMs: deps.monotonicMs,
+  };
   const result = await runPipeline(
     STAGES,
     {
@@ -460,25 +481,14 @@ async function handleChat(
     },
     {
       config: settings.config,
-      quota: {
-        open,
-        breaker: () => createBreaker(deps.openBreakerStore(), BREAKER, deps.now),
-        site: quota.site,
-        siteMaxInFlight: quota.siteMaxInFlight,
-        tierCapacity: quota.tierCapacity,
-        laneShares: quota.laneShares,
-        random: deps.random,
-        holdMs: body.stream === true ? quota.streamHoldMs : settings.timeouts.totalMs,
-        log: deps.log,
-        monotonicMs: deps.monotonicMs,
-      },
+      quota: quotaDeps,
       ledger: {
         reserve: ledger.reserve,
         settle: ledger.settle,
         breaker: () => createBreaker(deps.openBreakerStore(), LEDGER_BREAKER, deps.now),
         timeoutMs: settings.ledger.timeoutMs,
         settleTimeoutMs: settings.ledger.settleTimeoutMs,
-        holdMs: Math.min(MAX_HOLD_MS, holdMs),
+        holdMs: Math.min(MAX_HOLD_MS, stream ? longestMs : longestMs + COMPLETE_HOLD_GRACE_MS),
         newKey: () => crypto.randomUUID(),
         log: deps.log,
         monotonicMs: deps.monotonicMs,
@@ -488,23 +498,30 @@ async function handleChat(
     },
   );
   const ctx = result.ctx;
+  let placed = ctx; // the context as the request's slot moves between tiers
   const fields = { ...who, ...laneFields(ctx), ...placementFields(ctx) };
   const logBudget = { ...logBase(scope), ...fields };
 
-  // Settles the reservation at the actual cost (plan D6): the provider's usage; 0 when the gateway
-  // never forwarded the request; otherwise the reserved amount (the provider may have billed).
+  const worstCase = (tier: string): number =>
+    worstCaseFor(settings.config, tier, ctx.body) ?? Number.POSITIVE_INFINITY;
+
+  // Settles the reservation at what the tenant pays (ADR 0026, decision 8): the provider's usage at
+  // the serving tier's price, or else what the request's end says, never above the reservation.
   // Returns false when the settle timed out: its call may still be in flight, so no other outbound
   // call may start for this request (ADR 0022).
   const settle = async (end: RequestEnd): Promise<boolean> => {
     const reservation = ctx.reservation;
-    const tier = ctx.decision?.tier;
+    const tier = end.tier ?? ctx.decision?.tier;
     if (reservation === undefined || tier === undefined) return true;
     const fromUsage =
       end.usage === undefined ? undefined : actualCostFor(settings.config, tier, end.usage);
     let actual = reservation.reservedMicro;
     if (fromUsage !== undefined) actual = fromUsage;
-    else if (!end.forwarded) actual = 0;
-    else if (end.completed) deps.log.error({ ...logBudget, event: "usage_missing", tier });
+    else if (end.charge === "nothing") actual = 0;
+    else if (end.charge === "worst_case") actual = Math.min(actual, worstCase(tier));
+    if (fromUsage === undefined && end.completed) {
+      deps.log.error({ ...logBudget, event: "usage_missing", tier });
+    }
     const started = deps.monotonicMs();
     const settled = await ledger.settle(
       reservation.key,
@@ -532,18 +549,20 @@ async function handleChat(
   };
 
   // Releases the slot, and the tier's if one is held, and refunds the tokens admission charged but
-  // the request did not use.
+  // the request did not use. Without usage, all of them come back only if no provider can have used
+  // any: nothing is charged and no attempt timed out.
   const releaseSlot = (end: RequestEnd) => {
     if (ctx.slot === undefined) return;
     const limits = Object.hasOwn(settings.config.tenants, ctx.tenantId)
       ? settings.config.tenants[ctx.tenantId]
       : undefined;
+    const unused = end.charge === "nothing" && !end.timedOut;
     const used =
-      end.usage !== undefined ? end.usage.input + end.usage.output : end.forwarded ? undefined : 0;
+      end.usage !== undefined ? end.usage.input + end.usage.output : unused ? 0 : undefined;
     const held = {
       tenant: ctx.tenantId,
       site: quota.site,
-      ...(ctx.tierSlot === undefined ? {} : { tier: ctx.tierSlot }),
+      ...(placed.tierSlot === undefined ? {} : { tier: placed.tierSlot }),
     };
     release(open, held, ctx.slot, {
       tokens: refundTokens(ctx.charged ?? 0, used),
@@ -576,6 +595,24 @@ async function handleChat(
     );
   };
 
+  // The tiers a request may move to after a failure (ADR 0026, decision 4): those decide kept, best
+  // first, that are not down and cost no more for this request, so the reservation covers them.
+  const otherTiers = (failed: string): string[] => {
+    const limit = worstCase(failed);
+    return (ctx.allowedTiers ?? []).filter(
+      (tier) => tier !== failed && worstCase(tier) <= limit && health.status(tier) !== "open",
+    );
+  };
+  // Takes the slot along, by the request's own lane limit. A half-open tier must also give this
+  // request its probe.
+  const moveTo = (tier: string): { probe: boolean } | undefined => {
+    const moved = moveToTier(quotaDeps, placed, tier);
+    if (!moved.ok) return undefined;
+    placed = moved.ctx;
+    if (health.status(tier) === "closed") return { probe: false };
+    return health.claimProbe(tier) ? { probe: true } : undefined;
+  };
+
   // Everything after admission ends exactly once: a later refusal, an error, or the end of the
   // answer (for a stream, after its last event and before the stream closes).
   let finished = false;
@@ -593,7 +630,12 @@ async function handleChat(
     releaseSlot(end);
     if (idle) await runModelCheck(end);
   };
-  const notForwarded: RequestEnd = { forwarded: false, completed: false };
+  const notForwarded: RequestEnd = {
+    forwarded: false,
+    completed: false,
+    charge: "nothing",
+    timedOut: false,
+  };
   const withLane = (response: Response): Response => {
     if (ctx.lane !== undefined) response.headers.set(HEADER.lane, ctx.lane);
     return response;
@@ -638,6 +680,7 @@ async function handleChat(
           ...scope,
           tier: decision.tier,
           reason: decision.reason,
+          probe: ctx.probe === true,
           body: ctx.body,
           unsupportedFields: unsupportedFieldsRule(settings.config, ctx.tenantId),
         },
@@ -648,16 +691,19 @@ async function handleChat(
           timeouts: settings.timeouts,
           log: deps.log,
           now: deps.now,
+          random: deps.random,
+          retryWindowMs: settings.retryWindowMs,
+          otherTiers,
+          moveTo,
+          worstCaseMicro: worstCase,
           onFinished: finish,
-          onGatewayAnswer: (answer) => {
-            recordHealth(answer, decision.tier, ctx.probe === true);
-          },
+          onGatewayAnswer: recordHealth,
         },
       ),
     );
   } catch (error) {
     // Whether the gateway was reached is unknown: settle as forwarded (the reserved amount).
-    await finish({ forwarded: true, completed: false });
+    await finish({ forwarded: true, completed: false, charge: "reserved", timedOut: true });
     throw error;
   }
 }

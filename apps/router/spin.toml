@@ -10,6 +10,12 @@ gateway_origin = { required = true } # scheme://host:port of the provider gatewa
 gateway_headers_timeout_ms = { default = "12000" }
 gateway_idle_timeout_ms = { default = "50000" }
 gateway_total_timeout_ms = { default = "125000" }
+# From the gateway's headers to the start of a streamed answer, and a whole stream counted from the
+# request's arrival (at most stream_hold_ms). A failed call may be followed by another only within
+# retry_window_ms of the arrival (ADR 0026).
+gateway_first_content_timeout_ms = { default = "60000" }
+stream_total_timeout_ms = { default = "600000" }
+retry_window_ms = { default = "15000" }
 issuer_origin = { required = true } # scheme://host:port of the token issuer; https except loopback
 region = { required = true }        # must equal the token's region claim
 key_cache_fresh_s = { default = "300" }   # ADR 0017
@@ -78,6 +84,9 @@ gateway_origin = "{{ gateway_origin }}"
 gateway_headers_timeout_ms = "{{ gateway_headers_timeout_ms }}"
 gateway_idle_timeout_ms = "{{ gateway_idle_timeout_ms }}"
 gateway_total_timeout_ms = "{{ gateway_total_timeout_ms }}"
+gateway_first_content_timeout_ms = "{{ gateway_first_content_timeout_ms }}"
+stream_total_timeout_ms = "{{ stream_total_timeout_ms }}"
+retry_window_ms = "{{ retry_window_ms }}"
 issuer_origin = "{{ issuer_origin }}"
 region = "{{ region }}"
 key_cache_fresh_s = "{{ key_cache_fresh_s }}"

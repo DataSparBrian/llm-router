@@ -7,9 +7,14 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 ### Added
 
 - Tiers that speak the Claude Messages API: `adapter: anthropic` and an optional `effort` (ADR 0027). Request fields the provider refuses are left out and named in `x-llm-router-dropped`; a tenant can set `unsupported_fields: refuse` to get 400 `UNSUPPORTED_REQUEST` instead.
+- Retries before the answer starts (ADR 0026): a refused or dropped connection or a 5xx is tried once more on the same tier, then on one other tier that costs no more; a 429, a timeout or a refused key goes to the other tier at once. At most three calls, none later than 15 s after the request arrived (`retry_window_ms`). A moved answer has reason `MOVED_AFTER_FAILURE`.
+- Two limits for streams: 60 s from headers to the start of the answer (`gateway_first_content_timeout_ms`), and 600 s in all (`stream_total_timeout_ms`), so a provider that only sends pings no longer holds a request for ever.
 
 ### Changed
 
+- **Check before upgrading:** a router whose `stream_hold_ms` is set below 600000 must set `stream_total_timeout_ms` to the same value or less; otherwise every request is 500 `CONFIG_INVALID`.
+- A request that got no answer now costs the tenant nothing when its last provider call failed quickly; before, a provider's 500 cost the request's worst case. One that ran into the 120 s limit of `stream: false` or the 60 s first-content limit still costs the reserved amount.
+- A streamed response's headers now arrive with its first content.
 - A provider's 401, 402, 403 or 404 (a refused key, an unpaid account, an unknown model) now counts against its tier, class `account`. Before, a revoked key failed every request without the tier being left out.
 - A stream may be silent for longer before it is ended: 45 s in the gateway (`upstream_idle_timeout_ms`, was 30 s) and 50 s in the router (`gateway_idle_timeout_ms`, was 35 s). A thinking Claude model sends a sign of life only every 30 s.
 - The `frontier` tier in `config/example.yaml` is now a Claude tier.

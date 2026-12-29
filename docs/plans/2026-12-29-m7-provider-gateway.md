@@ -193,10 +193,12 @@ function nextAttempt(failed: readonly FailedAttempt[], elapsedMs: number, window
   { step: "same" } | { step: "move"; tier: string } | { step: "stop" };
 ```
 
-- [ ] **Step 1:** Failing tests of `nextAttempt`, one per row of the retry table, plus: a probe is never `same`; nothing at or after `windowMs`; `stop` after three calls.
-- [ ] **Step 2:** Failing tests of the hold (D8): a role-only chunk is held; first content releases everything in order, byte for byte; over 64 KiB releases; an end, error or timeout before content gives no client bytes.
-- [ ] **Step 3:** Failing handler tests: retry and move each answer 200 with only the serving tier's text, and a move names the new tier and `MOVED_AFTER_FAILURE`; a full, open or costlier tier is not used, and then the client gets the original 502; the slot ends on no tier; one reserve and one settle, one test per row of "Who pays"; tokens refunded only when the charge is 0 and no attempt timed out; a two-minute thinking block is served; after first content, one provider call and an error event; `stream: false` with a body cut short after headers is not retried; the 600 s limit, counted from arrival, ends a stream that only pings.
-- [ ] **Step 4:** Implement. Each attempt is signed anew (ADR 0016). Commit `feat(router): retry before the answer starts`.
+- [x] **Step 1:** Failing tests of `nextAttempt`, one per row of the retry table, plus: a probe is never `same`; nothing at or after `windowMs`; `stop` after three calls.
+- [x] **Step 2:** Failing tests of the hold (D8): a role-only chunk is held; first content releases everything in order, byte for byte; over 64 KiB releases; an end, error or timeout before content gives no client bytes.
+- [x] **Step 3:** Failing handler tests: retry and move each answer 200 with only the serving tier's text, and a move names the new tier and `MOVED_AFTER_FAILURE`; a full, open or costlier tier is not used, and then the client gets the original 502; the slot ends on no tier; one reserve and one settle, one test per row of "Who pays"; tokens refunded only when the charge is 0 and no attempt timed out; a two-minute thinking block is served; after first content, one provider call and an error event; `stream: false` with a body cut short after headers is not retried; the 600 s limit, counted from arrival, ends a stream that only pings.
+- [x] **Step 4:** Implement. Each attempt is signed anew (ADR 0016). Commit `feat(router): retry before the answer starts`.
+
+**As built:** the gateway call itself moved from `serve.ts` to `apps/router/src/gateway-call.ts`. Two points the tables leave open: a stream that sends headers and then nothing at all is ended by the gateway's 45 s idle limit, which the router sees as an error before content, so it is free to the tenant and only a stream that keeps pinging reaches the 60 s limit; and `unbilledMicro` also counts a provider connection that was refused, because the gateway's `connect` class does not tell that from one lost after sending, so it is an upper bound.
 
 ### Task 5: Idempotency keys
 

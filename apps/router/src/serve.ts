@@ -1,9 +1,10 @@
+// Phase 5: gets the answer from the gateway, retrying until one has started (ADR 0026), and relays
+// it to the client.
 import {
-  ASSERTION_HEADER,
   HEADER,
+  UPSTREAM_CLASSES,
   droppedFieldsHeader,
   errorResponse,
-  parseDroppedFields,
   sseErrorEvent,
   type ChatRequest,
   type DroppedField,
@@ -13,138 +14,115 @@ import {
   type ReasonCode,
   type UnsupportedFieldRule,
 } from "@llm-router/contracts";
-import { sha256Base64url, signAssertion } from "@llm-router/auth/assertion";
-import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
+import { eventData, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
+import { nextAttempt, retryWaitMs, type FailedAttempt, type NextAttempt } from "./attempts.ts";
 import {
-  eventData,
-  isEventStream,
-  watchSse,
-  type StreamOutcome,
-} from "@llm-router/spin-support/sse";
-
-export type Timeouts = { headersMs: number; idleMs: number; totalMs: number };
+  callGateway,
+  isObject,
+  usageOf,
+  type CallResult,
+  type GatewayAnswer,
+  type GatewayDeps,
+  type NotStarted,
+  type Usage,
+} from "./gateway-call.ts";
 
 export type ServeInput = {
   requestId: string;
   traceId?: string;
-  tier: string;
-  reason: ReasonCode; // the routing decision's reason, sent on success
+  tier: string; // the routing decision
+  reason: ReasonCode; // the routing decision's reason, sent on success unless the request moved
+  probe: boolean; // this request is the tier's probe (ADR 0023)
   body: ChatRequest;
   // The tenant's choice for fields the provider refuses (ADR 0027).
   unsupportedFields: UnsupportedFieldRule;
   startedAt: number;
 };
 
-// What the router signs each gateway request with (ADR 0016).
-export type AssertionSigning = { kid: string; key: CryptoKey; audience: string; region: string };
+// How a request ended, for settling its reservation and refunding its tokens (M4 plan D11,
+// ADR 0026, decision 8).
+export type RequestEnd = {
+  tier?: string; // the tier called last: the one that served, if any did
+  forwarded: boolean; // false only when certainly no provider was called
+  completed: boolean; // a whole answer reached the client
+  usage?: Usage; // the provider's token counts, when it reported them
+  // What the tenant pays without usage: nothing; the serving tier's worst case (an answer
+  // started); or the whole reservation (no answer, but the provider had time to work).
+  charge: "nothing" | "worst_case" | "reserved";
+  timedOut: boolean; // an attempt ended at a time limit, so a provider may have used tokens
+};
 
-// How a request ended, for settling its reservation and refunding its tokens (M4 plan D6, D11).
-// forwarded: false only when the gateway certainly did not call a provider (the connection was
-// refused, or the gateway refused the request before forwarding it). usage: the provider's token
-// counts, when it reported them. completed: a whole answer reached the client.
-export type Usage = { input: number; output: number };
-export type RequestEnd = { forwarded: boolean; completed: boolean; usage?: Usage };
-
-// What the gateway's answer says about the tier's and the gateway's health (M6 plan D2), told once
-// per request when its headers arrive: ok (2xx); upstream (the gateway's own UPSTREAM_ERROR, with
-// its failure class or null); unreachable (no connection, or no headers or answer within the
-// router's timeouts, which are longer than the gateway's); other (any other gateway failure).
-export type GatewayAnswer =
-  | { kind: "ok" }
-  | { kind: "upstream"; upstream: string | null }
-  | { kind: "unreachable" }
-  | { kind: "other" };
-
-export type ServeDeps = {
-  gatewayOrigin: string;
-  assertion: AssertionSigning;
-  fetch: typeof fetch;
-  timeouts: Timeouts;
+export type ServeDeps = GatewayDeps & {
   log: Logger;
-  now: () => number;
+  random: () => number;
+  retryWindowMs: number;
+  // The other tiers this request may use after a failure on `tier`, best first.
+  otherTiers: (tier: string) => string[];
+  // Moves the request's slot to a tier; undefined when that tier cannot take it after all.
+  moveTo: (tier: string) => { probe: boolean } | undefined;
+  worstCaseMicro: (tier: string) => number;
   // Called once when the request is over, and awaited: before an error or a complete answer is
   // returned, or, for a stream, after its last event is enqueued and before the stream closes.
   // Settles the reservation and releases the quota slot (ADR 0018, ADR 0019).
-  onFinished?: (end: RequestEnd) => Promise<void>;
-  onGatewayAnswer?: (answer: GatewayAnswer) => void;
+  onFinished: (end: RequestEnd) => Promise<void>;
+  // Called once for each tier the request used, with its last outcome there.
+  onGatewayAnswer: (answer: GatewayAnswer, tier: string, probe: boolean) => void;
 };
 
-// Tells deps.onGatewayAnswer at most once.
-function answerOnce(deps: ServeDeps): (answer: GatewayAnswer) => void {
-  let told = false;
-  return (answer) => {
-    if (told) return;
-    told = true;
-    deps.onGatewayAnswer?.(answer);
+// The attempt being made or served, and what earlier ones leave behind.
+type Current = {
+  tier: string;
+  reason: ReasonCode;
+  probe: boolean;
+  attempts: number;
+  forwarded: boolean; // an attempt so far reached a provider
+  timedOut: boolean; // an attempt so far ended at a time limit
+};
+
+type Started = Exclude<CallResult, NotStarted>;
+
+function logBase(
+  input: ServeInput,
+  current: Current,
+): Pick<LogFields, "requestId" | "traceId" | "tier"> {
+  return {
+    requestId: input.requestId,
+    ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
+    tier: current.tier,
   };
 }
 
-function failedAnswer(response: Response): GatewayAnswer {
-  return reasonForGatewayStatus(response) === "UPSTREAM_ERROR"
-    ? { kind: "upstream", upstream: response.headers.get(HEADER.upstream) }
-    : { kind: "other" };
-}
-
-const encoder = new TextEncoder();
-
-type Outcome =
-  | { ok: true; text: string; dropped: DroppedField[]; usage?: Usage }
-  | { ok: false; reason: ErrorReason; forwarded: boolean };
-
-// Reasons the gateway answers before it calls a provider: such a request cost nothing.
-const NOT_FORWARDED = new Set([
-  "INVALID_REQUEST",
-  "NOT_FOUND",
-  "UNKNOWN_TIER",
-  "METHOD_NOT_ALLOWED",
-  "BODY_TOO_LARGE",
-  "CONFIG_INVALID",
-  "ASSERTION_INVALID",
-  "UNSUPPORTED_REQUEST",
-]);
-// A fetch that failed because no connection was made never reached the gateway.
-const NEVER_CONNECTED = /connection.?refused|dns|no route to host|unreachable/iu;
-
-function forwardedAfterError(error: unknown): boolean {
-  return !(error instanceof Error && NEVER_CONNECTED.test(error.message));
-}
-
-function forwardedAfterStatus(response: Response): boolean {
-  return !NOT_FORWARDED.has(response.headers.get(HEADER.reason) ?? "");
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// The provider's usage object (OpenAI shape), if it has two safe, non-negative token counts.
-export function usageOf(value: unknown): Usage | undefined {
-  if (!isObject(value) || !isObject(value.usage)) return undefined;
-  const input = value.usage.prompt_tokens;
-  const output = value.usage.completion_tokens;
-  const count = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
-  return count(input) && count(output) ? { input, output } : undefined;
-}
-
-function logBase(input: ServeInput): Pick<LogFields, "requestId" | "traceId" | "tier"> {
-  return input.traceId === undefined
-    ? { requestId: input.requestId, tier: input.tier }
-    : { requestId: input.requestId, traceId: input.traceId, tier: input.tier };
+function endOf(
+  current: Current,
+  charge: RequestEnd["charge"],
+  completed: boolean,
+  usage?: Usage,
+): RequestEnd {
+  return {
+    tier: current.tier,
+    forwarded: current.forwarded,
+    completed,
+    charge,
+    timedOut: current.timedOut,
+    ...(usage === undefined ? {} : { usage }),
+  };
 }
 
 async function failure(
   input: ServeInput,
   deps: ServeDeps,
+  current: Current,
   reason: ErrorReason,
-  forwarded: boolean,
+  charge: RequestEnd["charge"],
 ): Promise<Response> {
-  await deps.onFinished?.({ forwarded, completed: false });
+  await deps.onFinished(endOf(current, charge, false));
   const response = errorResponse(reason, input.requestId);
   deps.log.error({
-    ...logBase(input),
+    ...logBase(input, current),
     event: "request_failed",
     reason,
     status: response.status,
+    attempts: current.attempts,
     durationMs: deps.now() - input.startedAt,
   });
   return response;
@@ -153,14 +131,16 @@ async function failure(
 function completed(
   input: ServeInput,
   deps: ServeDeps,
+  current: Current,
   dropped: DroppedField[],
   usage: Usage | undefined,
 ): void {
   deps.log.info({
-    ...logBase(input),
+    ...logBase(input, current),
     event: "request_completed",
-    reason: input.reason,
+    reason: current.reason,
     status: 200,
+    attempts: current.attempts,
     durationMs: deps.now() - input.startedAt,
     ...(usage === undefined ? {} : { outputTokens: usage.output }),
     ...(dropped.length === 0 ? {} : { droppedFields: dropped }),
@@ -169,66 +149,29 @@ function completed(
 
 function successHeaders(
   input: ServeInput,
+  current: Current,
   contentType: string,
   dropped: DroppedField[],
 ): Record<string, string> {
   return {
     "content-type": contentType,
     [HEADER.requestId]: input.requestId,
-    [HEADER.tier]: input.tier,
-    [HEADER.reason]: input.reason,
+    [HEADER.tier]: current.tier,
+    [HEADER.reason]: current.reason,
     ...(dropped.length === 0 ? {} : { [HEADER.dropped]: droppedFieldsHeader(dropped) }),
   };
 }
 
-function discard(response: Response): void {
-  response.body?.cancel().catch(() => undefined);
+function streamRemainingMs(input: ServeInput, deps: ServeDeps): number {
+  return deps.timeouts.streamTotalMs - (deps.now() - input.startedAt);
 }
 
-function discardWhenLate(pending: Promise<Response>): void {
-  pending.then(discard, () => undefined);
-}
-
-// The gateway's own UPSTREAM_ERROR and UNSUPPORTED_REQUEST are passed on; any other gateway
-// failure is GATEWAY_ERROR.
-function reasonForGatewayStatus(response: Response): ErrorReason {
-  const reason = response.headers.get(HEADER.reason);
-  if (response.status === 502 && reason === "UPSTREAM_ERROR") return reason;
-  if (response.status === 400 && reason === "UNSUPPORTED_REQUEST") return reason;
-  return "GATEWAY_ERROR";
-}
-
-async function serveStream(
+function relayStream(
   input: ServeInput,
   deps: ServeDeps,
-  pending: Promise<Response>,
-): Promise<Response> {
-  const tell = answerOnce(deps);
-  let response: Response | typeof TIMED_OUT;
-  try {
-    response = await withDeadline(pending, deps.timeouts.headersMs);
-  } catch (error) {
-    tell({ kind: "unreachable" });
-    return failure(input, deps, "GATEWAY_UNAVAILABLE", forwardedAfterError(error));
-  }
-  if (response === TIMED_OUT) {
-    tell({ kind: "unreachable" });
-    discardWhenLate(pending);
-    return failure(input, deps, "GATEWAY_UNAVAILABLE", true);
-  }
-  if (!response.ok) {
-    tell(failedAnswer(response));
-    discard(response);
-    return failure(input, deps, reasonForGatewayStatus(response), forwardedAfterStatus(response));
-  }
-  if (response.body === null || !isEventStream(response.headers.get("content-type"))) {
-    tell({ kind: "other" });
-    discard(response);
-    return failure(input, deps, "GATEWAY_ERROR", true);
-  }
-  tell({ kind: "ok" });
-  const dropped = parseDroppedFields(response.headers.get(HEADER.dropped));
-
+  current: Current,
+  { source, dropped }: Extract<Started, { outcome: "stream" }>,
+): Response {
   // The provider's usage arrives in a final chunk with no choices (the router always asks for it,
   // plan D6); that chunk is removed unless the client asked for usage itself.
   const clientWantsUsage = input.body.stream_options?.include_usage === true;
@@ -250,13 +193,9 @@ async function serveStream(
 
   const onEnd = async (outcome: StreamOutcome) => {
     // The last event has been enqueued; the stream closes when this returns.
-    await deps.onFinished?.({
-      forwarded: true,
-      completed: outcome === "completed",
-      ...(usage === undefined ? {} : { usage }),
-    });
+    await deps.onFinished(endOf(current, "worst_case", outcome === "completed", usage));
     if (outcome === "completed") {
-      completed(input, deps, dropped, usage);
+      completed(input, deps, current, dropped, usage);
       return;
     }
     // The gateway's event always carries UPSTREAM_ERROR; the router's own carries
@@ -268,17 +207,19 @@ async function serveStream(
     } as const;
     const reason = reasons[outcome];
     deps.log.error({
-      ...logBase(input),
+      ...logBase(input, current),
       event: "request_failed",
       ...(reason === undefined ? {} : { reason }),
       status: 200,
+      attempts: current.attempts,
       durationMs: deps.now() - input.startedAt,
     });
   };
   // The gateway ends a failed stream with its own error event; the router adds one only when
-  // the gateway's stream itself breaks or goes quiet.
-  const body = watchSse(response.body, {
+  // the gateway's stream itself breaks, goes quiet or runs past the total limit.
+  const body = watchSse(source, {
     idleMs: deps.timeouts.idleMs,
+    remainingMs: () => streamRemainingMs(input, deps),
     errorEvent: sseErrorEvent("GATEWAY_UNAVAILABLE", input.requestId),
     upstreamErrorEvent: "end",
     onEnd,
@@ -287,116 +228,132 @@ async function serveStream(
   return new Response(body, {
     status: 200,
     headers: {
-      ...successHeaders(input, "text/event-stream", dropped),
+      ...successHeaders(input, current, "text/event-stream", dropped),
       "cache-control": "no-cache",
     },
   });
 }
 
-async function readComplete(
-  pending: Promise<Response>,
-  tell: (answer: GatewayAnswer) => void,
-): Promise<Outcome> {
-  let response: Response;
-  try {
-    response = await pending;
-  } catch (error) {
-    tell({ kind: "unreachable" });
-    return { ok: false, reason: "GATEWAY_UNAVAILABLE", forwarded: forwardedAfterError(error) };
-  }
-  tell(response.ok ? { kind: "ok" } : failedAnswer(response));
-  if (!response.ok) {
-    discard(response);
-    return {
-      ok: false,
-      reason: reasonForGatewayStatus(response),
-      forwarded: forwardedAfterStatus(response),
-    };
-  }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    return { ok: false, reason: "GATEWAY_UNAVAILABLE", forwarded: true };
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return { ok: false, reason: "GATEWAY_ERROR", forwarded: true };
-  }
-  if (typeof value !== "object" || value === null) {
-    return { ok: false, reason: "GATEWAY_ERROR", forwarded: true };
-  }
-  const usage = usageOf(value);
-  const dropped = parseDroppedFields(response.headers.get(HEADER.dropped));
-  return { ok: true, text, dropped, ...(usage === undefined ? {} : { usage }) };
-}
-
-async function serveComplete(
+async function relayComplete(
   input: ServeInput,
   deps: ServeDeps,
-  pending: Promise<Response>,
+  current: Current,
+  { text, dropped, usage }: Extract<Started, { outcome: "complete" }>,
 ): Promise<Response> {
-  const tell = answerOnce(deps);
-  const outcome = await withDeadline(readComplete(pending, tell), deps.timeouts.totalMs);
-  if (outcome === TIMED_OUT) {
-    tell({ kind: "unreachable" }); // only if no headers came: the gateway's own deadline is shorter
-    // The late body is being read by text(), which locks it; it ends with the instance.
-    return failure(input, deps, "GATEWAY_UNAVAILABLE", true);
-  }
-  if (!outcome.ok) return failure(input, deps, outcome.reason, outcome.forwarded);
-  await deps.onFinished?.({
-    forwarded: true,
-    completed: true,
-    ...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
-  });
-  completed(input, deps, outcome.dropped, outcome.usage);
-  return new Response(outcome.text, {
+  await deps.onFinished(endOf(current, "worst_case", true, usage));
+  completed(input, deps, current, dropped, usage);
+  return new Response(text, {
     status: 200,
-    headers: successHeaders(input, "application/json", outcome.dropped),
+    headers: successHeaders(input, current, "application/json", dropped),
   });
 }
 
-// Phase 5: sends the request to the gateway for the chosen tier and relays the answer.
-// Gateway error bodies are never relayed; the router answers with its own fixed error body.
-// Each request carries an HMAC assertion over its method, path, request id, audience, region and
-// body hash (ADR 0016); the gateway refuses anything else.
-export async function serve(input: ServeInput, deps: ServeDeps): Promise<Response> {
-  const path = `/v1/tiers/${encodeURIComponent(input.tier)}/chat/completions`;
-  // Streams always ask the provider for usage (plan D6); the client's own choice is kept in
-  // input.body and decides whether the usage chunk reaches it.
-  const sent =
-    input.body.stream === true
-      ? { ...input.body, stream_options: { ...input.body.stream_options, include_usage: true } }
-      : input.body;
-  const body = encoder.encode(JSON.stringify(sent));
-  const { kid, key, audience, region } = deps.assertion;
-  const assertion = await signAssertion(
-    {
-      method: "POST",
-      pathAndQuery: path,
-      requestId: input.requestId,
-      audience,
-      region,
-      bodySha256: await sha256Base64url(body),
-    },
-    kid,
-    key,
-    Math.floor(deps.now() / 1000),
-  );
-  deps.log.info({ ...logBase(input), event: "upstream_started" });
-  const pending = deps.fetch(`${deps.gatewayOrigin}${path}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      [HEADER.requestId]: input.requestId,
-      [ASSERTION_HEADER]: assertion,
-      ...(input.unsupportedFields === "refuse" ? { [HEADER.unsupported]: "refuse" } : {}),
-    },
-    body,
+// The step after the last failure. A tier that turns out to have no room is passed over; the
+// request's slot is on the returned tier.
+function chooseNext(
+  input: ServeInput,
+  deps: ServeDeps,
+  failed: readonly FailedAttempt[],
+  tier: string,
+): Exclude<NextAttempt, { step: "move" }> | { step: "move"; tier: string; probe: boolean } {
+  let others = deps.otherTiers(tier);
+  for (;;) {
+    const next = nextAttempt(failed, deps.now() - input.startedAt, deps.retryWindowMs, others);
+    if (next.step !== "move") return next;
+    const moved = deps.moveTo(next.tier);
+    if (moved !== undefined) return { ...next, probe: moved.probe };
+    others = others.filter((other) => other !== next.tier);
+  }
+}
+
+// Waits before a repeat on the same tier. False when the retry window ended meanwhile.
+async function waitToRepeat(input: ServeInput, deps: ServeDeps): Promise<boolean> {
+  await new Promise((resolve) => setTimeout(resolve, retryWaitMs(deps.random())));
+  return deps.now() - input.startedAt < deps.retryWindowMs;
+}
+
+function logFailedAttempt(
+  input: ServeInput,
+  deps: ServeDeps,
+  current: Current,
+  result: NotStarted,
+  charged: boolean,
+): void {
+  const upstreamClass = UPSTREAM_CLASSES.find((known) => known === result.kind);
+  const unbilledMicro = result.mayBill && !charged ? deps.worstCaseMicro(current.tier) : 0;
+  deps.log.error({
+    ...logBase(input, current),
+    event: "attempt_failed",
+    attempt: current.attempts,
+    ...(upstreamClass === undefined ? {} : { upstreamClass }),
+    ...(unbilledMicro === 0 ? {} : { unbilledMicro }),
   });
-  return input.body.stream === true
-    ? serveStream(input, deps, pending)
-    : serveComplete(input, deps, pending);
+}
+
+function relay(
+  input: ServeInput,
+  deps: ServeDeps,
+  current: Current,
+  result: Started,
+): Response | Promise<Response> {
+  if (result.outcome === "stream") return relayStream(input, deps, current, result);
+  if (result.outcome === "complete") return relayComplete(input, deps, current, result);
+  return failure(input, deps, current, result.reason, "worst_case");
+}
+
+// Calls the gateway for the chosen tier, then as ADR 0026 allows after a failure, until an answer
+// starts. Calls are made one after another (ADR 0022), and once an answer has started nothing is
+// retried, so a client never sees parts of two answers.
+export async function serve(input: ServeInput, deps: ServeDeps): Promise<Response> {
+  const failed: FailedAttempt[] = [];
+  let firstTierReason: ErrorReason | undefined; // why the first tier failed, once it is given up
+  let current: Current = {
+    tier: input.tier,
+    reason: input.reason,
+    probe: input.probe,
+    attempts: 0,
+    forwarded: false,
+    timedOut: false,
+  };
+  for (;;) {
+    current = { ...current, attempts: current.attempts + 1 };
+    const { tier, probe } = current;
+    deps.log.info({ ...logBase(input, current), event: "upstream_started" });
+    const result = await callGateway(
+      {
+        requestId: input.requestId,
+        tier,
+        body: input.body,
+        unsupportedFields: input.unsupportedFields,
+        streamRemainingMs: () => streamRemainingMs(input, deps),
+      },
+      deps,
+    );
+    if (result.outcome !== "not_started") {
+      deps.onGatewayAnswer(result.answer, tier, probe);
+      return relay(input, deps, { ...current, forwarded: true }, result);
+    }
+
+    current = {
+      ...current,
+      forwarded: current.forwarded || result.forwarded,
+      timedOut: current.timedOut || result.timedOut,
+    };
+    failed.push({ tier, kind: result.kind, probe });
+    const next = chooseNext(input, deps, failed, tier);
+    const repeat = next.step === "same" && (await waitToRepeat(input, deps));
+    const charged = result.late && !repeat && next.step !== "move";
+    logFailedAttempt(input, deps, current, result, charged);
+    if (repeat) continue;
+
+    deps.onGatewayAnswer(result.answer, tier, probe);
+    if (next.step === "move") {
+      firstTierReason = result.reason;
+      const { probe: nextProbe } = next;
+      current = { ...current, tier: next.tier, reason: "MOVED_AFTER_FAILURE", probe: nextProbe };
+      continue;
+    }
+    const reason = firstTierReason ?? result.reason;
+    return failure(input, deps, current, reason, charged ? "reserved" : "nothing");
+  }
 }

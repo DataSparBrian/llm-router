@@ -98,6 +98,19 @@ const chat = (body: Record<string, unknown>, url = router.url) =>
     body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }], ...body }),
   });
 
+// Every chat request the mock provider received.
+async function chatRequests(): Promise<number> {
+  const stats = await fetch(`${mock.url}/__control/stats`);
+  return ((await stats.json()) as { chat_requests: number }).chat_requests;
+}
+
+// Makes the model behind the small tier answer with this status until cleared with 0.
+const modelFault = (status: number) =>
+  fetch(`${mock.url}/__control/model-fault`, {
+    method: "POST",
+    body: JSON.stringify({ model: "small-model", status }),
+  });
+
 describe("router in front of the gateway under Spin", () => {
   it("streams the answer with the three router headers", async () => {
     const response = await chat({ stream: true });
@@ -118,21 +131,44 @@ describe("router in front of the gateway under Spin", () => {
     expect(body.choices[0]?.message.content).toBe(CHUNKS.join(""));
   });
 
-  it("passes the provider failure through as 502 UPSTREAM_ERROR", async () => {
-    await fetch(`${mock.url}/__control/next-fault`, {
-      method: "POST",
-      body: JSON.stringify({ mode: "before-first-token" }),
-    });
-    const response = await chat({ stream: true });
-    expect(response.status).toBe(502);
-    expect(response.headers.get("x-llm-router-reason")).toBe("UPSTREAM_ERROR");
+  // M7 Task 4 (ADR 0026), in the real runtime: the second call starts after the first has failed.
+  it("calls the provider again when it fails before the answer starts", async () => {
+    const cases = [
+      { mode: "before-first-token", stream: true },
+      { mode: "before-first-token", stream: false },
+      { mode: "drop-before-headers", stream: true },
+      { mode: "drop-before-headers", stream: false },
+      { mode: "drop-before-content", stream: true },
+    ];
+    for (const { mode, stream } of cases) {
+      const name = `${mode}, stream ${String(stream)}`;
+      const before = await chatRequests();
+      await fetch(`${mock.url}/__control/next-fault`, {
+        method: "POST",
+        body: JSON.stringify({ mode }),
+      });
+      const response = await chat({ stream });
+      expect(response.status, name).toBe(200);
+      const text = await response.text();
+      expect(text, name).not.toContain("UPSTREAM_ERROR");
+      expect(text.split("mock-0").length - 1, name).toBe(1); // one answer, not two
+      expect(await chatRequests(), name).toBe(before + 2);
+    }
+  });
+
+  it("passes a lasting provider failure through as 502 UPSTREAM_ERROR", async () => {
+    await modelFault(503);
+    try {
+      const response = await chat({ stream: true });
+      expect(response.status).toBe(502);
+      expect(response.headers.get("x-llm-router-reason")).toBe("UPSTREAM_ERROR");
+    } finally {
+      await modelFault(0);
+    }
   });
 
   it("refuses a missing or forged token before calling the gateway", async () => {
-    const stats = async () =>
-      ((await (await fetch(`${mock.url}/__control/stats`)).json()) as { chat_requests: number })
-        .chat_requests;
-    const before = await stats();
+    const before = await chatRequests();
     const none = await fetch(`${router.url}/v1/chat/completions`, { method: "POST", body: "{}" });
     expect(none.status).toBe(401);
     expect(none.headers.get("x-llm-router-reason")).toBe("AUTH_REQUIRED");
@@ -144,7 +180,7 @@ describe("router in front of the gateway under Spin", () => {
     });
     expect(forged.status).toBe(401);
     expect(forged.headers.get("x-llm-router-reason")).toBe("TOKEN_INVALID");
-    expect(await stats()).toBe(before);
+    expect(await chatRequests()).toBe(before);
   });
 
   it("fails open with no quota store: answers in Standard, logs the outage, then opens the breaker", async () => {
@@ -271,7 +307,8 @@ describe("router in front of the gateway under Spin", () => {
         expect(response.status).toBe(200);
         expect(text).toContain('"code":"UPSTREAM_ERROR"');
       } else {
-        expect(response.status).toBe(502);
+        expect(response.status).toBe(200); // retried: the client never sees this one
+        expect(text).toContain("mock-4");
       }
     }
     classifier.set({ delayMs: 0 });
@@ -299,11 +336,6 @@ describe("router in front of the gateway under Spin", () => {
 
   // M6 Task 2: a tier down under Spin. The router's breaker store is its own (ownStores).
   it("takes a failing tier out after three failures, refuses while nothing is left, and puts it back after one probe", async () => {
-    const modelFault = (status: number) =>
-      fetch(`${mock.url}/__control/model-fault`, {
-        method: "POST",
-        body: JSON.stringify({ model: "small-model", status }),
-      });
     await modelFault(503);
     try {
       for (let i = 0; i < 3; i += 1) {
@@ -314,15 +346,12 @@ describe("router in front of the gateway under Spin", () => {
       // The stack's restricted class allows only small, so with small out nothing is left: the
       // router refuses without calling the gateway. (A move to a tier no costlier is in the
       // handler tests and the M6 integration test.)
-      const stats = async () =>
-        ((await (await fetch(`${mock.url}/__control/stats`)).json()) as { chat_requests: number })
-          .chat_requests;
-      const before = await stats();
+      const before = await chatRequests();
       const refused = await chat({ stream: true });
       expect(refused.status).toBe(503);
       expect(refused.headers.get("x-llm-router-reason")).toBe("NO_HEALTHY_TIER");
       expect(refused.headers.get("retry-after")).toBe("5");
-      expect(await stats()).toBe(before);
+      expect(await chatRequests()).toBe(before);
     } finally {
       await modelFault(0);
     }

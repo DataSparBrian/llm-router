@@ -173,7 +173,7 @@ function refusedUncounted(quota: QuotaDeps, tier: string, lane: Lane): boolean {
   return capacityOf(quota, tier) !== undefined && REFUSED_WITHOUT_STORE.includes(lane);
 }
 
-// A budget downgrade's change of tier: the slot moves in one call, or the request is refused when
+// A change of tier, by a budget downgrade or after a failed call (ADR 0026): the slot moves in one call, or the request is refused when
 // the new tier has no room. A failure leaves tierSlot as it was, so the end of the request still
 // releases the old slot.
 export function moveToTier(
