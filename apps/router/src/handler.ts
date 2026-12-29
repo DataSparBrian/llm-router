@@ -18,6 +18,7 @@ import {
   type RouterConfig,
   type TokenClaims,
   type UpstreamClass,
+  type UnsupportedFieldRule,
 } from "@llm-router/contracts";
 import { importHmacKey, parseAssertionKey } from "@llm-router/auth/assertion";
 import { verifyToken } from "@llm-router/auth/jws";
@@ -633,7 +634,13 @@ async function handleChat(
     });
     return withLane(
       await serve(
-        { ...scope, tier: decision.tier, reason: decision.reason, body: ctx.body },
+        {
+          ...scope,
+          tier: decision.tier,
+          reason: decision.reason,
+          body: ctx.body,
+          unsupportedFields: unsupportedFieldsRule(settings.config, ctx.tenantId),
+        },
         {
           gatewayOrigin: settings.gatewayOrigin,
           assertion: signing,
@@ -653,6 +660,12 @@ async function handleChat(
     await finish({ forwarded: true, completed: false });
     throw error;
   }
+}
+
+// A tenant not in the config has the default rule.
+function unsupportedFieldsRule(config: RouterConfig, tenant: string): UnsupportedFieldRule {
+  const settings = Object.hasOwn(config.tenants, tenant) ? config.tenants[tenant] : undefined;
+  return settings?.unsupported_fields ?? "drop";
 }
 
 function laneFields(ctx: RequestContext): Partial<LogFields> {

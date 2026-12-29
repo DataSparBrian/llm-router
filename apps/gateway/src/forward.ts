@@ -10,9 +10,10 @@ import {
   type UpstreamClass,
 } from "@llm-router/contracts";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
-import { isJsonObject } from "@llm-router/spin-support/json";
 import { isLoopback, parseOrigin } from "@llm-router/spin-support/origin";
 import { isEventStream, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
+import { adapterFor } from "./adapters/index.ts";
+import type { Adapter } from "./adapters/types.ts";
 
 export type Timeouts = { headersMs: number; idleMs: number; totalMs: number };
 
@@ -33,12 +34,7 @@ export type ForwardDeps = {
   now: () => number;
 };
 
-type Upstream = { url: string; init: RequestInit };
-
-export function upstreamUrl(origin: string, basePath: string): string {
-  const base = basePath.replace(/\/+$/, "");
-  return `${origin.replace(/\/+$/, "")}${base}/chat/completions`;
-}
+type Upstream = { url: string; init: RequestInit; adapter: Adapter };
 
 function logBase(input: ForwardInput): Pick<LogFields, "requestId" | "traceId"> {
   return input.traceId === undefined
@@ -54,11 +50,16 @@ function successHeaders(requestId: string, contentType: string): Record<string, 
   };
 }
 
+// A refused key, unpaid account, missing permission or unknown model: every request to the tier
+// would fail the same way, whatever the client sent.
+const ACCOUNT_STATUSES = new Set([401, 402, 403, 404]);
+
 // Why a provider call failed, for the router's tier health (M6 plan D2, ADR 0023). A failure after
 // the provider's headers carries no class: it does not count against the tier.
 function statusClass(status: number): UpstreamClass {
   if (status === 429) return "rate";
   if (status >= 500) return "server";
+  if (ACCOUNT_STATUSES.has(status)) return "account";
   return "client";
 }
 
@@ -109,24 +110,30 @@ function buildUpstream(input: ForwardInput, deps: ForwardDeps): Upstream | Error
   const origin = parseOrigin(deps.getVariable(tier.origin_variable));
   if (origin === undefined) return "CONFIG_INVALID";
 
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    [HEADER.requestId]: input.requestId,
-  };
+  const adapter = adapterFor(tier.adapter);
+  if (adapter === undefined) return "CONFIG_INVALID";
+
+  let key: string | undefined;
   if (tier.api_key_variable !== undefined) {
     // A key is sent only over https, or plain http to this machine (local testing).
     if (!origin.startsWith("https://") && !isLoopback(origin)) return "CONFIG_INVALID";
-    const key = deps.getVariable(tier.api_key_variable);
-    if (key === null || key === "") return "CONFIG_INVALID"; // fail closed (ADR 0007)
-    headers.authorization = `Bearer ${key}`;
+    key = deps.getVariable(tier.api_key_variable) ?? "";
+    if (key === "") return "CONFIG_INVALID"; // fail closed (ADR 0007)
   }
 
+  const request = adapter.request(input.body, tier, key);
+  if (request === "UNSUPPORTED_REQUEST") return request;
   return {
-    url: upstreamUrl(origin, tier.base_path),
+    adapter,
+    url: `${origin.replace(/\/+$/, "")}${request.path}`,
     init: {
       method: "POST",
-      headers,
-      body: JSON.stringify({ ...input.body, model: tier.model }),
+      headers: {
+        "content-type": "application/json",
+        [HEADER.requestId]: input.requestId,
+        ...request.headers,
+      },
+      body: request.body,
     },
   };
 }
@@ -219,10 +226,11 @@ async function forwardComplete(
     // The late body is being read by text(), which locks it; it ends with the instance.
     return failure(input, deps, "UPSTREAM_ERROR");
   }
-  if (!isJsonObject(text)) return failure(input, deps, "UPSTREAM_ERROR");
+  const answer = upstream.adapter.complete(text);
+  if (answer === undefined) return failure(input, deps, "UPSTREAM_ERROR");
 
   completed(input, deps);
-  return new Response(text, {
+  return new Response(answer, {
     status: 200,
     headers: successHeaders(input.requestId, "application/json"),
   });

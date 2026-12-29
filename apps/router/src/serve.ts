@@ -1,13 +1,17 @@
 import {
   ASSERTION_HEADER,
   HEADER,
+  droppedFieldsHeader,
   errorResponse,
+  parseDroppedFields,
   sseErrorEvent,
   type ChatRequest,
+  type DroppedField,
   type ErrorReason,
   type LogFields,
   type Logger,
   type ReasonCode,
+  type UnsupportedFieldRule,
 } from "@llm-router/contracts";
 import { sha256Base64url, signAssertion } from "@llm-router/auth/assertion";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
@@ -21,6 +25,8 @@ export type ServeInput = {
   tier: string;
   reason: ReasonCode; // the routing decision's reason, sent on success
   body: ChatRequest;
+  // The tenant's choice for fields the provider refuses (ADR 0027).
+  unsupportedFields: UnsupportedFieldRule;
   startedAt: number;
 };
 
@@ -77,7 +83,7 @@ function failedAnswer(response: Response): GatewayAnswer {
 const encoder = new TextEncoder();
 
 type Outcome =
-  | { ok: true; text: string; usage?: Usage }
+  | { ok: true; text: string; dropped: DroppedField[]; usage?: Usage }
   | { ok: false; reason: ErrorReason; forwarded: boolean };
 
 // Reasons the gateway answers before it calls a provider: such a request cost nothing.
@@ -89,6 +95,7 @@ const NOT_FORWARDED = new Set([
   "BODY_TOO_LARGE",
   "CONFIG_INVALID",
   "ASSERTION_INVALID",
+  "UNSUPPORTED_REQUEST",
 ]);
 // A fetch that failed because no connection was made never reached the gateway.
 const NEVER_CONNECTED = /connection.?refused|dns|no route to host|unreachable/iu;
@@ -147,7 +154,12 @@ async function failure(
   return response;
 }
 
-function completed(input: ServeInput, deps: ServeDeps, usage: Usage | undefined): void {
+function completed(
+  input: ServeInput,
+  deps: ServeDeps,
+  dropped: DroppedField[],
+  usage: Usage | undefined,
+): void {
   deps.log.info({
     ...logBase(input),
     event: "request_completed",
@@ -155,15 +167,21 @@ function completed(input: ServeInput, deps: ServeDeps, usage: Usage | undefined)
     status: 200,
     durationMs: deps.now() - input.startedAt,
     ...(usage === undefined ? {} : { outputTokens: usage.output }),
+    ...(dropped.length === 0 ? {} : { droppedFields: dropped }),
   });
 }
 
-function successHeaders(input: ServeInput, contentType: string): Record<string, string> {
+function successHeaders(
+  input: ServeInput,
+  contentType: string,
+  dropped: DroppedField[],
+): Record<string, string> {
   return {
     "content-type": contentType,
     [HEADER.requestId]: input.requestId,
     [HEADER.tier]: input.tier,
     [HEADER.reason]: input.reason,
+    ...(dropped.length === 0 ? {} : { [HEADER.dropped]: droppedFieldsHeader(dropped) }),
   };
 }
 
@@ -175,11 +193,13 @@ function discardWhenLate(pending: Promise<Response>): void {
   pending.then(discard, () => undefined);
 }
 
-// The gateway's own UPSTREAM_ERROR is passed on; any other gateway failure is GATEWAY_ERROR.
+// The gateway's own UPSTREAM_ERROR and UNSUPPORTED_REQUEST are passed on; any other gateway
+// failure is GATEWAY_ERROR.
 function reasonForGatewayStatus(response: Response): ErrorReason {
-  const upstream =
-    response.status === 502 && response.headers.get(HEADER.reason) === "UPSTREAM_ERROR";
-  return upstream ? "UPSTREAM_ERROR" : "GATEWAY_ERROR";
+  const reason = response.headers.get(HEADER.reason);
+  if (response.status === 502 && reason === "UPSTREAM_ERROR") return reason;
+  if (response.status === 400 && reason === "UNSUPPORTED_REQUEST") return reason;
+  return "GATEWAY_ERROR";
 }
 
 async function serveStream(
@@ -211,6 +231,7 @@ async function serveStream(
     return failure(input, deps, "GATEWAY_ERROR", true);
   }
   tell({ kind: "ok" });
+  const dropped = parseDroppedFields(response.headers.get(HEADER.dropped));
 
   // The provider's usage arrives in a final chunk with no choices (the router always asks for it,
   // plan D6); that chunk is removed unless the client asked for usage itself.
@@ -239,7 +260,7 @@ async function serveStream(
       ...(usage === undefined ? {} : { usage }),
     });
     if (outcome === "completed") {
-      completed(input, deps, usage);
+      completed(input, deps, dropped, usage);
       return;
     }
     // The gateway's event always carries UPSTREAM_ERROR; the router's own carries
@@ -269,7 +290,10 @@ async function serveStream(
   });
   return new Response(body, {
     status: 200,
-    headers: { ...successHeaders(input, "text/event-stream"), "cache-control": "no-cache" },
+    headers: {
+      ...successHeaders(input, "text/event-stream", dropped),
+      "cache-control": "no-cache",
+    },
   });
 }
 
@@ -309,7 +333,8 @@ async function readComplete(
     return { ok: false, reason: "GATEWAY_ERROR", forwarded: true };
   }
   const usage = usageOf(value);
-  return usage === undefined ? { ok: true, text } : { ok: true, text, usage };
+  const dropped = parseDroppedFields(response.headers.get(HEADER.dropped));
+  return { ok: true, text, dropped, ...(usage === undefined ? {} : { usage }) };
 }
 
 async function serveComplete(
@@ -330,10 +355,10 @@ async function serveComplete(
     completed: true,
     ...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
   });
-  completed(input, deps, outcome.usage);
+  completed(input, deps, outcome.dropped, outcome.usage);
   return new Response(outcome.text, {
     status: 200,
-    headers: successHeaders(input, "application/json"),
+    headers: successHeaders(input, "application/json", outcome.dropped),
   });
 }
 
@@ -371,6 +396,7 @@ export async function serve(input: ServeInput, deps: ServeDeps): Promise<Respons
       "content-type": "application/json",
       [HEADER.requestId]: input.requestId,
       [ASSERTION_HEADER]: assertion,
+      ...(input.unsupportedFields === "refuse" ? { [HEADER.unsupported]: "refuse" } : {}),
     },
     body,
   });

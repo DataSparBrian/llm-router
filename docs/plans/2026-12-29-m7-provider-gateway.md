@@ -169,8 +169,8 @@ type Adapter = {
 };
 ```
 
-- [ ] **Step 1:** Failing tests: 401, 402, 403 and 404 give class `account`, 400 and 422 `client`, 429 `rate`, 500 and 529 `server`; the router treats `UNSUPPORTED_REQUEST` as never sent to a provider (cost 0, no retry, no breaker count) and passes `x-llm-router-dropped` to the client, for the serving attempt only. For a tenant that refuses unsupported fields the router tells the gateway so in an internal header; if that refusal meets a move, the client gets the original 502. The existing gateway tests pass unchanged for `openai`, byte for byte.
-- [ ] **Step 2:** Move the URL, headers and body of `forward.ts` into the `openai` adapter; `forward` keeps deadlines, failure classes and logging. Commit `refactor(gateway): one adapter per provider protocol`.
+- [x] **Step 1:** Failing tests: 401, 402, 403 and 404 give class `account`, 400 and 422 `client`, 429 `rate`, 500 and 529 `server`; the router treats `UNSUPPORTED_REQUEST` as never sent to a provider (cost 0, no retry, no breaker count) and passes `x-llm-router-dropped` to the client, for the serving attempt only. For a tenant that refuses unsupported fields the router tells the gateway so in an internal header; if that refusal meets a move, the client gets the original 502. The existing gateway tests pass unchanged for `openai`, byte for byte.
+- [x] **Step 2:** Move the URL, headers and body of `forward.ts` into the `openai` adapter; `forward` keeps deadlines, failure classes and logging. Commit `refactor(gateway): one adapter per provider protocol`.
 
 ### Task 3: Claude adapter
 

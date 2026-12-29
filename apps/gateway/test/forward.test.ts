@@ -1,6 +1,7 @@
 import { errorBody, sseErrorEvent, type ChatRequest } from "@llm-router/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { forward, upstreamUrl, type ForwardDeps } from "../src/forward.ts";
+import { openai } from "../src/adapters/openai.ts";
+import { forward, type ForwardDeps } from "../src/forward.ts";
 import {
   BREAK,
   CONFIG,
@@ -67,12 +68,17 @@ async function expectError(response: Response, status: number, code: string) {
   expect(await response.json()).toEqual(errorBody(code as never, "req-12345678"));
 }
 
-describe("upstreamUrl", () => {
-  it("joins origin, base path and /chat/completions with exactly one slash each", () => {
-    expect(upstreamUrl("http://h:1", "/v1")).toBe("http://h:1/v1/chat/completions");
-    expect(upstreamUrl("http://h:1/", "/v1/")).toBe("http://h:1/v1/chat/completions");
-    expect(upstreamUrl("http://h:1", "/")).toBe("http://h:1/chat/completions");
-    expect(upstreamUrl("https://h", "/a/b")).toBe("https://h/a/b/chat/completions");
+describe("the openai adapter", () => {
+  it("joins the base path and /chat/completions with exactly one slash", () => {
+    const pathFor = (basePath: string) => {
+      const tier = { origin_variable: "o", base_path: basePath, model: "m", adapter: "openai" };
+      const request = openai.request(body(), tier as never);
+      return request === "UNSUPPORTED_REQUEST" ? request : request.path;
+    };
+    expect(pathFor("/v1")).toBe("/v1/chat/completions");
+    expect(pathFor("/v1/")).toBe("/v1/chat/completions");
+    expect(pathFor("/")).toBe("/chat/completions");
+    expect(pathFor("/a/b")).toBe("/a/b/chat/completions");
   });
 });
 
@@ -216,15 +222,19 @@ describe("forward", () => {
   describe("the failure class for the router's tier health (M6 plan D2, ADR 0023)", () => {
     const upstream = (response: Response) => response.headers.get("x-llm-router-upstream");
     for (const stream of [true, false]) {
-      it(`${stream ? "stream" : "stream:false"}: 5xx is server, 429 rate, other non-2xx client`, async () => {
+      it(`${stream ? "stream" : "stream:false"}: 5xx is server, 429 rate, our account or model account, other non-2xx client`, async () => {
         for (const [status, expected] of [
           [500, "server"],
           [503, "server"],
+          [529, "server"],
           [429, "rate"],
+          [401, "account"],
+          [402, "account"],
+          [403, "account"],
+          [404, "account"],
           [400, "client"],
-          [401, "client"],
-          [404, "client"],
           [413, "client"],
+          [422, "client"],
         ] as const) {
           const { deps } = setup({ respond: () => Promise.resolve(new Response("x", { status })) });
           const response = await forward(input("small", { stream }), deps);
