@@ -17,6 +17,7 @@ export const BUCKET_SECONDS = 10;
 export const ADMITTED = 1;
 export const RATE_LIMITED = 2;
 export const LOAD_SHED = 3;
+export const NO_TIER = 4; // placement only: every candidate is for a session's pin, and none is pinned
 
 // The site's load bands (plan D5): below 70% every lane, up to 90% Reserved, Priority and
 // Standard (rank 2 or lower), above 90% Reserved and Priority (rank 1 or lower).
@@ -142,9 +143,12 @@ export function releaseKeys(tenant: string, site: string): [string, string, stri
 // KEYS: 1..n the candidates' in-flight sets, in ranked order; n+1 the pin, only with a session.
 // ARGV: 1 candidates (n)  2 tiers named (m)  3 slot id  4 hold ms  5 when full: 1 cheaper, 0 refuse
 //       6 pin TTL ms  then four per candidate: the lane's limit, Flex's limit (both -1: no stated
-//       capacity), the request's cost there, 1 if a pin on it must give way to the first tier;
+//       capacity), the request's cost there, and how a pin on it counts: 0 the pin holds, 1 it
+//       gives way to the first tier, 2 it holds and only it may choose the tier (ADR 0025; these
+//       candidates come last);
 //       then m names: the candidates, then the tiers decide removed.
-// Returns { code, tier, pin, pinned, moved, cheaper_had_room, full }. code 1 placed, 3 LOAD_SHED; tier:
+// Returns { code, tier, pin, pinned, moved, cheaper_had_room, full }. code 1 placed, 3 LOAD_SHED, 4 no tier (tier 0);
+// tier:
 // the candidate placed on, or the full one; pinned: the named tier the pin held, 0 for one not
 // named; full: one bit per candidate (1 for the first) that was checked and had no room, for the
 // decision log. A pin is a hash, so the store's user needs no command beyond admission's.
@@ -162,6 +166,8 @@ local function place(now)
   local function lane_limit(i) return field(i, 1) end
   local function flex_limit(i) return field(i, 2) end
   local function cost(i) return field(i, 3) end
+  local open = 0 -- the candidates any request may use: the first ones
+  while open < n and field(open + 1, 4) ~= 2 do open = open + 1 end
 
   local counts, no_room, full = {}, {}, 0
   local function room(i, limit)
@@ -190,15 +196,21 @@ local function place(now)
     else
       pin = ${String(PIN_KEPT)}
       -- A full pinned tier gives this one request to the first tier, if that costs no more.
-      if room(pinned, lane_limit(pinned)) or cost(1) > cost(pinned) then chosen = pinned end
+      if open == 0 or room(pinned, lane_limit(pinned)) or cost(1) > cost(pinned) then
+        chosen = pinned
+      end
     end
+  end
+
+  if chosen > open and chosen ~= pinned then
+    return { ${String(NO_TIER)}, 0, pin, pinned, 0, 0, full }
   end
 
   local placed, moved = 0, 0
   if room(chosen, lane_limit(chosen)) then
     placed = chosen
   elseif cheaper then
-    for i = 1, n do
+    for i = 1, open do
       if placed == 0 and i ~= chosen and cost(i) <= cost(chosen) and room(i, flex_limit(i)) then
         placed, moved = i, 1
       end
@@ -206,7 +218,7 @@ local function place(now)
   end
   if placed == 0 then
     local had_room = 0
-    for i = 1, n do
+    for i = 1, open do
       if i ~= chosen and cost(i) <= cost(chosen) and room(i, lane_limit(i)) then had_room = 1 end
     end
     return { ${String(LOAD_SHED)}, chosen, pin, pinned, 0, had_room, full }

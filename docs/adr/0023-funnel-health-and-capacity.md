@@ -1,6 +1,6 @@
 # ADR 0023: decide is a funnel, with tier health per node and tier capacity by lane
 
-Status: Accepted
+Status: Accepted; decision 3 amended by ADR 0025 for pinned sessions
 Date: 2026-12-28
 Supersedes: the ADR 0011 addendum's "in M3 Reserved is admitted like Priority", for tiers with a stated capacity.
 Settles: the roadmap's M6 question "Priority when Small is full"; the plan is `docs/plans/2026-12-25-m6-decide-and-health.md` (D1 to D4, D7, D9).

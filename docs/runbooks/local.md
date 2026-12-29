@@ -258,7 +258,7 @@ curl -s localhost:8889/metrics | grep -E 'llm_router_tier_outcomes_total\{.*tier
 
 ### A tier down
 
-Three provider failures in a row (5xx, 429, a refused connection or a timeout; never another 4xx) open the tier's breaker on that router node, logged once as `tier_breaker_open` with `upstreamClass`. For 5 s the tier's outcome is `unhealthy`; then one request probes it, and a success logs `tier_breaker_closed`. When the tier that ranked first is down, only tiers that cost no more take its traffic, plus those in the tenant's `prefer` list. If none is left the answer is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`: with the default order that is what a simple request gets when the free tier is down. Rehearse it by failing one model, then clear it with status 0:
+Three provider failures in a row (5xx, 429, a refused connection or a timeout; never another 4xx) open the tier's breaker on that router node, logged once as `tier_breaker_open` with `upstreamClass`. For 5 s the tier's outcome is `unhealthy`; then one request probes it, and a success logs `tier_breaker_closed`. When the tier that ranked first is down, only tiers that cost no more take its traffic, plus those in the tenant's `prefer` list; a session already pinned to a healthy tier stays there. If none is left the answer is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`: with the default order that is what a simple request gets when the free tier is down. Rehearse it by failing one model, then clear it with status 0:
 
 ```sh
 curl -s -X POST localhost:8090/__control/model-fault -d '{"model":"economy-model","status":500}'

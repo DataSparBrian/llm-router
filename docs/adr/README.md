@@ -24,7 +24,8 @@
 | [0020](0020-data-class-from-tenant-detectors.md) | A request's data class comes from tenant detectors, before routing | Accepted; decision 7 superseded by 0024 |
 | [0021](0021-detectors-in-the-router-model-beside-the-call.md) | Detectors run in the router; an optional model runs beside the provider call | Accepted; timing superseded by 0022 |
 | [0022](0022-model-check-after-the-answer.md) | The model check runs after the answer, one outbound call at a time | Accepted |
-| [0023](0023-funnel-health-and-capacity.md) | decide is a funnel, with tier health per node and tier capacity by lane | Accepted |
-| [0024](0024-policy-pins-and-floor.md) | Tiers are ranked by price or capability, sessions are pinned, tenants may set a floor | Accepted |
+| [0023](0023-funnel-health-and-capacity.md) | decide is a funnel, with tier health per node and tier capacity by lane | Accepted; decision 3 amended by 0025 |
+| [0024](0024-policy-pins-and-floor.md) | Tiers are ranked by price or capability, sessions are pinned, tenants may set a floor | Accepted; decision 3 amended by 0025 |
+| [0025](0025-a-pinned-session-keeps-a-healthy-tier.md) | A pinned session keeps its healthy tier when a cheaper one is down | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

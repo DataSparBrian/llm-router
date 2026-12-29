@@ -64,12 +64,12 @@ Two defaults that tenants should know:
 
 ## Tier choice
 
-`decide` narrows and orders the tiers in this order (ADRs 0023 and 0024); no step adds one:
+`decide` narrows and orders the tiers in this order (ADRs 0023 to 0025); no step adds one:
 
 1. **Class.** Keep the tiers every one of the request's data classes allows. None left is 503 `NO_ALLOWED_TIER`, which config validation makes unreachable.
 2. **Floor.** With `router.tenants.<tenant>.min_tier` set, remove every tier with a lower `capability`, free tiers included. None left is 503 `NO_TIER_AT_MIN`.
 3. **Ranking.** Low complexity ranks the cheapest first, by the request's worst-case price (`POLICY_CHEAPEST`); high complexity ranks the most capable first (`POLICY_CAPABLE`). The score counts one point each for 2 KiB of message text, 8 KiB, six messages, and a fenced code block; two points or more is high. A tenant's `prefer` replaces that rule: `cheapest`, `capable`, or a list of tiers tried in its order (`POLICY_TENANT_ORDER`), with the tiers it leaves out ranked after it by the default rule.
-4. **Health.** Remove tiers whose breaker is open. If that removes the tier ranked first, only tiers that cost no more for this request remain, plus those the tenant's own `prefer` list names. None left is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`. If the breaker store cannot be read or written, every tier counts as healthy and `health_store_error` is logged.
+4. **Health.** Remove tiers whose breaker is open. If that removes the tier ranked first, only tiers that cost no more for this request remain, plus those the tenant's own `prefer` list names, and the healthy tier the request's session is pinned to (ADR 0025). None left is 503 `NO_HEALTHY_TIER` with `Retry-After: 5`. If the breaker store cannot be read or written, every tier counts as healthy and `health_store_error` is logged.
 5. **Session pin.** A client that sends `x-llm-router-session` (1 to 64 of `A-Z a-z 0-9 . _ -`) stays on the tier its session last used, for 30 minutes after each use (`SESSION_PIN`). A complex request can move the pin to a more capable tier. The pin breaks, and a new tier is chosen, when an earlier step removes the pinned tier. Only a hash of the tenant and the value is stored; any other value is ignored.
 6. **Capacity.** With `tier_max_in_flight` stated for the chosen tier, Reserved may use all of it, Priority 90%, Standard 80%, Flex and Batch 70% (the default shares, rounded down, at least 1). No room is 503 `LOAD_SHED` with `Retry-After` from 3 to 8 seconds at random. A tenant that sets `when_full: cheaper` is moved instead, only to a tier that costs no more for this request and has room under its Flex limit. When a pinned tier is full, the request takes the normal ranking if that tier costs no more, and the pin stays.
 

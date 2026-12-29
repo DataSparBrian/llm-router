@@ -146,3 +146,4 @@ Files: `tests/load/router.k6.js` (tier mix), `scripts/bench-m6.sh` (new), `scrip
 - After a second review of the no-move rule (owner, 2026-12-28): tenant opt-in `when_full: cheaper` (move only to a tier no costlier than the chosen one, under its Flex limit); `Retry-After` on a full tier jittered from 3 to 8 s; refusals made while a cheaper tier had room are counted; Reserved's share stated in the README.
 - Pinned tier full (owner, 2026-12-28): that request uses the normal ranking if its first tier costs no more than the pinned tier, otherwise it is refused; the pin stays.
 - Tier down (owner, 2026-12-28): traffic moves only to a healthy tier no costlier than the one that would have ranked first, or in a tenant's explicit `prefer: [list]` order; otherwise 503 `NO_HEALTHY_TIER`.
+- Pinned sessions when the first-ranked tier is down (owner, 2026-12-29): a session stays on its healthy tier, whatever it costs; no other request may use that tier (ADR 0025).

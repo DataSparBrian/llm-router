@@ -49,7 +49,8 @@ function removedTiers(
 // classes allow, the tenant's floor, ranking, health, then capacity and the session's pin. When the
 // tier that ranks first is down, or its one probe was just claimed by another request, only tiers
 // no costlier for this request remain, plus those the tenant's own list names, so a provider outage
-// never bills a tenant more than it agreed to. A half-open tier is a candidate; the request it is
+// never bills a tenant more than it agreed to. A session already pinned to a healthy, costlier tier
+// may stay on it (ADR 0025). A half-open tier is a candidate; the request it is
 // chosen for claims its probe.
 export const decide: Stage = async (ctx, deps): Promise<StageResult> => {
   const { config, health, quota } = deps;
@@ -99,33 +100,49 @@ export const decide: Stage = async (ctx, deps): Promise<StageResult> => {
     ctx: { ...current, tierOutcomes },
   });
 
-  let candidates = ranking.tiers.filter(({ tier }) => health.status(tier) !== "open");
-  if (candidates[0] !== first) candidates = withoutFirst(candidates);
+  const healthy = ranking.tiers.filter(({ tier }) => health.status(tier) !== "open");
+  let candidates = healthy[0] === first ? healthy : withoutFirst(healthy);
+  // The healthy tiers that rule removed, for a session pinned to one. A complex request whose best
+  // remaining tier is more capable leaves its pin as usual, so those are not offered.
+  const complex = ctx.complexity?.band === "high";
+  const pinOnly =
+    pinKey === undefined
+      ? []
+      : healthy.filter(
+          (tier) =>
+            !candidates.includes(tier) &&
+            !(complex && (candidates[0]?.capability ?? 0) > tier.capability),
+        );
   for (;;) {
     const names = candidates.map((candidate) => candidate.tier);
     const removed = removedTiers(config, byClass, kept, names);
     let full: string[] = [];
     const [best, ...rest] = candidates;
-    if (best === undefined) return noHealthyTier(explainTiers({ removed, candidates: names }));
-    let tier = best.tier;
-    const calledStore = needsStore(quota, tier, pinKey);
+    let tier = best?.tier;
+    const calledStore =
+      pinOnly.length > 0 || (tier !== undefined && needsStore(quota, tier, pinKey));
     if (calledStore) {
       const whenFull = tenant?.when_full ?? "refuse";
       const placed = placeRequest(quota, {
         ctx: current,
-        best,
         candidates,
-        removed,
+        pinOnly,
+        removed: removed.filter((r) => !pinOnly.some((p) => p.tier === r.tier)),
         pinKey,
         whenFull,
       });
       ({ full } = placed);
       if (!placed.ok) {
         const tierOutcomes = explainTiers({ removed, candidates: names, full });
+        if ("noTier" in placed) {
+          current = placed.ctx;
+          return noHealthyTier(tierOutcomes);
+        }
         return { ...placed, ctx: { ...(placed.ctx ?? current), tierOutcomes } };
       }
       ({ tier, ctx: current } = placed);
     }
+    if (tier === undefined) return noHealthyTier(explainTiers({ removed, candidates: names }));
     const probe = health.status(tier) === "half_open";
     if (probe && !health.claimProbe(tier)) {
       // Another request took the probe since the tiers were read. The store is called at most once
