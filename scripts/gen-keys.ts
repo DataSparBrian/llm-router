@@ -64,6 +64,8 @@ export const CLIENTS = {
   "dev-client-cheaper": { tenant: "dev-tenant-cheaper", region: "region-a", scopes: ["chat"] },
   // Load tests on a free tier (M5 Task 7): baseline free_first, otherwise like dev-client-load.
   "dev-client-load-free": { tenant: "dev-tenant-load-free", region: "region-a", scopes: ["chat"] },
+  // The downgrade load run (M6 Task 7): large first, over budget there, then small.
+  "dev-client-load-down": { tenant: "dev-tenant-load-down", region: "region-a", scopes: ["chat"] },
 } as const;
 
 // A low limit so the end-to-end tests can reach it in a few requests, and limits the load tests
@@ -268,7 +270,18 @@ export function stackConfig(
       detectors: loadDetectors(),
     },
   };
-  document.setIn(["router", "tenants"], { ...withTierOrder(tenants), ...DECIDE_TENANTS });
+  // One detector, not 64: M4 measured a downgrade without screening, so the two results compare.
+  const loadDown = {
+    ...LOAD_LIMITS,
+    baseline_data_class: "internal",
+    detectors: [restrictedDetector],
+    prefer: ["large", "small", "economy"],
+  };
+  document.setIn(["router", "tenants"], {
+    ...withTierOrder(tenants),
+    ...DECIDE_TENANTS,
+    "dev-tenant-load-down": loadDown,
+  });
   document.setIn(["router", "data_classes"], STACK_DATA_CLASSES);
   const categories =
     (

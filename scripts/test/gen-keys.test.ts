@@ -38,6 +38,7 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-decide",
     "dev-client-cheaper",
     "dev-client-load-free",
+    "dev-client-load-down",
   ]);
   expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
   expect(issuer.clients["dev-client-b"]).toMatchObject({
@@ -80,6 +81,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-decide": "chat lane:reserved lane:priority lane:flex",
     "dev-client-cheaper": "chat",
     "dev-client-load-free": "chat",
+    "dev-client-load-down": "chat",
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
   const tenants = parseRouterConfig(text).tenants;
@@ -94,6 +96,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-tenant-load-free",
     "dev-tenant-decide",
     "dev-tenant-cheaper",
+    "dev-tenant-load-down",
   ]);
   expect(tenants).toMatchObject({
     "dev-tenant-burst": { requests_per_minute: 5 },
@@ -170,9 +173,12 @@ test("each dev tenant with a baseline class prefers that class's tiers, in its o
   // Otherwise the free tier ranks first for simple requests (ADR 0024), and the priced tenants
   // would stop exercising the ledger.
   const { tenants, data_classes: classes } = parseRouterConfig(stackConfig(example, {}));
-  // The M6 proof's tenants test the order itself, so theirs is set apart (below).
+  // The M6 proof's tenants test the order itself, so theirs is set apart (below). The downgrade
+  // load run needs its dearest tier first.
+  expect(tenants["dev-tenant-load-down"]?.prefer).toEqual(["large", "small", "economy"]);
+  const ownOrder = [...Object.keys(DECIDE_TENANTS), "dev-tenant-load-down"];
   const withBaseline = Object.entries(tenants)
-    .filter(([name, t]) => t.baseline_data_class !== undefined && !(name in DECIDE_TENANTS))
+    .filter(([name, t]) => t.baseline_data_class !== undefined && !ownOrder.includes(name))
     .map(([, t]) => t);
   expect(withBaseline.length).toBe(6);
   for (const tenant of withBaseline) {
