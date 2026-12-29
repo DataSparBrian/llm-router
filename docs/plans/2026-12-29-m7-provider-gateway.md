@@ -1,10 +1,10 @@
 # M7: provider gateway — implementation plan
 
-Revision 1, 2026-12-29. Draft for the owner's review: no code before approval. Decisions D2 to D6 and D11 are the owner's; each has a recommendation, and the tasks are written for the recommended options.
+Revision 2, 2026-12-29, after an independent review of the six owner decisions. Draft: no code before the owner approves, except Task 0, which is merged for v0.6.1. Decisions D2 to D6 and D11 are the owner's; each has a recommendation, and the tasks are written for the recommended options.
 
 For implementers: work task by task, in order; each step is a checkbox. Do not start a task until the previous one is merged. The Global constraints below and those of the M1 to M6 plans apply to every task.
 
-**Goal:** a provider that fails before it has started to answer costs the client a short delay, not an error; one that fails later gives a clear error. Tiers can use a provider that does not speak the OpenAI protocol, and a client can repeat a request without paying twice.
+**Goal:** a provider that fails before it has started to answer costs the client a short delay, not an error; one that fails later gives a clear error. Tiers can use a provider that does not speak the OpenAI protocol, and a client can repeat a request without starting a second paid answer.
 
 **Architecture:** the gateway stays a single-attempt translator: one adapter per provider protocol, with the existing chat schema as the common format. The router owns every retry, because it alone knows the allowed tiers, the breakers, the capacity slot and the reservation. It holds the client's response until the answer has started, so until then it can still try again.
 
@@ -40,16 +40,16 @@ flowchart LR
 | # | Decision | Rule | Owner |
 |---|---|---|---|
 | D1 | One place retries | The router. The gateway makes one provider call per request and reports how it failed. If both retried, attempts would multiply, and the gateway cannot see probes, budgets or other tiers. A new gateway request is also a new instance, so the abandoned provider connection closes when the first one ends. Cost: one more gateway hop, only after a failure. | implementer |
-| D2 | The hosted provider | **Recommended (a): the Claude Messages API.** Its request, stream events, usage and errors all differ from OpenAI's, so it proves the common schema, and one static key is enough. (b) Gemini API: Google now labels `generateContent` [legacy](https://ai.google.dev/gemini-api/docs/generate-content/text-generation) in favour of a newer API, so the target is moving. (c) OpenAI: its chat protocol is the one we already speak, so it would prove little. | **owner** |
-| D3 | What is retried | See the table below. **Recommended (a): as written, including a move to another tier after a timeout.** (b) Never retry after a timeout: no risk that two providers bill for one answer, but a provider that hangs costs every client an error until the breaker opens. | **owner** |
-| D4 | Who pays for failed attempts | **Recommended (a): the tenant pays only for the answer it receives**; if no answer starts, nothing. The operator absorbs what a provider may bill for failed attempts, logged so it can be totalled. This changes M4 D6, under which a provider's 500 charges the tenant the request's full worst-case cost. A stream that breaks after it started is still charged as today (worst case, if no usage arrived). (b) Keep M4 D6 and also charge the worst case for each failed attempt that may have been billed: the operator never loses, but one outage can charge a tenant three times for no answer. | **owner** |
-| D5 | Idempotency keys | **Recommended (a): at most one paid answer per key, and no answer is stored.** See "Idempotency keys". (b) Also store the answer for replay: friendlier after a lost connection, but the router would keep model output at rest, which needs encryption, residency rules and output checks we do not have (M8, M9). | **owner** |
-| D6 | Request fields a provider refuses | **Recommended (a): drop them and say so**, in a response header `x-llm-router-dropped: temperature,top_p` and in the log. The router chose the tier, so a client cannot know which fields are safe. (b) Refuse with 400: strict, but the same request would pass or fail depending on routing. | **owner** |
+| D2 | The hosted provider | **Recommended (a): the Claude Messages API.** Its request, stream events, usage and errors all differ from OpenAI's, and one static key is enough. It is also the hardest fit: it refuses sampling fields and can think for a long time before it writes. (b) Gemini API, the lower-risk choice if no tier will serve Claude: Google now labels `generateContent` [legacy](https://ai.google.dev/gemini-api/docs/generate-content/text-generation) in favour of a newer API, so the target is moving. (c) OpenAI: its chat protocol is the one we already speak, and its newer Responses API would add no provider we cannot reach today. | **owner** |
+| D3 | What is retried | See the table below. **Recommended (a): as written, including a move to another tier after a timeout, which in practice means streamed requests only: a `stream: false` timeout comes after 120 s, outside the retry window.** (b) Never retry after a timeout: no risk that two providers bill for one answer, but a provider that hangs costs every client an error until the breaker opens. | **owner** |
+| D4 | Who pays for failed attempts | **Recommended (a): a failure that comes quickly is free to the tenant; one that comes after the provider has had time to work is not.** See "Who pays". This changes M4 D6, under which a provider's 500 charges the tenant the request's full worst-case cost. (b) Free whenever no answer started: simpler, but a tenant could keep asking for `stream: false` answers too long to finish in 120 s, leave the operator with the bill and take the tier out for everyone. (c) Keep M4 D6 and also charge the worst case for each failed attempt that may have been billed: the operator never loses, but one outage can charge a tenant three times for no answer. | **owner** |
+| D5 | Idempotency keys | **Recommended (a): at most one started answer per key and region, best effort, and no answer is stored.** It stops duplicates and retry storms; it is not a billing guarantee. See "Idempotency keys". (b) Also store the answer for replay: friendlier after a lost connection, but the router would keep model output at rest, which needs encryption, residency rules and output checks we do not have (M8, M9). | **owner** |
+| D6 | Request fields a provider refuses | **Recommended (a): drop them and say so**, in a response header `x-llm-router-dropped: temperature,top_p` and in the log. The router chose the tier, so a client cannot know which fields are safe. A tenant that depends on a field, such as `temperature: 0`, can set `unsupported_fields: refuse` (default `drop`) and gets 400 `UNSUPPORTED_REQUEST` before the call, at no cost. (b) Refuse for everyone: strict, but the same request would pass or fail depending on routing. | **owner** |
 | D7 | Common schema | `ChatRequest` and OpenAI-shaped answers and chunks stay the only format between client, router and gateway. A tier names its adapter: `adapter: openai` (default; bytes relayed as today) or `anthropic`. | implementer |
-| D8 | When an answer has started | `stream: true`: the first chunk whose `delta` has a non-empty string other than `role`, or that has a `finish_reason`, or `[DONE]`. Until then the router holds the chunks (at most 64 KiB, then it counts as started) and sends the client nothing, not even headers. `stream: false`: when the provider's 200 headers arrive, because the tokens are then paid for. | implementer |
-| D9 | Time limits | A new attempt may start only within 15 s of the request's arrival (`retry_window_ms`). First content within 60 s of the gateway's headers (`gateway_first_content_timeout_ms`), else 502. A stream ends with an error event after 600 s (`gateway_stream_total_timeout_ms`, refused above `stream_hold_ms`), so it cannot outlive its slot; provider pings no longer extend it for ever. | implementer |
+| D8 | When an answer has started | `stream: true`: the first chunk whose `delta` has a non-empty string other than `role`, or that has a `finish_reason`, or `[DONE]`, or the comment `: started`, which an adapter sends when the provider has begun work it does not show, such as thinking. Until then the router holds the chunks (at most 64 KiB, then it counts as started) and sends the client nothing, not even headers. `stream: false`: when the provider's 200 headers arrive, because the tokens are then paid for. | implementer |
+| D9 | Time limits | A new attempt may start only within 15 s of the request's arrival (`retry_window_ms`). First content within 60 s of the gateway's headers (`gateway_first_content_timeout_ms`), else 502. A stream ends with an error event 600 s after the request arrived (`stream_total_timeout_ms`, refused above `stream_hold_ms`), counted from arrival and not per attempt, so it cannot outlive its slot after a retry; provider pings no longer extend it for ever. | implementer |
 | D10 | Tier origins | One Spin variable per tier stays: outbound hosts must be listed in the manifest. `gen:config` now fails when a tier's origin or key variable is not declared in `apps/gateway/spin.toml`, instead of the first request failing. | implementer |
-| D11 | One real provider run | **Recommended: yes, once, before release**, by hand on the test machine: about 30 short requests, under 0.05 USD at the smallest model's list price. CI uses only the mock. Without it, the adapter is proven only against our own reading of the documentation. | **owner** |
+| D11 | One real provider run | **Recommended: yes, once, before the Claude adapter merges**, by hand on the test machine: about 30 short requests and one that thinks for a long time, under 0.05 USD at the smallest model's list price. The key belongs to a workspace with a spend limit, lives only in untracked `config/local*.yaml`, and is revoked afterwards. CI uses only the mock. Without it, the adapter is proven only against our own reading of the documentation. | **owner** |
 
 ### Retry rules (D3)
 
@@ -60,17 +60,31 @@ At most three provider calls per request: tier A, tier A again, tier B. Tier B i
 | Connection refused or dropped; stream ended or sent an error before content | `connect`, `server` | once, after 100 to 400 ms at random | yes | yes |
 | Provider 5xx, including 529 | `server` | once, same wait | yes | yes |
 | Provider 429 | `rate` | no | yes | yes |
-| No headers in time | `timeout` | no | yes, if within the 15 s window | yes |
+| No headers in time | `timeout` | no | yes, if within the 15 s window (so `stream: true` only) | yes |
+| Headers, but no first content in 60 s | `timeout` | no | no (outside the window) | yes |
 | Provider 401, 402, 403, 404: our key, account or model name | `account` (new) | no | yes | **yes (new)** |
 | Any other provider 4xx | `client` | no | no | no |
 | Gateway refused the connection | – | once, same wait | no | gateway breaker |
 | Gateway sent no headers in time, or answered another error | – | no | no | as today |
 
 - **Another tier** means the best-ranked tier that `decide` kept, is healthy (a half-open one takes the request as its probe), has room for the lane, and whose worst-case cost for this request is no higher than the failed tier's. The existing reservation therefore covers it: no second ledger call and never a costlier tier, also for a tenant whose `prefer` list names one.
+- **Room** on that tier is judged by the request's own lane limit, as when `decide` replaces a down tier. ADR 0023's Flex limit is for moves because a tier is full, which stay opt-in.
 - A request that is a tier's probe is not retried on that tier.
 - Each tier's breaker counts at most one outcome per request: its last. Success is counted when the answer has started, not when headers arrive (this supersedes part of ADR 0023, decision 2). A probe's claim still lasts the headers timeout; a slower first answer may let in a second probe, which is harmless.
 - A move leaves the session's pin as it is. The breaker breaks it if the tier stays down (ADR 0024).
 - `account` is new because today a revoked provider key fails every request on its tier without ever opening the breaker.
+
+### Who pays (D4)
+
+| How the request ended | The tenant is charged |
+|---|---|
+| Usage arrived | the actual cost, at the serving tier's price |
+| The answer started, but no usage arrived | the worst case for the serving tier, never more than the reservation |
+| No answer; the last attempt ended in an error status, a refused or dropped connection, or no stream headers within 10 s | 0 |
+| No answer; the last attempt ended at the `stream: false` total timeout (120 s) or the first-content limit (60 s) | the reserved amount, once |
+| The router died, or its settle failed | the reserved amount, by the ledger's expiry sweep (ADR 0019), also when no answer started |
+
+The operator absorbs what a provider may bill for the failed attempts that are free. `unbilledMicro` logs their worst case for every attempt the provider may have worked on: a timeout, or a connection dropped after the request was sent.
 
 ### Idempotency keys (D5)
 
@@ -78,14 +92,17 @@ A client may send `Idempotency-Key`: 1 to 64 characters of `[A-Za-z0-9._-]`; any
 
 | Situation | Answer |
 |---|---|
-| New key | Claimed before admission; expires with the request's hold time |
+| New key | Claimed before admission, as in progress for the longest time an answer can take to start: 90 s for a stream, 150 s for `stream: false` |
 | Same key, first request still running | 409 `IDEMPOTENCY_IN_PROGRESS`, `Retry-After: 5` |
 | Same key, an answer had started (also one that broke later) | 409 `IDEMPOTENCY_ANSWERED`: use a new key to pay for a new answer. Kept 24 h |
+| Same key, the claim ran out without a result (the router died, or could not free it) | 409 `IDEMPOTENCY_UNKNOWN`, kept 24 h: an answer may have been paid for |
 | Same key, another body | 422 `IDEMPOTENCY_KEY_REUSED` |
 | First request was refused or failed before an answer started | The key is free again |
 | Quota store unavailable | 503 `IDEMPOTENCY_UNAVAILABLE`: the client asked for a guarantee we cannot give |
 
-Limits to document: a key protects within one region. Under Spin 4.3.1 a client that disconnects is not reported, so its key can stay "in progress" for the hold time (10 minutes for a stream).
+The router records "answered" before it sends the client the first byte. If that write fails, the answer is still sent, and the claim ends as `IDEMPOTENCY_UNKNOWN`.
+
+Limits to document: a key protects within one region, and a Redis failover can lose it. After a lost connection the first answer runs on and is paid for; the repeat gets 409, and a new key pays again. The draft expects the first result to be returned instead, which would need stored answers.
 
 ### Claude adapter mapping (D2, D6)
 
@@ -102,7 +119,7 @@ Limits to document: a key protects within one region. Under Spin 4.3.1 a client 
 | `finish_reason` `stop` / `length` / `content_filter` | `end_turn`, `stop_sequence` / `max_tokens`, `model_context_window_exceeded` / `refusal`; an unknown value is `stop`, logged |
 | `prompt_tokens`; `completion_tokens` | `input_tokens` plus both cache counts; `output_tokens` (cumulative in `message_delta`: the last value counts) |
 
-`ping` and unknown events are skipped. An `error` event, or an end without `message_stop`, is a failure. Thinking text is never relayed. Thinking tokens are part of `output_tokens`, and we expect them to use up `max_tokens` too (to be confirmed in Task 7, Step 2). On a model that always thinks, the default cap of 1,024 could then end in an empty answer with `length`; the README says so, and `effort: low` is the example setting.
+The first `content_block_start` of any type sends `: started` (D8), and each `ping` a `: ping` comment, so neither the first-content limit nor an idle timeout ends an answer that is still thinking. Unknown events are skipped. An `error` event, or an end without `message_stop`, is a failure. Thinking text is never relayed. Thinking tokens are part of `output_tokens`, and we expect them to use up `max_tokens` too (to be confirmed in Task 3, Step 3). On a model that always thinks, the default cap of 1,024 could then end in an empty answer with `length`; the README says so, and `effort: low` is the example setting.
 
 ## Global constraints
 
@@ -118,24 +135,24 @@ Limits to document: a key protects within one region. Under Spin 4.3.1 a client 
 1. A client receives two answers joined together, or two sets of headers. Expected: impossible once the first content is sent. (Task 4)
 2. A `stream: false` answer that takes a minute. Expected: served, tier stays healthy, not sent twice. (Tasks 0 and 4)
 3. Every tier is failing. Expected: at most three provider calls per request, then breakers stop them. (Task 4)
-4. A provider sends headers and pings but never content. Expected: 502 after the first-content limit, counted on the breaker. (Task 4)
-5. Two requests with the same key arrive together, or the first one's instance dies. Expected: one claim wins; the dead one's claim expires. (Task 5)
+4. A provider sends headers and pings but never starts. Expected: 502 after the first-content limit, counted on the breaker, charged as "Who pays" says. A model that thinks for two minutes is served. (Tasks 3 and 4)
+5. Two requests with the same key arrive together, or the first one's instance dies. Expected: one claim wins; the dead one's key answers `IDEMPOTENCY_UNKNOWN` and buys nothing. (Task 5)
 
 ## Tasks
 
 ### Task 0: Restore slow `stream: false` answers
 
-May ship first, on its own, as v0.6.1. Files: `apps/gateway/src/forward.ts`, `apps/gateway/test/forward.test.ts`, `CHANGELOG.md`.
+Done: PR #79, for v0.6.1. Files: `apps/gateway/src/forward.ts`, `apps/gateway/test/forward.test.ts`, `CHANGELOG.md`.
 
-- [ ] **Step 1:** Failing test: with `headersMs` 100 and `totalMs` 1200, a `stream: false` answer whose headers arrive after 300 ms is 200 with the provider's body; one with no headers by 1200 ms is 502, class `timeout`. A `stream: true` request with no headers by 100 ms is still 502.
-- [ ] **Step 2:** `forwardComplete` waits up to `totalMs` for headers and body together. Commit `fix(gateway): wait for slow stream:false answers`.
+- [x] **Step 1:** Failing test: with `headersMs` 100 and `totalMs` 1200, a `stream: false` answer whose headers arrive after 300 ms is 200 with the provider's body; one with no headers by 1200 ms is 502, class `timeout`. A `stream: true` request with no headers by 100 ms is still 502.
+- [x] **Step 2:** `forwardComplete` waits up to `totalMs` for headers and body together. Commit `fix(gateway): wait for slow stream:false answers`.
 
 ### Task 1: Contracts, ADRs, config, mock
 
 Files: ADRs 0026 to 0028 and the status lines of 0008, 0019, 0023; `packages/contracts/src/{codes,config,decide,log}.ts`; `packages/contracts/openapi/{router,gateway}.yaml`; `config/example.yaml`; `scripts/gen-config.ts`, `scripts/gen-keys.ts`; `packages/mock-provider/src/server.ts`.
 
-- [ ] **Step 1:** Failing tests. Config: `adapter` is `openai` or `anthropic`, default `openai`; `effort` only with `anthropic`; an undeclared origin or key variable fails `gen:config` and names the variable (D10). Codes: `UNSUPPORTED_REQUEST` 400 (gateway, passed through), the four idempotency reasons, and the success reason `MOVED_AFTER_FAILURE`; class `account`; headers `x-llm-router-dropped` and `idempotency-key`. Log: event `attempt_failed`; fields `attempt`, `attempts`, `unbilledMicro`, `droppedFields` (names from a fixed list only). ACL: the router user gains `~idem:*` and only the commands Task 5 needs.
-- [ ] **Step 2:** Mock tests: faults `drop-before-headers` and `drop-before-content` (200, a role-only chunk, then a closed connection); `POST /v1/messages` answering in the Claude format, complete and streamed, with `ping` events, 400 when `temperature` or `top_p` is sent or `max_tokens` is missing, and an `overloaded-event` fault (an error event inside a 200 stream).
+- [ ] **Step 1:** Failing tests. Config: `adapter` is `openai` or `anthropic`, default `openai`; `effort` only with `anthropic`; tenant `unsupported_fields` is `drop` (default) or `refuse`; an undeclared origin or key variable fails `gen:config` and names the variable (D10). Codes: `UNSUPPORTED_REQUEST` 400 (gateway, passed through), the five idempotency reasons, and the success reason `MOVED_AFTER_FAILURE`; class `account`; headers `x-llm-router-dropped` and `idempotency-key`. Log: event `attempt_failed`; fields `attempt`, `attempts`, `unbilledMicro`, `droppedFields` (names from a fixed list only). ACL: the router user gains `~idem:*` and only the commands Task 5 needs.
+- [ ] **Step 2:** Mock tests: faults `drop-before-headers` and `drop-before-content` (200, a role-only chunk, then a closed connection); `POST /v1/messages` answering in the Claude format, complete and streamed, with `ping` events and an optional long thinking block, 400 when `temperature` or `top_p` is sent or `max_tokens` is missing, and an `overloaded-event` fault (an error event inside a 200 stream).
 - [ ] **Step 3:** Implement; write the ADRs. Commit `feat(contracts): provider gateway contracts; ADRs 0026 to 0028`.
 
 ### Task 2: Adapters in the gateway
@@ -152,15 +169,16 @@ type Adapter = {
 };
 ```
 
-- [ ] **Step 1:** Failing tests: 401, 402, 403 and 404 give class `account`, 400 and 422 `client`, 429 `rate`, 500 and 529 `server`; the router treats `UNSUPPORTED_REQUEST` as never sent to a provider (cost 0, no retry, no breaker count) and passes `x-llm-router-dropped` to the client. The existing gateway tests pass unchanged for `openai`, byte for byte.
+- [ ] **Step 1:** Failing tests: 401, 402, 403 and 404 give class `account`, 400 and 422 `client`, 429 `rate`, 500 and 529 `server`; the router treats `UNSUPPORTED_REQUEST` as never sent to a provider (cost 0, no retry, no breaker count) and passes `x-llm-router-dropped` to the client, for the serving attempt only. For a tenant that refuses unsupported fields the router tells the gateway so in an internal header; if that refusal meets a move, the client gets the original 502. The existing gateway tests pass unchanged for `openai`, byte for byte.
 - [ ] **Step 2:** Move the URL, headers and body of `forward.ts` into the `openai` adapter; `forward` keeps deadlines, failure classes and logging. Commit `refactor(gateway): one adapter per provider protocol`.
 
 ### Task 3: Claude adapter
 
 Files: create `apps/gateway/src/adapters/anthropic.ts` and its test; `tests/spin-smoke/gateway.test.ts`.
 
-- [ ] **Step 1:** Failing tests, one per row of the mapping table; a stream split at every byte gives the same chunks as one unsplit; `ping`, thinking and unknown events produce nothing; an error event gives our error event without the provider's text; an end without `message_stop` is an error; usage from `message_start` and the last `message_delta` becomes one usage chunk before `[DONE]`; the key is refused over plain http to another host.
-- [ ] **Step 2:** Implement; Spin smoke test through the mock's `/v1/messages`, complete and streamed. Commit `feat(gateway): Claude Messages adapter`.
+- [ ] **Step 1:** Failing tests, one per row of the mapping table; a stream split at every byte gives the same chunks as one unsplit; the first block start of any type gives one `: started`, a `ping` gives `: ping`, and thinking text and unknown events produce nothing; an error event gives our error event without the provider's text; an end without `message_stop` is an error; usage from `message_start` and the last `message_delta` becomes one usage chunk before `[DONE]`; the key is refused over plain http to another host.
+- [ ] **Step 2:** Implement; Spin smoke test through the mock's `/v1/messages`, complete and streamed.
+- [ ] **Step 3:** The real provider run, if D11 is approved, before this task merges: complete, streamed, each stop reason we can cause (not a refusal), a wrong key, usage against the provider's own count, whether thinking uses up `max_tokens`, and one long-thinking stream with the time to its first block, its pings and its first text. Record results without text or account details; keep the event shapes, with invented text, as test fixtures. Commit `feat(gateway): Claude Messages adapter`.
 
 ### Task 4: Retries in the router
 
@@ -175,14 +193,14 @@ function nextAttempt(failed: readonly FailedAttempt[], elapsedMs: number, window
 
 - [ ] **Step 1:** Failing tests of `nextAttempt`, one per row of the retry table, plus: a probe is never `same`; nothing at or after `windowMs`; `stop` after three calls.
 - [ ] **Step 2:** Failing tests of the hold (D8): a role-only chunk is held; first content releases everything in order, byte for byte; over 64 KiB releases; an end, error or timeout before content gives no client bytes.
-- [ ] **Step 3:** Failing handler tests: retry and move each answer 200 with only the serving tier's text, and a move names the new tier and `MOVED_AFTER_FAILURE`; a full, open or costlier tier is not used, and then the client gets the original 502; the slot ends on no tier; one reserve and one settle, at the serving tier's price; nothing started: settled at 0 (D4), tokens refunded except after a timeout, so slow requests cannot be repeated free of the token limit; after first content, one provider call and an error event; `stream: false` with a body cut short after headers is not retried; the 600 s limit ends a stream that only pings.
+- [ ] **Step 3:** Failing handler tests: retry and move each answer 200 with only the serving tier's text, and a move names the new tier and `MOVED_AFTER_FAILURE`; a full, open or costlier tier is not used, and then the client gets the original 502; the slot ends on no tier; one reserve and one settle, one test per row of "Who pays"; tokens refunded only when the charge is 0 and no attempt timed out; a two-minute thinking block is served; after first content, one provider call and an error event; `stream: false` with a body cut short after headers is not retried; the 600 s limit, counted from arrival, ends a stream that only pings.
 - [ ] **Step 4:** Implement. Each attempt is signed anew (ADR 0016). Commit `feat(router): retry before the answer starts`.
 
 ### Task 5: Idempotency keys
 
 Files: create `packages/quota/src/idempotency.ts` and its Redis test; modify `apps/router/src/handler.ts`.
 
-- [ ] **Step 1:** Failing Redis tests: of 50 simultaneous claims one wins; each row of the table; only the owner's slot id can finish or free a claim; an abandoned claim expires at the hold time. Router tests: no header, no extra store call; the key and its hash never appear in a log.
+- [ ] **Step 1:** Failing Redis tests: of 50 simultaneous claims one wins; each row of the table; only the owner's slot id can finish or free a claim; an abandoned claim turns into `IDEMPOTENCY_UNKNOWN`. Router tests: `answered` is written before the first byte; no header, no extra store call; the key and its hash never appear in a log.
 - [ ] **Step 2:** Implement `claim`, `answered` and `free`, one script each. Commit `feat(router): idempotency keys`.
 
 ### Task 6: Metrics and exit proof
@@ -196,8 +214,7 @@ Files: `deploy/local/` metrics config, `tests/integration/provider.test.ts`, `do
 ### Task 7: SLO, real provider, gates, release
 
 - [ ] **Step 1:** Load on the test machine (needs the owner's go-ahead), M6 and M7 builds alternated: priced, free, tier down, and with an idempotency key; results in `docs/results/m7-baseline.md`. Also report the client's wait when a tier is killed under load.
-- [ ] **Step 2:** The real provider run, if D11 is approved: complete, streamed, each stop reason we can cause, a wrong key, usage against the provider's own count. Record results without text or account details.
-- [ ] **Step 3:** Gate table; changelog (changed: who pays for failures, headers now arrive with the first content); READMEs; the owner releases `v0.7.0`.
+- [ ] **Step 2:** Gate table; changelog (changed: who pays for failures, headers now arrive with the first content); READMEs; the owner releases `v0.7.0`.
 
 ## Not in this milestone
 
@@ -206,3 +223,4 @@ Tool calls, images and other request fields; prompt caching settings; provider `
 ## Changes
 
 - Revision 1: first draft.
+- Revision 2: Task 0 done. After the review: a tenant pays the reserved amount when an answer times out late (D4); a thinking model counts as started (D8); the stream limit runs from arrival (D9); an abandoned idempotency key stays closed for 24 h (D5); a tenant can refuse unsupported fields (D6); the real provider run moves into Task 3 (D11).
