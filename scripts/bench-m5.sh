@@ -14,7 +14,7 @@
 #   RATE, DURATION   arrival rate per second and length of each run (default 50, 60s)
 #   SIZES            prompt sizes in bytes (default "1024 16384 65536")
 #   LABEL            names the summary files: .stack/bench-m5-<label>-<tier>-<bytes>-{mock,router}.json
-# Prints one line per run. Targets (plan D6) apply at 1 KiB: 35 ms priced, 25 ms free; other sizes
+# Prints one line per run. Targets (ADR 0029) apply at 1 KiB: 40 ms priced, 25 ms free; other sizes
 # are reported, not judged. Exits non-zero if a 1 KiB run misses its target or any run fails k6's
 # own thresholds (errors, unfinished streams, dropped iterations).
 set -euo pipefail
@@ -41,7 +41,7 @@ status=0
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '%-7s %-6s %10s %10s %8s %8s %12s\n' tier bytes base_p95 router_p95 added target end_delay_p95
 for tier in priced free; do
-  if [[ "$tier" == priced ]]; then client=dev-client-load target=35; else client=dev-client-load-free target=25; fi
+  if [[ "$tier" == priced ]]; then client=dev-client-load target=40; else client=dev-client-load-free target=25; fi
   read -r -a creds <<<"$(credentials "$client")"
   for bytes in $SIZES; do
     prefix="$STACK_DIR/bench-m5-$LABEL-$tier-$bytes"

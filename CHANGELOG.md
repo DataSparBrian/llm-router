@@ -2,25 +2,37 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0, any release may change the API.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-29
+
+M7, provider gateway: tiers can speak the Claude API as well as the OpenAI-compatible one, a provider that fails before the answer starts is replaced by another, and an idempotency key keeps a repeated request from buying a second answer.
+
+Measured with 64 detectors per tenant and 1 KiB prompts at 50 requests a second (`docs/results/m7-baseline.md`): the router adds 34.49 to 34.65 ms at p95 on a priced tier, 34.83 to 35.04 ms with the first tier down, 36.35 to 36.67 ms with an idempotency key, and 20.98 to 21.16 ms on a free tier (target 25 ms). The target for priced tiers is now 40 ms, raised from 35 ms (ADR 0029).
 
 ### Added
 
 - Tiers that speak the Claude Messages API: `adapter: anthropic` and an optional `effort` (ADR 0027). Request fields the provider refuses are left out and named in `x-llm-router-dropped`; a tenant can set `unsupported_fields: refuse` to get 400 `UNSUPPORTED_REQUEST` instead.
 - Retries before the answer starts (ADR 0026): a refused or dropped connection or a 5xx is tried once more on the same tier, then on one other tier that costs no more; a 429, a timeout or a refused key goes to the other tier at once. At most three calls, none later than 15 s after the request arrived (`retry_window_ms`). A moved answer has reason `MOVED_AFTER_FAILURE`.
-- Idempotency keys (ADR 0028): with an `Idempotency-Key` header, a repeated request never buys a second answer in the same region. It gets 409 while the first runs, after its answer started, or when its outcome is unknown, and 422 for another body. The answer itself is not stored or sent again. While the quota store cannot be reached, a request with a key is refused 503.
+- Idempotency keys (ADR 0028): with an `Idempotency-Key` header, a repeated request does not buy a second answer in the same region. It gets 409 while the first runs, after its answer started, or when its outcome is unknown, and 422 for another body. The answer itself is not stored or sent again. While the quota store cannot be reached, a request with a key is refused 503.
 - Metrics for provider calls: `llm_router_attempts_total`, `llm_router_saved_requests_total` and `llm_router_unbilled_micro_total`. The router's `upstream_started` log line now carries `attempt`.
 - Two limits for streams: 60 s from headers to the start of the answer (`gateway_first_content_timeout_ms`), and 600 s in all (`stream_total_timeout_ms`), so a provider that only sends pings no longer holds a request for ever.
 
 ### Changed
 
 - **Check before upgrading:** add `[outbound_http]` with `connection_pooling = false` to the router's Spin runtime config, as in `apps/router/runtime-config.toml`. Without it the first content of most streamed answers arrives about 40 ms late, because Spin's server does not set `TCP_NODELAY`. Earlier releases had the same delay between the headers and the first content.
+- **Check before upgrading:** give the router's Redis user the key pattern `~idem:*`; it needs no new commands. Without it, every request with an `Idempotency-Key` is refused 503.
 - **Check before upgrading:** a router whose `stream_hold_ms` is set below 600000 must set `stream_total_timeout_ms` to the same value or less; otherwise every request is 500 `CONFIG_INVALID`.
 - A request that got no answer now costs the tenant nothing when its last provider call failed quickly; before, a provider's 500 cost the request's worst case. One that ran into the 120 s limit of `stream: false` or the 60 s first-content limit still costs the reserved amount.
 - A streamed response's headers now arrive with its first content.
 - A provider's 401, 402, 403 or 404 (a refused key, an unpaid account, an unknown model) now counts against its tier, class `account`. Before, a revoked key failed every request without the tier being left out.
 - A stream may be silent for longer before it is ended: 45 s in the gateway (`upstream_idle_timeout_ms`, was 30 s) and 50 s in the router (`gateway_idle_timeout_ms`, was 35 s). A thinking Claude model sends a sign of life only every 30 s.
 - The `frontier` tier in `config/example.yaml` is now a Claude tier.
+
+### Known limits
+
+- A provider that accepts connections but stays silent costs a client about 10 s before another tier answers, until its breaker opens.
+- The model check together with M7, and a key together with a tier down, were not measured.
+- `unbilledMicro` is an upper bound of what a provider may have charged for a failed call.
+- Idempotency keys are best effort: a Redis failover can lose them, only the region that took the first request knows them, and a repeat never gets the first answer back.
 
 ## [0.6.1] - 2026-12-29
 

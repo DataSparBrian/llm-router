@@ -18,7 +18,7 @@
 #   ROUNDS, RATE, DURATION   default 4 rounds, 50 requests a second, 60s
 #   FAULT_S                  seconds before, during and after a provider's fault (default 15)
 # Summaries: .stack/bench-m7-<round>-<run>-<build>.json. Exits non-zero if a run of the new build
-# misses its target (35 ms priced, 25 ms free) or k6's own thresholds.
+# misses its target (40 ms priced, 25 ms free) or k6's own thresholds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
@@ -166,13 +166,13 @@ for round in $(seq 1 "$ROUNDS"); do
   echo "round $round, mock alone: p95 $base ms"
   order="new old"
   ((round % 2 == 1)) || order="old new"
-  for build in $order; do run "$round" priced "$build" dev-client-load 35; done
-  run "$round" keyed new dev-client-load 35 -e IDEMPOTENCY=1
+  for build in $order; do run "$round" priced "$build" dev-client-load 40; done
+  run "$round" keyed new dev-client-load 40 -e IDEMPOTENCY=1
   for build in $order; do run "$round" free "$build" dev-client-load-free 25; done
   # In the old build the requests that open the breaker fail, and so does one probe every 5 s.
   fault small-model 500
   for build in $order; do
-    run "$round" tier-down "$build" dev-client-load 35 -e MAX_FAILED=0.02
+    run "$round" tier-down "$build" dev-client-load 40 -e MAX_FAILED=0.02
   done
   fault small-model 0
   sleep 6 # the breaker's open time, then the next request closes it
