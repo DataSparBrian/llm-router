@@ -225,6 +225,6 @@ await run("small limit, much thinking", { messages: PUZZLE, max_tokens: 200 }, {
 await run(
   "long thinking, streamed",
   { messages: PUZZLE, max_tokens: 24_000, stream: true },
-  { effort: "high" },
+  { effort: "max" },
 );
 say("total", { requests, maxTokensAsked: outputTokens });

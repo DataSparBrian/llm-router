@@ -317,6 +317,50 @@ describe("a Claude stream", () => {
     expect(text).toBe(OK_TRANSLATED);
   });
 
+  // The event shapes of the real run (docs/results/m7-claude-check.md), with invented text.
+  it("reads the real API's events, with the fields the adapter does not use", async () => {
+    const usage = {
+      input_tokens: 25,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+      output_tokens: 8,
+      service_tier: "standard",
+    };
+    const message = { id: "msg_1", type: "message", role: "assistant", model: "m", content: [] };
+    const { text } = await streamed([
+      claudeEvent("message_start", {
+        message: { ...message, container: null, stop_reason: null, stop_details: null, usage },
+      }),
+      claudeEvent("content_block_start", {
+        index: 0,
+        content_block: { type: "thinking", thinking: "", signature: "" },
+      }),
+      claudeEvent("ping"),
+      claudeEvent("content_block_delta", {
+        index: 0,
+        delta: { type: "thinking_delta", thinking: "HIDDEN" },
+      }),
+      claudeEvent("content_block_delta", {
+        index: 0,
+        delta: { type: "signature_delta", signature: "HIDDEN" },
+      }),
+      claudeEvent("content_block_stop", { index: 0 }),
+      claudeEvent("content_block_start", { index: 1, content_block: { type: "text", text: "" } }),
+      textDelta("Bonjour", 1),
+      claudeEvent("content_block_stop", { index: 1 }),
+      claudeEvent("message_delta", {
+        delta: { stop_reason: "end_turn", stop_sequence: null, stop_details: null },
+        usage: { ...usage, output_tokens: 94, output_tokens_details: { thinking_tokens: 87 } },
+      }),
+      STOP,
+    ]);
+    expect(text).not.toContain("HIDDEN");
+    expect(text).toContain('"content":"Bonjour"');
+    expect(text).toContain('"finish_reason":"stop"');
+    expect(text).toContain('"prompt_tokens":25,"completion_tokens":94');
+  });
+
   it("counts output from the last message_delta, which is cumulative", async () => {
     const { text } = await streamed([
       START,

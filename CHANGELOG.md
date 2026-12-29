@@ -11,6 +11,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 ### Changed
 
 - A provider's 401, 402, 403 or 404 (a refused key, an unpaid account, an unknown model) now counts against its tier, class `account`. Before, a revoked key failed every request without the tier being left out.
+- A stream may be silent for longer before it is ended: 45 s in the gateway (`upstream_idle_timeout_ms`, was 30 s) and 50 s in the router (`gateway_idle_timeout_ms`, was 35 s). A thinking Claude model sends a sign of life only every 30 s.
 - The `frontier` tier in `config/example.yaml` is now a Claude tier.
 
 ## [0.6.1] - 2026-12-29

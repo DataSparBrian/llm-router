@@ -42,7 +42,7 @@ A tier with `adapter: anthropic` speaks the Claude Messages API (ADR 0027). Clie
 - System messages are joined and sent first, wherever they were in the conversation.
 - A model that thinks spends part of the output limit on thinking, which is never shown. With a small limit the answer can be cut short, or empty, with `finish_reason: length`. Set `effort: low` on the tier, or a higher `max_tokens`.
 
-`node scripts/claude-check.ts <model> < key` tries the adapter against the real API: 18 requests, under 0.01 USD at the smallest model's list price. It is never run in CI.
+`node scripts/claude-check.ts <model> < key` tries the adapter against the real API: 18 requests, under 0.02 USD at the smallest model's list price. Last results: [docs/results/m7-claude-check.md](docs/results/m7-claude-check.md). It is never run in CI.
 
 ## Quick start
 

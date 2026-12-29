@@ -176,9 +176,11 @@ type Adapter = {
 
 Files: create `apps/gateway/src/adapters/anthropic.ts` and its test; `tests/spin-smoke/gateway.test.ts`.
 
-- [ ] **Step 1:** Failing tests, one per row of the mapping table; a stream split at every byte gives the same chunks as one unsplit; the first block start of any type gives one `: started`, a `ping` gives `: ping`, and thinking text and unknown events produce nothing; an error event gives our error event without the provider's text; an end without `message_stop` is an error; usage from `message_start` and the last `message_delta` becomes one usage chunk before `[DONE]`; the key is refused over plain http to another host.
-- [ ] **Step 2:** Implement; Spin smoke test through the mock's `/v1/messages`, complete and streamed.
-- [ ] **Step 3:** The real provider run, if D11 is approved, before this task merges: complete, streamed, each stop reason we can cause (not a refusal), a wrong key, usage against the provider's own count, whether thinking uses up `max_tokens`, and one long-thinking stream with the time to its first block, its pings and its first text. Record results without text or account details; keep the event shapes, with invented text, as test fixtures. Commit `feat(gateway): Claude Messages adapter`.
+- [x] **Step 1:** Failing tests, one per row of the mapping table; a stream split at every byte gives the same chunks as one unsplit; the first block start of any type gives one `: started`, a `ping` gives `: ping`, and thinking text and unknown events produce nothing; an error event gives our error event without the provider's text; an end without `message_stop` is an error; usage from `message_start` and the last `message_delta` becomes one usage chunk before `[DONE]`; the key is refused over plain http to another host.
+- [x] **Step 2:** Implement; Spin smoke test through the mock's `/v1/messages`, complete and streamed.
+- [x] **Step 3:** The real provider run, if D11 is approved, before this task merges: complete, streamed, each stop reason we can cause (not a refusal), a wrong key, usage against the provider's own count, whether thinking uses up `max_tokens`, and one long-thinking stream with the time to its first block, its pings and its first text. Record results without text or account details; keep the event shapes, with invented text, as test fixtures. Commit `feat(gateway): Claude Messages adapter`.
+
+**As built:** the real run was made on a laptop, not the test machine (owner, 2026-12-29). It raised the idle limits to 45 s in the gateway and 50 s in the router, because a thinking model pings only every 30 s. Results: `docs/results/m7-claude-check.md`.
 
 ### Task 4: Retries in the router
 
