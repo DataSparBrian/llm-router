@@ -49,7 +49,7 @@ function tokenFor(client: string): Promise<string> {
   return pending;
 }
 
-async function send(client: string, lane?: string): Promise<Sent> {
+async function send(client: string, lane?: string, idempotencyKey?: string): Promise<Sent> {
   const requestId = `quota-${randomUUID()}`;
   const started = performance.now();
   const response = await fetch(`${ROUTER}/v1/chat/completions`, {
@@ -59,6 +59,7 @@ async function send(client: string, lane?: string): Promise<Sent> {
       authorization: `Bearer ${await tokenFor(client)}`,
       "x-request-id": requestId,
       ...(lane === undefined ? {} : { "x-llm-router-lane": lane }),
+      ...(idempotencyKey === undefined ? {} : { "idempotency-key": idempotencyKey }),
     },
     body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }] }),
   });
@@ -114,6 +115,28 @@ describe("quotas and lanes (exit proof)", () => {
     expect(wait).toBeGreaterThanOrEqual(1);
     await sleep(wait * 1000 + 200);
     expect((await send("dev-client-burst")).status).toBe(200);
+  }, 40_000);
+
+  it("answers an idempotency key once, frees it after a refusal, and never logs it", async () => {
+    const key = randomUUID();
+    const first = await send("dev-client-std", undefined, key);
+    const second = await send("dev-client-std", undefined, key);
+    expect(first.status).toBe(200);
+    expect(second).toMatchObject({ status: 409, reason: "IDEMPOTENCY_ANSWERED" });
+    expect(events(await linesOf(second.requestId))).not.toContain("upstream_started");
+
+    // dev-tenant-burst's bucket is empty after at most two requests; its refused key works later.
+    let refusedKey = "";
+    let refused: Sent | undefined;
+    for (let i = 0; i < 3 && refused === undefined; i += 1) {
+      refusedKey = randomUUID();
+      const sent = await send("dev-client-burst", undefined, refusedKey);
+      if (sent.status === 429) refused = sent;
+    }
+    expect(refused).toMatchObject({ status: 429, reason: "RATE_LIMITED" });
+    await sleep(Number(refused?.retryAfter) * 1000 + 200);
+    expect((await send("dev-client-burst", undefined, refusedKey)).status).toBe(200);
+    expect(JSON.stringify(logLines("router"))).not.toContain(key);
   }, 40_000);
 
   it("runs untagged and unentitled requests in Standard, and an entitled Priority request in Priority", async () => {

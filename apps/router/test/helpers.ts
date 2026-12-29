@@ -6,6 +6,7 @@ import { stringify, parse } from "yaml";
 import { DEFAULT_LANE_SHARES, createLogger } from "@llm-router/contracts";
 import type { RedisConn, RedisParameter, RedisResult } from "@llm-router/quota/admit";
 import { MOVE_SCRIPT, PLACE_SCRIPT, RELEASE_SCRIPT } from "@llm-router/quota/script";
+import { ANSWERED_SCRIPT, CLAIM_SCRIPT, FREE_SCRIPT } from "@llm-router/quota/idempotency";
 import { createBreaker } from "@llm-router/spin-support/breaker";
 import type { LedgerFailure, ReserveRequest, ReserveResponse } from "@llm-router/contracts";
 import { compileDetectors } from "@llm-router/detect/detectors";
@@ -41,7 +42,8 @@ export function unvalidatedRouterConfig(overrides: Partial<RouterConfig>): Route
 }
 
 // A stand-in for the quota proxy: records every call, answers admissions with admitReply
-// (or throws it), placements with placeReply, slot moves with moveReply, and releases with 1.
+// (or throws it), placements with placeReply, slot moves with moveReply, releases with 1, and the
+// idempotency scripts with their own replies. `order` names every call in turn.
 const int = (n: number): RedisResult => ({ tag: "int64", val: BigInt(n) });
 const decode = (p: RedisParameter | undefined) =>
   p?.tag === "binary" ? new TextDecoder().decode(p.val) : String(p?.val);
@@ -56,6 +58,13 @@ export class FakeRedis {
   // { code, tier, pin, pinned, moved, cheaper had room, full }: placed on the first candidate, no pin.
   placeReply: number[] | Error = [1, 1, 0, 0, 0, 0, 0];
   moveReply: number[] | Error = [1];
+  claims: string[][] = [];
+  answered: string[][] = [];
+  frees: string[][] = [];
+  claimReply: number[] | Error = [1];
+  answeredReply: number[] | Error = [1];
+  freeReply: number[] | Error = [1];
+  order: string[] = [];
   openError: Error | undefined;
 
   open = (url: string): RedisConn => {
@@ -65,21 +74,27 @@ export class FakeRedis {
       execute: (_command, args) => {
         const decoded = args.map(decode);
         if (decoded[0] === RELEASE_SCRIPT) {
+          this.order.push("release");
           this.releases.push(decoded.slice(2));
           return [int(1)];
         }
-        const [calls, reply] =
-          decoded[0] === PLACE_SCRIPT
-            ? [this.places, this.placeReply]
-            : decoded[0] === MOVE_SCRIPT
-              ? [this.moves, this.moveReply]
-              : [this.admits, this.admitReply];
+        const [name, calls, reply] = this.script(decoded[0]);
+        this.order.push(name);
         calls.push(decoded.slice(1));
         if (reply instanceof Error) throw reply;
         return reply.map(int);
       },
     };
   };
+
+  private script(script: string | undefined): [string, string[][], number[] | Error] {
+    if (script === PLACE_SCRIPT) return ["place", this.places, this.placeReply];
+    if (script === MOVE_SCRIPT) return ["move", this.moves, this.moveReply];
+    if (script === CLAIM_SCRIPT) return ["claim", this.claims, this.claimReply];
+    if (script === ANSWERED_SCRIPT) return ["answered", this.answered, this.answeredReply];
+    if (script === FREE_SCRIPT) return ["free", this.frees, this.freeReply];
+    return ["admit", this.admits, this.admitReply];
+  }
 }
 
 export function quotaDeps(redis = new FakeRedis(), store = new MemoryStore()): QuotaDeps {

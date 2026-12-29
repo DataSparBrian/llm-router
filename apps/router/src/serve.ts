@@ -61,6 +61,8 @@ export type ServeDeps = GatewayDeps & {
   // Moves the request's slot to a tier; undefined when that tier cannot take it after all.
   moveTo: (tier: string) => { probe: boolean } | undefined;
   worstCaseMicro: (tier: string) => number;
+  // Called once when an answer has started, before the client is sent anything of it.
+  onAnswerStarted: () => void;
   // Called once when the request is over, and awaited: before an error or a complete answer is
   // returned, or, for a stream, after its last event is enqueued and before the stream closes.
   // Settles the reservation and releases the quota slot (ADR 0018, ADR 0019).
@@ -330,6 +332,7 @@ export async function serve(input: ServeInput, deps: ServeDeps): Promise<Respons
       deps,
     );
     if (result.outcome !== "not_started") {
+      deps.onAnswerStarted();
       deps.onGatewayAnswer(result.answer, tier, probe);
       return relay(input, deps, { ...current, forwarded: true }, result);
     }

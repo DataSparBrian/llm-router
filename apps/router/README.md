@@ -65,6 +65,20 @@ Two defaults that tenants should know:
 - **A request without an output limit is capped at 1,024 tokens** (`router.quotas.default_output_tokens`): the router sets that limit on the request it forwards and charges it against the tenant's tokens per minute. A client that needs longer answers sets `max_tokens` (or `max_completion_tokens`) itself.
 - **429 and 503 refusals carry `Retry-After` and are safe to retry.** A client library that honours `Retry-After` waits that long instead of its own backoff, whatever the status code; 429 means the tenant's own limit, 503 `LOAD_SHED` means the site, or the tier chosen for the request, is full.
 
+## Idempotency keys
+
+A client that sends `Idempotency-Key` (1 to 64 characters of `[A-Za-z0-9._-]`, else 400) gets at most one started answer for that key in this region (ADR 0028). The key is claimed in the quota store after the body is read and before admission, for 90 s (`stream: true`) or 150 s, and marked answered just before the first byte.
+
+| A repeat of the key arrives | Reply |
+| --- | --- |
+| while the first request runs | 409 `IDEMPOTENCY_IN_PROGRESS`, `Retry-After: 5` |
+| after its answer started, also if it broke off | 409 `IDEMPOTENCY_ANSWERED`, for 24 h |
+| after its claim ran out without a result | 409 `IDEMPOTENCY_UNKNOWN`, for 24 h |
+| with another body (compared byte for byte) | 422 `IDEMPOTENCY_KEY_REUSED` |
+| after it was refused or failed before an answer | the request runs normally |
+
+The answer is not stored: a client that lost it needs a new key, and pays again. If the store cannot answer, a request with a key is refused 503 `IDEMPOTENCY_UNAVAILABLE` in every lane. The two claim times are fixed and fit the default timeouts; with longer ones, a slow first request can already show as `IDEMPOTENCY_UNKNOWN`, but never runs twice.
+
 ## Tier choice
 
 `decide` narrows and orders the tiers in this order (ADRs 0023 to 0025); no step adds one:

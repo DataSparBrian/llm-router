@@ -7,6 +7,7 @@ import {
   DEFAULT_LANE_SHARES,
   MAX_AUTHORIZATION_BYTES,
   errorResponse,
+  isIdempotencyKey,
   isValidRequestId,
   laneSharesProblem,
   parseTierCapacity,
@@ -32,6 +33,7 @@ import { refundTokens, release, type RedisConn } from "@llm-router/quota/admit";
 import { createKeyCache, parseIssuerOrigin } from "./keys.ts";
 import { ledgerClient } from "./ledger.ts";
 import { moveToTier } from "./capacity.ts";
+import { claimKey, type HeldKey } from "./idempotency.ts";
 import type { AssertionSigning, GatewayAnswer, Timeouts } from "./gateway-call.ts";
 import { runPipeline, type QuotaDeps, type RequestContext } from "./pipeline.ts";
 import { serve, type RequestEnd } from "./serve.ts";
@@ -286,7 +288,7 @@ async function readChatRequest(request: Request) {
     return "INVALID_REQUEST";
   }
   const parsed = ChatRequestSchema.safeParse(value);
-  return parsed.success ? parsed.data : "INVALID_REQUEST";
+  return parsed.success ? { chat: parsed.data, text: body.text } : "INVALID_REQUEST";
 }
 
 type Authenticated =
@@ -402,8 +404,13 @@ async function handleChat(
     jti: auth.claims.jti,
   };
 
-  const body = await readChatRequest(request);
-  if (typeof body === "string") return reject(scope, deps, body, {}, who);
+  const received = await readChatRequest(request);
+  if (typeof received === "string") return reject(scope, deps, received, {}, who);
+  const body = received.chat;
+  const clientKey = request.headers.get(HEADER.idempotencyKey);
+  if (clientKey !== null && !isIdempotencyKey(clientKey)) {
+    return reject(scope, deps, "INVALID_REQUEST", {}, who);
+  }
 
   const quota = settings.quota;
   // One connection to the quota proxy per request, shared by admission and release: Spin keeps it
@@ -469,6 +476,22 @@ async function handleChat(
     log: deps.log,
     monotonicMs: deps.monotonicMs,
   };
+  let heldKey: HeldKey | undefined; // only when the client sent an idempotency key (ADR 0028)
+  if (clientKey !== null) {
+    const claimed = await claimKey(quotaDeps, {
+      tenant: auth.claims.tenant,
+      clientKey,
+      body: received.text,
+      stream,
+      log: { ...logBase(scope), ...who },
+    });
+    if (!claimed.ok) {
+      const { retryAfterS } = claimed;
+      const retry = retryAfterS === undefined ? {} : { retryAfterS };
+      return reject(scope, deps, claimed.reason, retry, who);
+    }
+    heldKey = claimed.held;
+  }
   const result = await runPipeline(
     STAGES,
     {
@@ -628,6 +651,7 @@ async function handleChat(
     // not hold in-flight capacity (M6 plan Task 0a). The Redis call is synchronous in Spin, so it
     // never overlaps an outbound fetch (ADR 0022).
     releaseSlot(end);
+    heldKey?.finished();
     if (idle) await runModelCheck(end);
   };
   const notForwarded: RequestEnd = {
@@ -696,13 +720,16 @@ async function handleChat(
           otherTiers,
           moveTo,
           worstCaseMicro: worstCase,
+          onAnswerStarted: () => heldKey?.answered(),
           onFinished: finish,
           onGatewayAnswer: recordHealth,
         },
       ),
     );
   } catch (error) {
-    // Whether the gateway was reached is unknown: settle as forwarded (the reserved amount).
+    // Whether the gateway was reached is unknown: settle as forwarded (the reserved amount), and
+    // leave an idempotency key to run out as unknown.
+    heldKey = undefined;
     await finish({ forwarded: true, completed: false, charge: "reserved", timedOut: true });
     throw error;
   }

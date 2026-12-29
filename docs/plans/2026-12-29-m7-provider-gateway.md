@@ -204,8 +204,10 @@ function nextAttempt(failed: readonly FailedAttempt[], elapsedMs: number, window
 
 Files: create `packages/quota/src/idempotency.ts` and its Redis test; modify `apps/router/src/handler.ts`.
 
-- [ ] **Step 1:** Failing Redis tests: of 50 simultaneous claims one wins; each row of the table; only the owner's slot id can finish or free a claim; an abandoned claim turns into `IDEMPOTENCY_UNKNOWN`. Router tests: `answered` is written before the first byte; no header, no extra store call; the key and its hash never appear in a log.
-- [ ] **Step 2:** Implement `claim`, `answered` and `free`, one script each. Commit `feat(router): idempotency keys`.
+- [x] **Step 1:** Failing Redis tests: of 50 simultaneous claims one wins; each row of the table; only the owner's slot id can finish or free a claim; an abandoned claim turns into `IDEMPOTENCY_UNKNOWN`. Router tests: `answered` is written before the first byte; no header, no extra store call; the key and its hash never appear in a log.
+- [x] **Step 2:** Implement `claim`, `answered` and `free`, one script each. Commit `feat(router): idempotency keys`.
+
+As built: the claim's owner is a random id of its own, because the claim comes before admission makes the slot id. A claim call that timed out is freed at once, since the store may have made it. An unexpected router error leaves the claim to run out as unknown. A `stream: false` answer that breaks off after the provider's headers counts as answered, as it is paid for.
 
 ### Task 6: Metrics and exit proof
 

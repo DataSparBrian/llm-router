@@ -38,7 +38,7 @@ end
 `;
 
 // Redis's own clock in ms, as every production script reads it.
-const REDIS_NOW = `
+export const REDIS_NOW = `
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 `;

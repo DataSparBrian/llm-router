@@ -8,6 +8,7 @@
     "./admit": "./src/admit.ts",
     "./errors": "./src/errors.ts",
     "./estimate": "./src/estimate.ts",
+    "./idempotency": "./src/idempotency.ts",
     "./lane": "./src/lane.ts",
     "./script": "./src/script.ts",
     "./tier": "./src/tier.ts"

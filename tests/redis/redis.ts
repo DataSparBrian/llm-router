@@ -18,6 +18,29 @@ export function quotaPasswords(): QuotaPasswords {
   return JSON.parse(readFileSync(file, "utf8")) as QuotaPasswords;
 }
 
+// Runs one command per last argument through the proxy, all at the same time, and returns their
+// one-line replies in no particular order. One shell in the container starts them together.
+export function viaProxyAtOnce(args: readonly string[], lastArgs: readonly string[]): string[] {
+  const script = `
+count=$1; shift
+for i in $(seq "$count"); do last="$last $1"; shift; done
+for one in $last; do redis-cli --no-auth-warning -h proxy -p 6380 "$@" "$one" & done
+wait`;
+  const result = spawnSync(
+    "docker",
+    [
+      ...["compose", "-f", COMPOSE, "exec", "-T", "-e", "REDISCLI_AUTH", "redis"],
+      ...["sh", "-c", script, "sh", String(lastArgs.length), ...lastArgs, ...args],
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, REDISCLI_AUTH: quotaPasswords().proxy },
+      timeout: 30_000,
+    },
+  );
+  return result.stdout.trim().split("\n");
+}
+
 export type CliResult = { output: string; status: number | null };
 
 // Where redis-cli connects from inside the redis container.
