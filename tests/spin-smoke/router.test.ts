@@ -229,6 +229,16 @@ describe("router in front of the gateway under Spin", () => {
     expect(calls[0]?.body.reservationKey).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  // On a reused connection a Spin server's second small write waits for an acknowledgement, which
+  // held back the first event of an answer by about 40 ms (M7 Task 7; runtime-config.toml).
+  it("opens a new connection for each outbound call", async () => {
+    const connections = ledger.connections();
+    const calls = ledger.calls.length;
+    for (let i = 0; i < 2; i += 1) await (await chat({ stream: true })).text();
+    expect(ledger.calls.length - calls).toBe(4); // a reserve and a settle each
+    expect(ledger.connections() - connections).toBe(4);
+  });
+
   it("refuses a paid request 503 BUDGET_UNAVAILABLE when the ledger is unreachable", async () => {
     const started = Date.now();
     const response = await chat({ stream: false }, noLedger.url);

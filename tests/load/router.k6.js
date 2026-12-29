@@ -22,6 +22,7 @@
 // -e PROMPT_BYTES=<n> sends a prompt of n bytes of ordinary prose instead of "load test" (M5: the
 // router scans it). The summary also prints the time to the end of the answer (http_req_duration),
 // which the model check can delay (ADR 0022).
+// -e IDEMPOTENCY=1 gives every request an idempotency key of its own (M7, ADR 0028).
 import http from "k6/http";
 import encoding from "k6/encoding";
 import { check } from "k6";
@@ -96,8 +97,14 @@ export function setup() {
   return { headers };
 }
 
+// Unique in a run by user and iteration, and between runs by the time.
+function idempotencyKey() {
+  return { "idempotency-key": `load-${String(Date.now())}-${String(__VU)}-${String(__ITER)}` };
+}
+
 export default function (data) {
-  const response = http.post(url, body, { headers: data.headers });
+  const headers = __ENV.IDEMPOTENCY ? { ...data.headers, ...idempotencyKey() } : data.headers;
+  const response = http.post(url, body, { headers });
   check(response, {
     "status 200": (r) => r.status === 200,
     "ends with [DONE]": (r) =>

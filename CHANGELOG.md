@@ -14,6 +14,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Changed
 
+- **Check before upgrading:** add `[outbound_http]` with `connection_pooling = false` to the router's Spin runtime config, as in `apps/router/runtime-config.toml`. Without it the first content of most streamed answers arrives about 40 ms late, because Spin's server does not set `TCP_NODELAY`. Earlier releases had the same delay between the headers and the first content.
 - **Check before upgrading:** a router whose `stream_hold_ms` is set below 600000 must set `stream_total_timeout_ms` to the same value or less; otherwise every request is 500 `CONFIG_INVALID`.
 - A request that got no answer now costs the tenant nothing when its last provider call failed quickly; before, a provider's 500 cost the request's worst case. One that ran into the 120 s limit of `stream: false` or the 60 s first-content limit still costs the reserved amount.
 - A streamed response's headers now arrive with its first content.
