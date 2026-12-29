@@ -4,6 +4,7 @@
 //   node scripts/decide-times.ts <router log file> <since ISO time>
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { logEntries } from "./log-entries.ts";
 
 const CALLS = ["quotaMs", "capacityMs", "ledgerMs"] as const;
 
@@ -14,9 +15,8 @@ export function summariseDecisions(lines: readonly string[], since: string): str
     capacityMs: [],
     ledgerMs: [],
   };
-  for (const line of lines) {
-    if (!line.startsWith("{") || !line.includes('"route_decided"')) continue;
-    const entry = JSON.parse(line) as Record<string, unknown>;
+  for (const entry of logEntries(lines)) {
+    if (entry.event !== "route_decided") continue;
     if (Date.parse(String(entry.time)) < Date.parse(since)) continue;
     const result = String(entry.tier ?? entry.reason);
     results.set(result, (results.get(result) ?? 0) + 1);
