@@ -4,19 +4,13 @@
 // Prints the count, median and p95 of durationMs - modelMs. durationMs is whole milliseconds, so
 // each value can be off by up to 1 ms.
 import { readFileSync } from "node:fs";
+import { logEntries } from "./log-entries.ts";
 
 const [file, since] = process.argv.slice(2);
 if (file === undefined) throw new Error("usage: classifier-slo.ts <log file> [since ISO time]");
 const from = since === undefined ? 0 : Date.parse(since);
 const overheads: number[] = [];
-for (const line of readFileSync(file, "utf8").split("\n")) {
-  if (!line.startsWith("{")) continue;
-  let entry: Record<string, unknown>;
-  try {
-    entry = JSON.parse(line) as Record<string, unknown>;
-  } catch {
-    continue;
-  }
+for (const entry of logEntries(readFileSync(file, "utf8").split("\n"))) {
   if (entry.event !== "request_completed") continue;
   if (typeof entry.durationMs !== "number" || typeof entry.modelMs !== "number") continue;
   if (Date.parse(String(entry.time)) < from) continue;

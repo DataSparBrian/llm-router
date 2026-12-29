@@ -7,6 +7,7 @@
 // rest. Tokens count only requests that completed and whose provider reported usage (tokens_n).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { logEntries } from "./log-entries.ts";
 
 export type ScoreRow = {
   score: number;
@@ -21,15 +22,6 @@ export type ScoreRow = {
 
 type Group = { requests: number; tiers: Record<string, number>; refused: number; tokens: number[] };
 
-function parseLine(line: string): Record<string, unknown> | undefined {
-  if (!line.startsWith("{")) return undefined; // Spin's own output
-  try {
-    return JSON.parse(line) as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
-}
-
 // The value at this share of a sorted list; undefined for an empty one.
 function at(sorted: readonly number[], share: number): number | undefined {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))];
@@ -40,9 +32,8 @@ export function summarise(lines: Iterable<string>): ScoreRow[] {
   const groupOf = new Map<string, Group>(); // by request id
   const tokensOf = new Map<string, number>();
 
-  for (const line of lines) {
-    const entry = parseLine(line);
-    if (entry === undefined || typeof entry.requestId !== "string") continue;
+  for (const entry of logEntries(lines)) {
+    if (typeof entry.requestId !== "string") continue;
     if (entry.event === "request_completed" && typeof entry.outputTokens === "number") {
       tokensOf.set(entry.requestId, entry.outputTokens);
     }
