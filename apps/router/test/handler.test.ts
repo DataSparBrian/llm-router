@@ -349,12 +349,24 @@ describe("calling the gateway", () => {
     await expectError(await handleRequest(chat(VALID), deps), 502, "UPSTREAM_ERROR");
   });
 
+  it("passes the gateway's 400 UNSUPPORTED_REQUEST through, without the gateway's body", async () => {
+    for (const stream of [true, false]) {
+      const { deps, calls } = setup({
+        respond: () => Promise.resolve(gatewayError(400, "UNSUPPORTED_REQUEST")),
+      });
+      const response = await handleRequest(chat({ ...VALID, stream }), deps);
+      await expectError(response, 400, "UNSUPPORTED_REQUEST");
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   it("maps every other gateway failure to 502 GATEWAY_ERROR", async () => {
     const answers = [
       () => gatewayError(404, "UNKNOWN_TIER"),
       () => gatewayError(400, "INVALID_REQUEST"),
       () => gatewayError(500, "CONFIG_INVALID"),
       () => gatewayError(502, "SOMETHING_ELSE"),
+      () => gatewayError(502, "UNSUPPORTED_REQUEST"), // not the status that reason has
       () => Response.json({ not: "a stream" }),
     ];
     for (const answer of answers) {
@@ -367,6 +379,58 @@ describe("calling the gateway", () => {
       502,
       "GATEWAY_ERROR",
     );
+  });
+});
+
+describe("fields the provider refuses (ADR 0027)", () => {
+  const answer = (stream: boolean, headers: Record<string, string>) => {
+    const response = stream ? gatewaySse() : Response.json({ choices: [] });
+    for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+    return Promise.resolve(response);
+  };
+
+  it("names the dropped fields to the client and in the log, known names only", async () => {
+    for (const stream of [true, false]) {
+      const { deps, events } = setup({
+        respond: () => answer(stream, { "x-llm-router-dropped": `temperature,${PROMPT},user` }),
+      });
+      const response = await handleRequest(chat({ ...VALID, stream }), deps);
+      await readText(response.body);
+      expect(response.headers.get("x-llm-router-dropped")).toBe("temperature,user");
+      expect(events().at(-1)).toMatchObject({
+        event: "request_completed",
+        droppedFields: ["temperature", "user"],
+      });
+    }
+  });
+
+  it("sends no header when nothing was dropped, or when the answer failed", async () => {
+    const plain = setup();
+    const served = await handleRequest(chat(VALID), plain.deps);
+    await readText(served.body);
+    expect(served.headers.has("x-llm-router-dropped")).toBe(false);
+    expect(plain.events().at(-1)).not.toHaveProperty("droppedFields");
+
+    const failedAnswer = gatewayError(502, "UPSTREAM_ERROR");
+    failedAnswer.headers.set("x-llm-router-dropped", "user");
+    const failed = setup({ respond: () => Promise.resolve(failedAnswer) });
+    const response = await handleRequest(chat(VALID), failed.deps);
+    expect(response.headers.has("x-llm-router-dropped")).toBe(false);
+  });
+
+  it("tells the gateway to refuse only for a tenant that asks for it", async () => {
+    const sent = async (rule?: "drop" | "refuse") => {
+      const { deps, calls } = setup({
+        config: routerConfig({
+          tenants: { "tenant-a": rule === undefined ? {} : { unsupported_fields: rule } },
+        }),
+      });
+      await readText((await handleRequest(chat(VALID), deps)).body);
+      return new Headers(calls[0]?.init.headers).get("x-llm-router-unsupported");
+    };
+    expect(await sent("refuse")).toBe("refuse");
+    expect(await sent("drop")).toBeNull();
+    expect(await sent()).toBeNull();
   });
 });
 
@@ -838,6 +902,7 @@ describe("budgets: reserve, settle and refund (M4)", () => {
       () => Promise.reject(new TypeError("connection refused")),
       () => Promise.resolve(gatewayError(404, "UNKNOWN_TIER")),
       () => Promise.resolve(gatewayError(401, "ASSERTION_INVALID")),
+      () => Promise.resolve(gatewayError(400, "UNSUPPORTED_REQUEST")),
     ]) {
       for (const stream of [true, false]) {
         const s = setup({ respond });
@@ -1313,7 +1378,7 @@ describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
   };
 
   it("three counted provider failures open the tier; the next request goes to a tier no costlier", async () => {
-    for (const upstream of ["server", "rate", "connect", "timeout"]) {
+    for (const upstream of ["server", "rate", "connect", "timeout", "account"]) {
       const breakerStore = new MemoryStore();
       let fail = true;
       const s = setup({
@@ -1331,6 +1396,15 @@ describe("tier health from the gateway's answer (M6 plan D2; ADR 0023)", () => {
       // restricted: small, economy. small is open; economy (free) is no costlier.
       expect(tierOf(s), upstream).toEqual(["small", "small", "small", "economy"]);
     }
+  });
+
+  it("a request the provider cannot take never opens a tier", async () => {
+    const s = setup({
+      breakerStore: new MemoryStore(),
+      respond: () => Promise.resolve(gatewayError(400, "UNSUPPORTED_REQUEST")),
+    });
+    for (let i = 0; i < 5; i += 1) expect((await send(s)).status).toBe(400);
+    expect(tierOf(s)).toEqual(["small", "small", "small", "small", "small"]);
   });
 
   it("a client error, or a failure after the provider's headers, never opens a tier", async () => {
