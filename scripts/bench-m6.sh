@@ -17,7 +17,7 @@
 #   TIER_ROOM        the small tier's capacity given to stack-up.sh (default 500)
 #   LABEL            names the summary files: .stack/bench-m6-<label>-<run>.json
 # Prints per run the p95s, and from the router's log where requests went and what each call took
-# (median / p95). Targets: 35 ms priced, 25 ms free; the downgrade is reported, not judged. Exits
+# (median / p95). Targets: 40 ms priced, 25 ms free; the downgrade is reported, not judged. Exits
 # non-zero if a run misses its target or k6's own thresholds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -72,13 +72,13 @@ load mock dev-client-load "http://127.0.0.1:$MOCK_PORT" || status=$?
 base="$(p95 "$STACK_DIR/bench-m6-$LABEL-mock.json")"
 echo "mock alone: p95 $base ms"
 printf '%-12s %10s %8s %8s   %s\n' run router_p95 added target "decisions; calls, median / p95 ms"
-run no-capacity dev-client-load "$ROUTER_PORT" router 35
-run priced dev-client-load "$ROUTER_DECIDE_PORT" router-decide 35
+run no-capacity dev-client-load "$ROUTER_PORT" router 40
+run priced dev-client-load "$ROUTER_DECIDE_PORT" router-decide 40
 run free dev-client-load-free "$ROUTER_DECIDE_PORT" router-decide 25
 
 # The requests that open the breaker fail, and so does one probe every 5 s: under 2% in all.
 fault small-model 500
-run tier-down dev-client-load "$ROUTER_DECIDE_PORT" router-decide 35 -e MAX_FAILED=0.02
+run tier-down dev-client-load "$ROUTER_DECIDE_PORT" router-decide 40 -e MAX_FAILED=0.02
 fault small-model 0
 sleep 6 # the breaker's open time, then the next request closes it
 
@@ -87,7 +87,7 @@ members=()
 expires="$(node -p 'Date.now() + 10 * 60_000')"
 for i in $(seq 1 "$taken"); do members+=("$expires" "bench-$i"); done
 redis_admin ZADD "$SLOTS_KEY" "${members[@]}"
-run nearly-full dev-client-load "$ROUTER_DECIDE_PORT" router-decide 35
+run nearly-full dev-client-load "$ROUTER_DECIDE_PORT" router-decide 40
 redis_admin DEL "$SLOTS_KEY"
 
 granted="$(node scripts/ledger-admin.ts spend dev-tenant-load-down |

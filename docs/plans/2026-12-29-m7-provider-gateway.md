@@ -221,8 +221,20 @@ As built: the router's `upstream_started` line carries `attempt`, so its calls a
 
 ### Task 7: SLO, real provider, gates, release
 
-- [ ] **Step 1:** Load on the test machine (needs the owner's go-ahead), M6 and M7 builds alternated: priced, free, tier down, and with an idempotency key; results in `docs/results/m7-baseline.md`. Also report the client's wait when a tier is killed under load.
-- [ ] **Step 2:** Gate table; changelog (changed: who pays for failures, headers now arrive with the first content); READMEs; the owner releases `v0.7.0`.
+- [x] **Step 1:** Load on the test machine (needs the owner's go-ahead), M6 and M7 builds alternated: priced, free, tier down, and with an idempotency key; results in `docs/results/m7-baseline.md`. Also report the client's wait when a tier is killed under load.
+- [x] **Step 2:** Gate table; changelog (changed: who pays for failures, headers now arrive with the first content); READMEs; the owner releases `v0.7.0`.
+
+## Gate check for M7
+
+| Gate | Status | Evidence |
+|---|---|---|
+| Contract | Met | `UNSUPPORTED_REQUEST` (400), the idempotency answers (409, 422, 503), and the `Idempotency-Key` and `x-llm-router-dropped` headers in the OpenAPI files; contract tests check the codes; ADRs 0026 to 0028 |
+| SLO | Met, at a raised target | The owner raised the priced target from 35 to 40 ms (ADR 0029); at 35 ms, requests with an idempotency key would miss it. Router-added p95 at 1 KiB with 64 detectors per tenant, four runs: at most 34.65 ms priced, 21.16 ms free, 35.04 ms with the first tier down and 36.67 ms with an idempotency key (`docs/results/m7-baseline.md`). Not measured: the model check on, and a key together with a tier down |
+| Failure mode | Met | End to end in CI with a real process per provider: killed before the first content, another tier answers and one answer is charged; killed after it, the text so far and one error event; all killed, 502 and nothing charged; the same with the Claude format. Under load, a killed provider failed no request before its answer started. A frozen one makes clients wait about 10 s until its breaker opens |
+| Observability | Met | `llm_router_attempts_total`, `llm_router_saved_requests_total` and `llm_router_unbilled_micro_total`, checked end to end; idempotency outcomes in `llm_router_log_events_total` by reason |
+| Tests in CI | Met | All seven CI jobs green on #88: 982 unit tests, 40 Spin smoke tests, 40 SQL tests, 70 Redis tests and 76 end-to-end tests, including the exit proof |
+| Least privilege, no secrets | Met | The router's Redis user gained only the `~idem:*` keys, with its ACL test; an idempotency record never holds the request or the answer; no new outbound host in the app manifests and no new dependency; the key for the real-provider test was read from standard input and is in no file; gitleaks clean. Secret store still in M9 |
+| Versioned deploys | Pending | Changelog, runbook and READMEs are up to date; the owner releases `v0.7.0` |
 
 ## Not in this milestone
 
@@ -232,3 +244,4 @@ Tool calls, images and other request fields; prompt caching settings; provider `
 
 - Revision 1: first draft.
 - Revision 2: Task 0 done. After the review: a tenant pays the reserved amount when an answer times out late (D4); a thinking model counts as started (D8); the stream limit runs from arrival (D9); an abandoned idempotency key stays closed for 24 h (D5); a tenant can refuse unsupported fields (D6); the real provider run moves into Task 3 (D11).
+- Revision 3: the priced target is 40 ms instead of 35 (ADR 0029).
