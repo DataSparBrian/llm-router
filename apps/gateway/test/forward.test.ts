@@ -240,7 +240,7 @@ describe("forward", () => {
         expect(upstream(await forward(input("small", { stream }), refused.deps))).toBe("connect");
         const silent = setup({
           respond: () => new Promise<Response>(() => undefined),
-          timeouts: { headersMs: 30 },
+          timeouts: stream ? { headersMs: 30 } : { totalMs: 30 },
         });
         const started = Date.now();
         expect(upstream(await forward(input("small", { stream }), silent.deps))).toBe("timeout");
@@ -284,6 +284,33 @@ describe("forward", () => {
       const request = input("small");
       delete request.body.stream;
       expect((await forward(request, deps)).status).toBe(200);
+    });
+
+    it("waits past headersMs for the headers: a provider sends them with the finished answer", async () => {
+      const { deps } = setup({
+        respond: () =>
+          new Promise<Response>((resolve) => {
+            setTimeout(() => {
+              resolve(Response.json(complete));
+            }, 300);
+          }),
+        timeouts: { headersMs: 100, totalMs: 1200 },
+      });
+      const response = await forward(input("small", { stream: false }), deps);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(complete);
+    });
+
+    it("returns 502 with class timeout when no headers arrive within totalMs", async () => {
+      const { deps } = setup({
+        respond: () => new Promise<Response>(() => undefined),
+        timeouts: { headersMs: 30, totalMs: 200 },
+      });
+      const started = Date.now();
+      const response = await forward(input("small", { stream: false }), deps);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(190);
+      expect(response.headers.get("x-llm-router-upstream")).toBe("timeout");
+      await expectError(response, 502, "UPSTREAM_ERROR");
     });
 
     it("returns 502 UPSTREAM_ERROR for truncated or non-object JSON", async () => {
