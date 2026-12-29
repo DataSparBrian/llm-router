@@ -12,19 +12,6 @@ TARGET_MS=50
 RUNS=3
 # The runs' own latency thresholds are set out of reach, so only errors fail a run.
 UNREACHABLE_MS=600000
-# On failure, count the reasons in the router's log: k6 reports only a share of failed requests.
-# The burst test's 429s and the end-to-end tests' refusals are counted too.
-print_reasons() {
-  local status=$?
-  if [[ "$status" == 0 ]]; then return; fi
-  echo "== failed requests in the router's log, by reason"
-  grep '"request_failed"' "$STACK_DIR/logs/router.log" | grep -o '"reason":"[A-Z_]*"' | sort | uniq -c || true
-  echo "== the last five that were not refused for rate"
-  grep '"request_failed"' "$STACK_DIR/logs/router.log" | grep -v RATE_LIMITED | tail -5 || true
-  echo "== the last five lines from the Spin runtime itself"
-  grep -v '^{' "$STACK_DIR/logs/router.log" | tail -5 || true
-}
-trap print_reasons EXIT
 dirs=()
 for run in $(seq 1 "$RUNS"); do
   echo "== CI load run $run of $RUNS"

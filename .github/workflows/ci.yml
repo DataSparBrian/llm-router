@@ -139,6 +139,8 @@ jobs:
         run: scripts/stack-down.sh
       - if: failure()
         run: docker compose -f deploy/local/compose.yaml logs > .stack/logs/containers.log 2>&1
+      - if: failure()
+        run: scripts/ci-failure-reasons.sh
       - if: always()
         run: docker compose -f deploy/local/compose.yaml down
       - if: failure()
