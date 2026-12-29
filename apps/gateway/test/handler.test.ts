@@ -80,7 +80,7 @@ describe("a tenant that refuses unsupported fields (ADR 0027)", () => {
 
 describe("readTimeouts", () => {
   it("uses the defaults when the variables are unset", () => {
-    expect(readTimeouts(() => null)).toEqual({ headersMs: 10000, idleMs: 30000, totalMs: 120000 });
+    expect(readTimeouts(() => null)).toEqual({ headersMs: 10000, idleMs: 45000, totalMs: 120000 });
   });
 
   it("reads positive whole numbers of milliseconds", () => {

@@ -38,7 +38,8 @@ const NAME = /^[A-Za-z0-9._-]{1,64}$/; // gateway_audience and region
 const encoder = new TextEncoder();
 const TIMEOUT_VARIABLES = {
   headersMs: { name: "upstream_headers_timeout_ms", fallback: 10_000 },
-  idleMs: { name: "upstream_idle_timeout_ms", fallback: 30_000 },
+  // A Claude model that is thinking sends a ping only every 30 s (docs/results/m7-claude-check.md).
+  idleMs: { name: "upstream_idle_timeout_ms", fallback: 45_000 },
   totalMs: { name: "upstream_total_timeout_ms", fallback: 120_000 },
 } as const;
 

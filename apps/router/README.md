@@ -17,7 +17,7 @@ flowchart LR
 |---|---|---|
 | `gateway_origin` | required | `scheme://host:port` of the gateway, no path |
 | `gateway_headers_timeout_ms` | 12000 | Streaming: wait this long for the gateway's response headers |
-| `gateway_idle_timeout_ms` | 35000 | Streaming: end the stream with an error event after this long without data |
+| `gateway_idle_timeout_ms` | 50000 | Streaming: end the stream with an error event after this long without data |
 | `gateway_total_timeout_ms` | 125000 | `stream:false`: wait this long for the whole answer |
 | `issuer_origin` | required | `scheme://host:port` of the token issuer (https, or http to the same machine) |
 | `region` | required | This router's region; tokens for another region are refused, and it is signed into each gateway request |

@@ -1,14 +1,15 @@
 // The anthropic adapter against the real Claude Messages API, by hand (ADR 0027, decision 7).
 // It costs money, so it is never run in CI. The key is read from stdin and only held in memory;
 // the output has counts, times, statuses and event shapes, never text, ids or the key.
-//   node scripts/claude-check.ts <model> [origin] < key
+//   node scripts/claude-check.ts <model> [cases] [origin] < key
+// cases: run only the cases whose name contains this text ("all": every case).
 import { readFileSync } from "node:fs";
 import { createLogger, type ChatRequest, type Effort } from "@llm-router/contracts";
 import { eventData } from "@llm-router/spin-support/sse";
 import { forward } from "../apps/gateway/src/forward.ts";
 
 const MAX_REQUESTS = 30;
-const MAX_OUTPUT_TOKENS = 16_000; // the sum of every request's max_tokens
+const MAX_OUTPUT_TOKENS = 40_000; // the sum of every request's max_tokens
 const SAFE_VALUES = new Set(["type", "role", "stop_reason"]); // the only strings ever printed
 
 type Json = Record<string, unknown>;
@@ -22,9 +23,10 @@ type Seen = {
   longestGapMs: number;
 };
 
-const [model = "", origin = "https://api.anthropic.com"] = process.argv.slice(2);
+const [model = "", cases = "all", origin = "https://api.anthropic.com"] = process.argv.slice(2);
 const key = readFileSync(0, "utf8").trim();
-if (model === "" || key === "") throw new Error("usage: claude-check.ts <model> [origin] < key");
+if (model === "" || key === "")
+  throw new Error("usage: claude-check.ts <model> [cases] [origin] < key");
 
 let requests = 0;
 let outputTokens = 0;
@@ -81,9 +83,12 @@ async function watch(body: ReadableStream<Uint8Array>, seen: Seen, started: numb
   }
 }
 
+const skipped = (name: string) => cases !== "all" && !name.includes(cases);
+
 type Options = { model?: string; key?: string; effort?: Effort };
 
 async function run(name: string, body: ChatRequest, options: Options = {}): Promise<void> {
+  if (skipped(name)) return;
   const seen: Seen = { events: [], firstMs: {}, shapes: {}, longestGapMs: 0 };
   let watching: Promise<void> = Promise.resolve();
   const started = performance.now();
@@ -118,7 +123,7 @@ async function run(name: string, body: ChatRequest, options: Options = {}): Prom
         }
         return answer;
       },
-      timeouts: { headersMs: 30_000, idleMs: 60_000, totalMs: 120_000 },
+      timeouts: { headersMs: 30_000, idleMs: 45_000, totalMs: 120_000 },
       log: createLogger(() => undefined),
       now: () => Date.now(),
     },
@@ -161,6 +166,7 @@ function summary(text: string, stream: boolean): object {
 
 // Calls the provider directly, past the adapter, to check a claim about the API itself.
 async function direct(name: string, path: string, body: object): Promise<void> {
+  if (skipped(name)) return;
   const response = await limitedFetch(`${origin}/v1/${path}`, {
     method: "POST",
     headers: {
@@ -218,7 +224,7 @@ await direct("temperature sent anyway", "messages", {
 await run("small limit, much thinking", { messages: PUZZLE, max_tokens: 200 }, { effort: "max" });
 await run(
   "long thinking, streamed",
-  { messages: PUZZLE, max_tokens: 8000, stream: true },
-  { effort: "max" },
+  { messages: PUZZLE, max_tokens: 24_000, stream: true },
+  { effort: "high" },
 );
 say("total", { requests, maxTokensAsked: outputTokens });

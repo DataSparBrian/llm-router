@@ -63,7 +63,7 @@ export type HandlerDeps = {
 const CHAT_PATH = "/v1/chat/completions";
 const TIMEOUT_VARIABLES = {
   headersMs: { name: "gateway_headers_timeout_ms", fallback: 12_000 },
-  idleMs: { name: "gateway_idle_timeout_ms", fallback: 35_000 },
+  idleMs: { name: "gateway_idle_timeout_ms", fallback: 50_000 },
   totalMs: { name: "gateway_total_timeout_ms", fallback: 125_000 },
 } as const;
 
