@@ -1,6 +1,6 @@
 # M7: provider gateway — implementation plan
 
-Revision 2, 2026-12-29, after an independent review of the six owner decisions. Draft: no code before the owner approves, except Task 0, which is merged for v0.6.1. Decisions D2 to D6 and D11 are the owner's; each has a recommendation, and the tasks are written for the recommended options.
+Revision 2, 2026-12-29, after an independent review of the six owner decisions. Approved by the owner 2026-12-29, with the recommended option (a) for each of the owner decisions D2 to D6, and D11. Task 0 is merged for v0.6.1.
 
 For implementers: work task by task, in order; each step is a checkbox. Do not start a task until the previous one is merged. The Global constraints below and those of the M1 to M6 plans apply to every task.
 
