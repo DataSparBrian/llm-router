@@ -4,6 +4,16 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-29
+
+### Fixed
+
+- A `stream: false` request failed with 502 `UPSTREAM_ERROR` when the provider took more than 10 s (`upstream_headers_timeout_ms`) to send its headers, which a provider that sends them only with the finished answer does for any long answer; three such failures in a row took a healthy tier out. Introduced in 0.6.0. The gateway again waits up to `upstream_total_timeout_ms` (120 s) for headers and body together. Streamed requests are unchanged.
+
+### Known limits
+
+- A provider that hangs on `stream: false` requests now counts against its tier only after 120 s, not 10 s.
+
 ## [0.6.0] - 2026-12-29
 
 M6, decide and health: the router ranks the tiers a request may use by the tenant's policy, leaves out one that is down, limits each tier by lane, keeps a session on its tier, and logs what happened to every tier.

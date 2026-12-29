@@ -185,8 +185,8 @@ async function forwardStream(
   });
 }
 
-// A complete answer: the headers within headersMs, as for a stream (M6 plan D2), then the whole
-// body within totalMs of the start.
+// A complete answer: headers and body together within totalMs of the start. headersMs does not
+// apply: a provider may send its headers only once the whole answer is ready.
 async function forwardComplete(
   input: ForwardInput,
   deps: ForwardDeps,
@@ -196,7 +196,7 @@ async function forwardComplete(
   const pending = deps.fetch(upstream.url, upstream.init);
   let response: Response | typeof TIMED_OUT;
   try {
-    response = await withDeadline(pending, deps.timeouts.headersMs);
+    response = await withDeadline(pending, deps.timeouts.totalMs);
   } catch {
     return failure(input, deps, "UPSTREAM_ERROR", "connect");
   }

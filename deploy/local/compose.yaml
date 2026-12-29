@@ -47,6 +47,8 @@ services:
       - ../../.stack/proxy:/etc/envoy/secrets:ro
   postgres:
     image: postgres@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49 # 17.12
+    # Log slow statements: scripts/ci-failure-reasons.sh prints them after a failed CI run.
+    command: [postgres, -c, log_min_duration_statement=100]
     environment:
       POSTGRES_PASSWORD_FILE: /ledger/secrets/superuser
       # Every TCP connection needs a password, loopback included (the image trusts loopback by
