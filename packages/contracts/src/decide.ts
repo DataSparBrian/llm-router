@@ -10,7 +10,7 @@ export const TIER_OUTCOMES = [
   "chosen",
   "class", // removed: a data class of the request does not allow it
   "below_min", // removed: below the tenant's min_tier
-  "unhealthy", // removed: its breaker is open, or it is costlier than a down first choice
+  "unhealthy", // removed: its breaker is open, or it is costlier than a down first choice and not the session's
   "ranked_lower", // kept, but a tier ranked above it was chosen
   "full", // no room for the request's lane
   "downgraded_from", // chosen, then left by a budget downgrade

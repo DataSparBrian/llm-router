@@ -10,6 +10,7 @@ import {
   ADMITTED,
   LOAD_SHED,
   MOVE_SCRIPT,
+  NO_TIER,
   PIN_BROKEN,
   PIN_KEPT,
   PIN_NONE,
@@ -33,12 +34,13 @@ export type PlaceCandidate = {
   limit?: number; // the most requests of the lane the tier takes; absent: no stated capacity
   flexLimit?: number; // the same for Flex, which bounds requests moved here from a full tier
   upgrades: boolean; // a pin on this tier gives way to the first candidate (a complex request)
+  pinOnly?: boolean; // only a session pinned to this tier may use it (ADR 0025)
 };
 
 export type PlaceInput = {
   site: string;
   slot: string; // the slot id admission gave the request
-  candidates: readonly PlaceCandidate[]; // ranked, best first; at least one
+  candidates: readonly PlaceCandidate[]; // at least one; ranked, best first, then the pinOnly ones
   removed: readonly { tier: string; why: PinBreak }[]; // the other tiers, to say why a pin broke
   pinKey?: string; // only when the client named a session
   whenFull: WhenFullPolicy;
@@ -50,6 +52,7 @@ type PlaceReport = { pin: PinOutcome; pinBroken?: PinBreak; full: string[] };
 export type PlaceResult =
   | ({ ok: true; tier: string; moved: boolean } & PlaceReport)
   | ({ ok: false; tier: string; cheaperHadRoom: boolean } & PlaceReport) // the full tier
+  | ({ ok: false; noTier: true } & PlaceReport) // only pinOnly tiers, and no pin on one
   | { ok: false; failure: QuotaFailure };
 
 const PINS = new Map<number, PinOutcome>([
@@ -67,6 +70,11 @@ export async function pinKey(tenant: string, session: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const base64 = btoa(String.fromCharCode(...digest));
   return `pin:${base64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "")}`;
+}
+
+function pinRule(candidate: PlaceCandidate): number {
+  if (candidate.pinOnly === true) return 2;
+  return candidate.upgrades ? 1 : 0;
 }
 
 // The EVAL arguments; exported so the Redis tests run exactly what place sends.
@@ -88,7 +96,7 @@ export function placeArgs(input: PlaceInput): RedisParameter[] {
       int(candidate.limit ?? NO_CAPACITY),
       int(candidate.flexLimit ?? NO_CAPACITY),
       int(Math.min(candidate.costMicro, Number.MAX_SAFE_INTEGER)),
-      int(candidate.upgrades ? 1 : 0),
+      int(pinRule(candidate)),
     ]),
     ...[...candidates, ...removed].map(({ tier }) => text(tier)),
   ];
@@ -105,7 +113,7 @@ export function parsePlacement(input: PlaceInput, results: RedisResult[]): Place
   const [code, index, pinCode, pinned, moved, room, fullBits] = integers(results, 7) ?? [];
   const tier = index === undefined ? undefined : input.candidates[index - 1]?.tier;
   const pin = pinCode === undefined ? undefined : PINS.get(pinCode);
-  if (tier === undefined || pin === undefined || pinned === undefined || fullBits === undefined) {
+  if (pin === undefined || pinned === undefined || fullBits === undefined) {
     return { ok: false, failure: "script" };
   }
   // Division, not a bit shift: 32 tiers need more bits than a signed 32-bit integer holds.
@@ -117,6 +125,8 @@ export function parsePlacement(input: PlaceInput, results: RedisResult[]): Place
     ...(pin === "broken" ? { pinBroken: pinBreak(input, pinned) } : {}),
     full,
   };
+  if (code === NO_TIER) return { ok: false, noTier: true, ...report };
+  if (tier === undefined) return { ok: false, failure: "script" };
   if (code === ADMITTED) return { ok: true, tier, moved: moved === 1, ...report };
   if (code === LOAD_SHED) return { ok: false, tier, cheaperHadRoom: room === 1, ...report };
   return { ok: false, failure: "script" };

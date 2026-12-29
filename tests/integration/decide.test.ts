@@ -188,7 +188,9 @@ describe("tier health", () => {
     expect(counted).toBe(true);
   }, 60_000);
 
-  it("refuses rather than bill more when the cheapest tier is down", async () => {
+  it("cheapest tier down: refuses rather than bill more, but keeps a session on its own tier", async () => {
+    const session = randomUUID();
+    expect(await send({ session, complex: true })).toMatchObject({ status: 200, tier: "large" });
     await failModel("economy-model", 500);
     try {
       for (let i = 0; i < 3; i += 1) expect((await send()).status).toBe(502);
@@ -198,6 +200,12 @@ describe("tier health", () => {
         retryAfter: 5,
       });
       expect(await send({ complex: true })).toMatchObject({ status: 200, tier: "large" });
+      expect(await send({ session })).toMatchObject({
+        status: 200,
+        tier: "large",
+        reason: "SESSION_PIN",
+      });
+      expect(await send({ session: randomUUID() })).toMatchObject({ reason: "NO_HEALTHY_TIER" });
     } finally {
       await failModel("economy-model", 0);
     }

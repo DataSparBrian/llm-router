@@ -276,6 +276,59 @@ describe("session pins (plan D6)", () => {
   });
 });
 
+describe("tiers only a session's pin may use (ADR 0025)", () => {
+  const onlyPin = (t: PlaceCandidate): PlaceCandidate => ({ ...t, pinOnly: true });
+  const CHEAP = tier("cheap", 0, 10);
+  const SMALL = onlyPin(tier("small", 100, 10));
+  const LARGE = onlyPin(tier("large", 900, 10));
+  const pinnedTo = (name: string, overrides: Partial<PlaceInput>) => {
+    const request = input({ ...session(), ...overrides });
+    asAdmin(["HSET", request.pinKey ?? "", "tier", name]);
+    return request as PlaceInput & { pinKey: string };
+  };
+
+  test("a session pinned to one stays there, with or without another tier to use", () => {
+    for (const candidates of [
+      [SMALL, LARGE],
+      [CHEAP, SMALL, LARGE],
+    ]) {
+      const request = pinnedTo("large", { candidates });
+      expect(placeAt(request)).toMatchObject({ ok: true, tier: "large", pin: "used" });
+      expect(held(request.site, "large")).toBe(1);
+    }
+  });
+
+  test("without a pin on one, there is no tier: nothing is held and no pin is set", () => {
+    const fresh = input({ ...session(), candidates: [SMALL, LARGE] });
+    expect(placeAt(fresh)).toMatchObject({ ok: false, noTier: true, pin: "none" });
+    expect(pinOf(fresh.pinKey ?? "")).toBe("");
+    const removed = [{ tier: "cheap", why: "unhealthy" as const }];
+    const down = pinnedTo("cheap", { candidates: [SMALL, LARGE], removed });
+    expect(placeAt(down)).toMatchObject({ ok: false, noTier: true, pinBroken: "unhealthy" });
+    expect(pinOf(down.pinKey)).toBe("cheap");
+    expect(held(down.site, "small") + held(down.site, "large")).toBe(0);
+  });
+
+  test("a full pinned one is refused, never moved to another, even with when_full: cheaper", () => {
+    const request = pinnedTo("large", { candidates: [SMALL, LARGE], whenFull: "cheaper" });
+    fill(request.site, "large", 8);
+    expect(placeAt(request)).toMatchObject({
+      ok: false,
+      tier: "large",
+      pin: "kept",
+      cheaperHadRoom: false,
+    });
+    expect(held(request.site, "small")).toBe(0);
+  });
+
+  test("a full pinned one gives the request to a cheaper first tier, as any pin does", () => {
+    const request = pinnedTo("large", { candidates: [CHEAP, LARGE] });
+    fill(request.site, "large", 8);
+    expect(placeAt(request)).toMatchObject({ ok: true, tier: "cheap", pin: "kept" });
+    expect(pinOf(request.pinKey)).toBe("large");
+  });
+});
+
 describe("moving and releasing a slot", () => {
   const move = (site: string, slot: string, from?: string, limit = 8) => {
     const args = moveArgs({

@@ -1,6 +1,6 @@
 # ADR 0024: Tiers are ranked by price or capability, sessions are pinned, tenants may set a floor
 
-Status: Accepted
+Status: Accepted; decision 3 amended by ADR 0025 for pinned sessions
 Date: 2026-12-28
 Supersedes: ADR 0020, decision 7, on how a score of 1 ranks ("near the threshold counts as high"); the M4 plan's downgrade to the costliest tier that fits.
 Settles: the roadmap's M6 questions "session pin rules" and "downgrade cap"; the plan is `docs/plans/2026-12-25-m6-decide-and-health.md` (D5, D6, D8).

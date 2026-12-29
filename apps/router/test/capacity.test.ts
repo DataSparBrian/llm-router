@@ -232,6 +232,70 @@ describe("decide: session pins (plan D6)", () => {
   });
 });
 
+// economy ranks first and is down, so every other tier costs more than it.
+describe("decide: a pinned tier while the first-ranked one is down (ADR 0025)", () => {
+  const DOWN_FIRST = { economy: "open" } as const;
+  const named = { sessionHeader: "session-1" };
+
+  it("offers the healthy costlier tiers for the session's pin only, and keeps the pin", async () => {
+    const { deps, redis } = setup({ statuses: { ...DOWN_FIRST, frontier: "open" } });
+    redis.placeReply = [1, 2, 1, 2, 0, 0, 0]; // small, large: placed on the second, by its pin
+    const result = await decide(request(named), deps);
+    expect(result).toMatchObject({
+      ok: true,
+      ctx: { decision: { tier: "large", reason: "SESSION_PIN" }, pin: "used" },
+    });
+    // A budget downgrade may not use the others.
+    expect(result.ok && result.ctx.allowedTiers).toEqual(["large"]);
+    expect(result.ok && result.ctx.tierOutcomes).toEqual({
+      economy: "unhealthy",
+      small: "unhealthy",
+      large: "chosen",
+      frontier: "unhealthy",
+    });
+    expect(redis.places[0]?.[0]).toBe("3"); // two tiers and the pin
+    expect([0, 1].map((i) => redis.places[0]?.[10 + 4 * i + 3])).toEqual(["2", "2"]);
+  });
+
+  it("refuses NO_HEALTHY_TIER without a pin on one of them", async () => {
+    const { deps, redis, events } = setup({ statuses: DOWN_FIRST });
+    redis.placeReply = [4, 0, 4, 4, 0, 0, 0]; // no tier: the pin held economy, the fourth name
+    expect(await decide(request(named), deps)).toMatchObject({
+      ok: false,
+      reason: "NO_HEALTHY_TIER",
+      retryAfterS: 5,
+      ctx: { pin: "broken", pinBroken: "unhealthy" },
+    });
+    expect(events()).toEqual([]); // the pin was not moved, so no pin_broken line
+  });
+
+  it("refuses NO_HEALTHY_TIER when the store cannot read the pin", async () => {
+    const { deps, redis } = setup({ statuses: DOWN_FIRST });
+    redis.placeReply = DOWN;
+    expect(await decide(request(named), deps)).toMatchObject({
+      ok: false,
+      reason: "NO_HEALTHY_TIER",
+      ctx: { pin: "error" },
+    });
+  });
+
+  it("asks the store nothing when no session is named", async () => {
+    const { deps, redis } = setup({ statuses: DOWN_FIRST });
+    expect(await decide(request(), deps)).toMatchObject({ ok: false, reason: "NO_HEALTHY_TIER" });
+    expect(redis.places).toHaveLength(0);
+  });
+
+  it("a complex request still moves its pin to a more capable tier that is not costlier", async () => {
+    const { deps, redis } = setup({ statuses: { frontier: "open" } });
+    const complexity = { band: "high", near: false } as const;
+    await decide(request({ ...named, complexity }), deps);
+    expect(redis.places[0]?.slice(1, 4)).toEqual(
+      ["large", "small", "economy"].map((t) => `site:site-test:tier:${t}:inflight`),
+    );
+    expect([0, 1, 2].map((i) => redis.places[0]?.[11 + 4 * i + 3])).toEqual(["0", "1", "1"]);
+  });
+});
+
 describe("decide: half-open tiers with a store call", () => {
   it("claims the probe only for the tier the store chose", async () => {
     const { deps, redis, claims } = setup({

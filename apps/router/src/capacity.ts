@@ -83,29 +83,35 @@ export function needsStore(quota: QuotaDeps, first: string, pin: string | undefi
 
 export type PlaceRequest = {
   ctx: RequestContext;
-  best: RankedTier; // the first candidate
-  candidates: readonly RankedTier[]; // ranked, best first
+  candidates: readonly RankedTier[]; // ranked, best first; may be empty if pinOnly is not
+  pinOnly: readonly RankedTier[]; // tiers only the session's pin may choose (ADR 0025)
   removed: readonly { tier: string; why: PinBreak }[]; // to say why a pin broke
   pinKey: string | undefined;
   whenFull: WhenFullPolicy;
 };
 // full: the tiers found without room, for the decision log.
 export type Placed = { ok: true; tier: string; ctx: RequestContext; full: string[] };
-export type NotPlaced = StageFailure & { full: string[] };
+export type NotPlaced = (StageFailure | { ok: false; noTier: true; ctx: RequestContext }) & {
+  full: string[];
+};
 
 // decide's one call to the store. The returned context records the tier whose slot is held, if
 // any, and what happened to the pin. When the store cannot answer, or could not at the gate, the
-// first tier is used without a slot, except for the lanes that must not run uncounted.
+// first tier is used without a slot, except for the lanes that must not run uncounted. noTier: there
+// is no first tier, and no pin that could be read holds a pinOnly one.
 export function placeRequest(quota: QuotaDeps, request: PlaceRequest): Placed | NotPlaced {
-  const { ctx, best: first, candidates } = request;
+  const { ctx, candidates, pinOnly } = request;
+  const [first] = candidates;
   const lane = laneOf(ctx);
 
   const withoutStore = (current: RequestContext, failure?: QuotaFailure): Placed | NotPlaced => {
-    logCall(quota, ctx, first.tier).skipped(failure);
+    const wanted = first ?? pinOnly[0];
+    if (wanted !== undefined) logCall(quota, ctx, wanted.tier).skipped(failure);
     const next: RequestContext = {
       ...current,
       ...(request.pinKey === undefined ? {} : { pin: "error" as const }),
     };
+    if (first === undefined) return { ok: false, noTier: true, ctx: next, full: [] };
     if (refusedUncounted(quota, first.tier, lane)) {
       return { ...loadShed(quota, next), full: [first.tier] };
     }
@@ -118,14 +124,15 @@ export function placeRequest(quota: QuotaDeps, request: PlaceRequest): Placed | 
   const result = place(quota.open, {
     site: quota.site,
     slot: ctx.slot,
-    candidates: candidates.map((candidate): PlaceCandidate => {
+    candidates: [...candidates, ...pinOnly].map((candidate): PlaceCandidate => {
       const limit = limitOf(quota, candidate.tier, lane);
       const flexLimit = limitOf(quota, candidate.tier, "flex");
       return {
         tier: candidate.tier,
         costMicro: candidate.costMicro,
         ...(limit === undefined || flexLimit === undefined ? {} : { limit, flexLimit }),
-        upgrades: complex && first.capability > candidate.capability,
+        upgrades: complex && first !== undefined && first.capability > candidate.capability,
+        ...(pinOnly.includes(candidate) ? { pinOnly: true } : {}),
       };
     }),
     ...(request.pinKey === undefined
@@ -142,6 +149,7 @@ export function placeRequest(quota: QuotaDeps, request: PlaceRequest): Placed | 
     ...(request.pinKey === undefined ? {} : { pin: result.pin }),
     ...(result.pinBroken === undefined ? {} : { pinBroken: result.pinBroken }),
   };
+  if ("noTier" in result) return { ok: false, noTier: true, ctx: next, full: result.full };
   if (result.pinBroken !== undefined) logCall(quota, ctx, result.tier).pinBroken(result.pinBroken);
   if (!result.ok) {
     const { cheaperHadRoom } = result;
