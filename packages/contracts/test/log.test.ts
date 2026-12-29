@@ -157,6 +157,21 @@ test("budget fields are written only in their allowed shapes", () => {
   expect(JSON.stringify(refused)).not.toContain("SECRET");
 });
 
+test("outputTokens is written only as a safe, non-negative whole number", () => {
+  const { log, parsed } = capture();
+  for (const outputTokens of [0, 5, -1, 1.5, Number.NaN, "SECRET" as unknown as number]) {
+    log.info({ requestId: "req-12345678", event: "request_completed", outputTokens });
+  }
+  expect(parsed().map((line) => line.outputTokens)).toEqual([
+    0,
+    5,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
 test("every budget event is allowed", () => {
   const { log, parsed } = capture();
   const events = [

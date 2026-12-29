@@ -791,6 +791,23 @@ describe("budgets: reserve, settle and refund (M4)", () => {
     expect(settled(s)).toEqual([USAGE_COST]);
   });
 
+  it("logs the output tokens the provider reported, when it did", async () => {
+    const answer = { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } };
+    const cases = [
+      [VALID, () => gatewaySse(SSE_USAGE), true],
+      [{ ...VALID, stream: false }, () => Response.json(answer), true],
+      [VALID, () => gatewaySse(SSE_OK), false],
+    ] as const;
+    for (const [body, respond, reported] of cases) {
+      const s = setup({ respond: () => Promise.resolve(respond()) });
+      await readText((await handleRequest(chat(body), s.deps)).body);
+      const line = s.events().find((event) => event.event === "request_completed");
+      expect(line).toBeDefined();
+      if (reported) expect(line).toMatchObject({ outputTokens: 5 });
+      else expect(line).not.toHaveProperty("outputTokens");
+    }
+  });
+
   it("settles before the stream's last byte reaches the client", async () => {
     const order: string[] = [];
     const s = setup({ respond: () => Promise.resolve(gatewaySse(SSE_USAGE)) });

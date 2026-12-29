@@ -147,13 +147,14 @@ async function failure(
   return response;
 }
 
-function completed(input: ServeInput, deps: ServeDeps): void {
+function completed(input: ServeInput, deps: ServeDeps, usage: Usage | undefined): void {
   deps.log.info({
     ...logBase(input),
     event: "request_completed",
     reason: input.reason,
     status: 200,
     durationMs: deps.now() - input.startedAt,
+    ...(usage === undefined ? {} : { outputTokens: usage.output }),
   });
 }
 
@@ -238,7 +239,7 @@ async function serveStream(
       ...(usage === undefined ? {} : { usage }),
     });
     if (outcome === "completed") {
-      completed(input, deps);
+      completed(input, deps, usage);
       return;
     }
     // The gateway's event always carries UPSTREAM_ERROR; the router's own carries
@@ -329,7 +330,7 @@ async function serveComplete(
     completed: true,
     ...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
   });
-  completed(input, deps);
+  completed(input, deps, outcome.usage);
   return new Response(outcome.text, {
     status: 200,
     headers: successHeaders(input, "application/json"),

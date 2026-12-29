@@ -278,6 +278,14 @@ curl -s localhost:8889/metrics | grep -E 'llm_router_decisions_total\{.*whenFull
 
 A tier's slots are in Redis under `site:<site>:tier:<tier>:inflight` and drop to zero when its requests end. One left by a router that stopped mid-request expires by itself.
 
+### Check the complexity score against outcomes
+
+`scripts/complexity-report.ts` joins each decision to the end of its request and prints, per complexity score, the share of requests, the tiers used and the output tokens the provider reported (`outputTokens` on `request_completed`). If answers to requests scored 1 are about as long as those scored 2 or more, that speaks for ranking 1 as high; if they match score 0, for leaving it low (ADR 0024, decision 2). It needs real traffic: the mock provider's answers all have one length.
+
+```sh
+node scripts/complexity-report.ts .stack/logs/router.log
+```
+
 ### Session pins
 
 `pin` on the decision line is `set` (new), `used`, `kept` (the pinned tier was full for this one request), `broken` (`pinBroken` says why, and the session is pinned again to the new tier), `ignored` (the header's value is not allowed) or `error` (the quota store could not answer; the request was served without its pin). Many `broken` with `unhealthy` means a tier is going up and down. Pins expire 30 minutes after their last use; the stored key is a hash, so a session cannot be looked up by its value.
