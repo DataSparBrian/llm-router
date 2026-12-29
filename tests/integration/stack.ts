@@ -24,6 +24,7 @@ export const METRICS = local(env("METRICS_PORT", "8889"));
 export const ROUTER_NO_LEDGER = local(env("ROUTER_NO_LEDGER_PORT", "3009"));
 export const ROUTER_B = local(env("ROUTER_B_PORT", "3010"));
 export const ROUTER_DECIDE = local(env("ROUTER_DECIDE_PORT", "3014"));
+export const ROUTER_PROVIDER = local(env("ROUTER_PROVIDER_PORT", "3015"));
 export const KEY_CACHE_FRESH_S = Number(env("KEY_CACHE_FRESH_S", "2"));
 const STACK_DIR = join(ROOT, env("STACK_DIR", ".stack"));
 const LOG_DIR = join(STACK_DIR, "logs");

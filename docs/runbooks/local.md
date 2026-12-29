@@ -32,6 +32,7 @@ scripts/wait-ready.sh                               # waits up to 120 s, exits 1
 | router whose ledger is unreachable | 3009 | `.stack/logs/router-no-ledger.log` |
 | region-b router, with its own gateway (3011) and ledger-b | 3010 | `.stack/logs/router-b.log`, `gateway-b.log` |
 | router at its own site (`local-decide`) with tier capacities, economy 20 and large 10 | 3014 | `.stack/logs/router-decide.log` |
+| router at its own site (`local-provider`), whose gateway (3016) has one provider per tier on 8091 to 8094; they run only during `tests/integration/provider.test.ts` | 3015 | `.stack/logs/router-provider.log` |
 
 Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `ROUTER_DECIDE_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 30 s (production: 300 s and 86,400 s).
 
@@ -106,6 +107,9 @@ curl -s localhost:8889/metrics | grep -E '^llm_router_'
 | `llm_router_decisions_total{tier,reason,pin,whenFull,cheaperHadRoom,complexityScore}` | Decisions, refusals included; a refusal has `tier="none"` and the refusal as its `reason` |
 | `llm_router_tier_outcomes_total{tier_small,tier_large,tier_frontier,tier_economy}` | Decisions, with what happened to each tier. The Collector file lists the tiers by name; add one there when the config gains one |
 | `llm_router_tier_breaker_events_total{event,tier,upstreamClass}` | A tier's breaker opening or closing, and the provider failure that opened it |
+| `llm_router_attempts_total{event,tier,attempt,upstreamClass}` | The router's calls to the gateway (`event="upstream_started"`) and those that failed before an answer (`event="attempt_failed"`, with the failure's class; `none` when the gateway itself failed) |
+| `llm_router_saved_requests_total{tier,reason}` | Whole answers that needed more than one call: `reason="MOVED_AFTER_FAILURE"` came from another tier, any other reason from a repeat on the same tier |
+| `llm_router_unbilled_micro_total{tier}` | The most that providers may bill for failed calls no tenant paid for, in micro-units |
 | `llm_router_quota_call_duration_milliseconds` | Histogram of the router's quota store call (the `quotaMs` field) |
 | `llm_router_ledger_call_duration_milliseconds` | Histogram of the router's reserve call(s), once per paid request (the `ledgerMs` field) |
 | `llm_router_settle_call_duration_milliseconds` | Histogram of the router's settle call (the `settleMs` field) |
@@ -272,6 +276,25 @@ curl -s -X POST localhost:8090/__control/model-fault -d '{"model":"economy-model
 ```
 
 `gateway_breaker_open` is different: this node cannot reach its gateway. It removes no tier, so fix the gateway or the path to it. `health_store_error` means the node's breaker store cannot be read or written: every tier is treated as healthy, so a failing tier keeps receiving requests until the store is fixed.
+
+### A tier that keeps being retried
+
+A tier can fail many first calls and never open its breaker, because the breaker counts a request's last call to a tier: when the repeat works, that is a success. Clients see only slower answers. Watch the share of first calls that fail:
+
+```
+sum by (tier) (rate(llm_router_attempts_total{event="attempt_failed",attempt="1"}[5m]))
+  / sum by (tier) (rate(llm_router_attempts_total{event="upstream_started",attempt="1"}[5m]))
+```
+
+`upstreamClass` says why: `connect` is a refused or dropped connection, `server` a 5xx. `rate` and `timeout` are never repeated on the same tier; the request moves. If many requests move, `llm_router_saved_requests_total{reason="MOVED_AFTER_FAILURE"}` names the tier now carrying the load: check that it has the capacity. `tests/integration/provider.test.ts` kills providers for real, before and after an answer started, on each CI run.
+
+### A revoked provider key
+
+A provider that refuses the key (401 or 403), the account (402) or the model name (404) logs `attempt_failed` with `upstreamClass` `account`. The request moves at once, and three in a row open the breaker, so the tier's traffic runs elsewhere. It does not recover by itself: each probe fails with `account` again. Put the new key in the tier's `api_key_variable`, restart the gateways, and wait for `tier_breaker_closed`.
+
+### Read `unbilledMicro`
+
+A tenant pays nothing for a call that failed before its answer, but the provider may still bill it (ADR 0026). `unbilledMicro` on `attempt_failed` is that call's worst case: the whole input, and output up to the request's limit. It is an upper bound, and usually far too high: a refused connection counts too, though the provider never saw the request. Use `llm_router_unbilled_micro_total` for its trend, and compare it with the provider's invoice before drawing conclusions about money.
 
 ### Lanes and shares
 

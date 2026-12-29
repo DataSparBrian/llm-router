@@ -10,7 +10,7 @@ source scripts/stack-env.sh
 # exhausted budget set their own tenant's budget.
 DEV_TENANTS=(dev-tenant-a dev-tenant-b dev-tenant-std dev-tenant-flex dev-tenant-burst dev-tenant-load
   dev-tenant-table dev-tenant-open dev-tenant-free dev-tenant-internal dev-tenant-load-free
-  dev-tenant-decide dev-tenant-cheaper)
+  dev-tenant-decide dev-tenant-cheaper dev-tenant-provider)
 DEV_ALLOWANCE_MICRO=1000000000000
 
 admin() { node scripts/ledger-admin.ts "$@"; }

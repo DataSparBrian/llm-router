@@ -7,6 +7,7 @@ import { JwkSchema } from "../../packages/contracts/src/auth.ts";
 import {
   CLIENTS,
   DECIDE_TENANTS,
+  PROVIDER_TENANTS,
   LEDGER_DB_ROLES,
   classifierKeys,
   ledgerKeys,
@@ -37,6 +38,7 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-thrifty",
     "dev-client-decide",
     "dev-client-cheaper",
+    "dev-client-provider",
     "dev-client-load-free",
     "dev-client-load-down",
   ]);
@@ -80,6 +82,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-client-thrifty": "chat",
     "dev-client-decide": "chat lane:reserved lane:priority lane:flex",
     "dev-client-cheaper": "chat",
+    "dev-client-provider": "chat",
     "dev-client-load-free": "chat",
     "dev-client-load-down": "chat",
   });
@@ -96,6 +99,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-tenant-load-free",
     "dev-tenant-decide",
     "dev-tenant-cheaper",
+    "dev-tenant-provider",
     "dev-tenant-load-down",
   ]);
   expect(tenants).toMatchObject({
@@ -176,7 +180,10 @@ test("each dev tenant with a baseline class prefers that class's tiers, in its o
   // The M6 proof's tenants test the order itself, so theirs is set apart (below). The downgrade
   // load run needs its dearest tier first.
   expect(tenants["dev-tenant-load-down"]?.prefer).toEqual(["large", "small", "economy"]);
-  const ownOrder = [...Object.keys(DECIDE_TENANTS), "dev-tenant-load-down"];
+  const ownOrder = [
+    ...Object.keys({ ...DECIDE_TENANTS, ...PROVIDER_TENANTS }),
+    "dev-tenant-load-down",
+  ];
   const withBaseline = Object.entries(tenants)
     .filter(([name, t]) => t.baseline_data_class !== undefined && !ownOrder.includes(name))
     .map(([, t]) => t);

@@ -9,6 +9,13 @@
 #   llm_router_tier_outcomes_total{tier_<name>}     one per decision, a label for each tier
 #   llm_router_tier_breaker_events_total{event,tier,upstreamClass}
 #                                                   one per opening or closing of a tier's breaker
+#   llm_router_attempts_total{event,tier,attempt,upstreamClass}
+#                                                   one upstream_started per call to the gateway, and
+#                                                   one attempt_failed per call without an answer (M7)
+#   llm_router_saved_requests_total{tier,reason}    whole answers that needed more than one call:
+#                                                   MOVED_AFTER_FAILURE by a move, else by a retry
+#   llm_router_unbilled_micro_total{tier}           the most that providers may bill for failed calls
+#                                                   no tenant paid for, in micro-units
 #   llm_router_quota_call_duration_milliseconds     the quota store call, from the quotaMs field
 #   llm_router_ledger_call_duration_milliseconds    the router's reserve call(s), from ledgerMs
 #   llm_router_settle_call_duration_milliseconds    the router's settle call, from settleMs
@@ -113,8 +120,41 @@ connectors:
             default_value: none
           - key: upstreamClass
             default_value: none
+      # M7 plan Task 6. Only the router's lines carry attempt: the gateway logs upstream_started too.
+      llm_router.attempts:
+        description: The router's calls to the gateway and those that failed before an answer, by tier, attempt and failure class.
+        conditions:
+          - (attributes["event"] == "upstream_started" or attributes["event"] == "attempt_failed") and attributes["attempt"] != nil
+        attributes:
+          - key: event
+            default_value: none
+          - key: tier
+            default_value: none
+          - key: attempt
+            default_value: none
+          - key: upstreamClass
+            default_value: none
+      llm_router.saved_requests:
+        description: Requests answered in full after at least one failed call, by serving tier and reason.
+        conditions:
+          - attributes["event"] == "request_completed" and attributes["attempts"] != nil and attributes["attempts"] > 1
+        attributes:
+          - key: tier
+            default_value: none
+          - key: reason
+            default_value: none
   signal_to_metrics:
     logs:
+      - name: llm_router.unbilled_micro
+        description: Upper bound of what providers may bill for failed calls that no tenant paid for (ADR 0026), in micro-units.
+        conditions:
+          - log.attributes["unbilledMicro"] != nil
+        attributes:
+          - key: tier
+            default_value: none
+        sum:
+          value: Double(log.attributes["unbilledMicro"])
+          monotonic: true
       - name: llm_router.quota_call.duration
         description: Time the router spent on its quota store call (ADR 0018).
         unit: ms

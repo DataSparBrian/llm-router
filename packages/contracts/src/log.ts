@@ -150,7 +150,7 @@ export type LogFields = {
   capacityMs?: number; // decide's call to the quota store
   upstreamClass?: UpstreamClass;
   // Provider attempts (M7, ADRs 0026 and 0027).
-  attempt?: number; // on attempt_failed: which call of this request failed, from 1
+  attempt?: number; // on the router's upstream_started and attempt_failed: which call, from 1
   attempts?: number; // on the request's last line: how many provider calls it made
   unbilledMicro?: number; // worst case the provider may bill for a failed attempt, not charged on
   droppedFields?: DroppedField[]; // request fields the serving provider refuses
