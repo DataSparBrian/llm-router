@@ -427,6 +427,24 @@ In this stack the routers reach the proxy through a port Docker publishes, which
 
 If the first byte is about 40 ms later than the calls in the log explain, check that the router's runtime config has `connection_pooling = false` under `[outbound_http]` (`apps/router/runtime-config.toml` says why).
 
+### Memory kept between requests
+
+Spin gives every request a fresh instance and, by default, hands all but 2 MB of its memory back to the system afterwards, so the next request pays to get it again. `SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT` (bytes) raises that amount. `scripts/stack-env.sh` sets 10 MB for every app; set the same in your own deployment, for the router, gateway and ledger.
+
+On a shared 4-core cloud machine at 8 requests a second, 10 MB took the median time to first byte of a priced request from 57.2 to 52.8 ms and the p95 from 67.4 to 57.8 ms (medians of five runs each, in turn). Runs of the same build differed by up to 13 ms there, so it could not tell 8, 10 and 16 MB apart.
+
+It costs memory. Spin fills the whole kept amount for each slot, and a slot stays full until the app restarts, which keeps memory near its peak after a busy spell. Plan for about 11 MB for each request open at the busiest moment, in the router and again in the gateway. With 561 streams open at once:
+
+| App | Peak, default | Peak, 10 MB | A few seconds after, default | A few seconds after, 10 MB |
+| --- | --- | --- | --- | --- |
+| Router | 5.5 GB | 6.0 GB | 1.5 GB | 6.0 GB |
+| Gateway | 3.9 GB | 5.9 GB | 1.5 GB | 5.9 GB |
+| Ledger | 0.2 GB | 0.2 GB | 0.1 GB | 0.2 GB |
+
+At 16 MB, 200 streams already took 3.5 GB in the router, against 2.3 GB at 10 MB; 500 would need about 8.6 GB (estimated). On a small machine, lower the value or the site's `max_in_flight`.
+
+The variable is in Spin 4.3.1's source but not in its help, and Spin ignores a name it does not know. After a Spin upgrade, check that it still works: the app's memory should stay up after a burst.
+
 The compiled detectors are part of the router's Wasm file, and each of these two tenants adds about 46 MB: in the control builds on the test machine the file was 114.6 MB, against 22.8 MB with both tenants cut to one detector (an earlier local check gave 20 to 25 MB per tenant). The build used for the load runs was 111.2 MB. The larger file added about 1 ms to p95 time to first byte, and the router held 759 MiB idle (`docs/results/m5-baseline.md`). Start-up time with many such tenants has not been measured.
 
 CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a second for 10 s against the CI stack, three times. A run with errors or dropped requests fails the job at once; latency is judged on the median of the three runs (`scripts/ci-load-median.ts`): router-added p95 and the burst test's 429 p95, each under 50 ms. One run's p95 is only its tenth-worst request, so a single slow run on a shared runner does not fail the job.

@@ -2,6 +2,12 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/); before 1.0.0, any release may change the API.
 
+## [Unreleased]
+
+### Changed
+
+- **Worth setting when you upgrade:** `SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT=10485760` in the environment of the router, gateway and ledger. Spin then keeps 10 MB of memory for each request slot instead of 2 MB, which took about 4 ms off the median time to first byte and 10 ms off the p95 on a cloud machine. The price is memory: about 11 MB for each request open at the busiest moment, in the router and in the gateway, held until a restart (`docs/runbooks/local.md`). The local stack sets it.
+
 ## [0.7.0] - 2026-12-29
 
 M7, provider gateway: tiers can speak the Claude API as well as the OpenAI-compatible one, a provider that fails before the answer starts is replaced by another, and an idempotency key keeps a repeated request from buying a second answer.
