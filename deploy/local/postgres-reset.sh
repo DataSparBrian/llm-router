@@ -24,12 +24,16 @@ ledger() {
 SELECT format('CREATE ROLE %I LOGIN NOINHERIT', :'role')
   WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role') \gexec
 SQL
-  # psql reads the password itself with a backtick command; it is never an argument.
+  # psql reads the password itself with a backtick command; it is never an argument. Slow statements
+  # are logged for the app role only, without their values: server-wide, a slow ALTER ROLE ... PASSWORD
+  # would put the password in the log. scripts/ci-failure-reasons.sh prints them.
   run --dbname postgres -v role="$role" <<SQL
 \\set password \`cat $SECRETS/$role\`
 ALTER ROLE :"role" PASSWORD :'password';
 ALTER ROLE :"role" SET statement_timeout = '200ms';
 ALTER ROLE :"role" SET lock_timeout = '100ms';
+ALTER ROLE :"role" SET log_min_duration_statement = '100ms';
+ALTER ROLE :"role" SET log_parameter_max_length = 0;
 DROP DATABASE IF EXISTS "$db" WITH (FORCE);
 CREATE DATABASE "$db" OWNER ledger_owner;
 REVOKE ALL ON DATABASE "$db" FROM PUBLIC;
