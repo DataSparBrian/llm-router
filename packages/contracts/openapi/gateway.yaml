@@ -14,6 +14,12 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: x-llm-router-unsupported
+          in: header
+          required: false
+          description: >-
+            `refuse`: answer 400 UNSUPPORTED_REQUEST when the provider refuses a field the request sets, instead of leaving the field out and naming it in x-llm-router-dropped (ADR 0027).
+          schema: { type: string, enum: [ refuse ] }
       requestBody:
         required: true
         content:
@@ -35,6 +41,8 @@ paths:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-dropped:
+              $ref: "#/components/headers/Dropped"
         "401":
           description: >-
             Missing, malformed, stale or wrongly signed router assertion (ADR 0016). Checked before the tier is looked up, so it reveals no tier names.
@@ -46,8 +54,9 @@ paths:
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
         "400":
-          description: Body is not JSON or fails the schema.
-          x-reasons: [ INVALID_REQUEST ]
+          description: >-
+            Body is not JSON or fails the schema (INVALID_REQUEST), or the tier's provider cannot take the request (UNSUPPORTED_REQUEST, ADR 0027). The provider was not called.
+          x-reasons: [ INVALID_REQUEST, UNSUPPORTED_REQUEST ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -140,6 +149,7 @@ components:
               type: string
               enum:
                 - INVALID_REQUEST
+                - UNSUPPORTED_REQUEST
                 - NOT_FOUND
                 - UNKNOWN_TIER
                 - METHOD_NOT_ALLOWED
@@ -241,12 +251,18 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER and MODEL_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER, IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_UNAVAILABLE and MODEL_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
+    Dropped:
+      description: Request fields the serving tier's provider refuses, left out of the call (ADR 0027), separated by commas. Absent when none were.
+      schema:
+        type: string
+        examples:
+          - temperature,top_p
     Upstream:
-      description: "Why the provider call failed (ADR 0023), for the router's tier health: server (5xx), rate (429), connect (no connection), timeout (no headers in time) or client (any other 4xx, caused by the request; it never counts against the tier). The router does not pass it on."
+      description: "Why the provider call failed (ADR 0023), for the router's tier health: server (5xx), rate (429), connect (no connection), timeout (no headers in time), account (401, 402, 403 or 404: our key, account or model name) or client (any other 4xx, caused by the request; it never counts against the tier). The router does not pass it on."
       schema:
         type: string
         enum:
@@ -254,4 +270,5 @@ components:
           - rate
           - connect
           - timeout
+          - account
           - client

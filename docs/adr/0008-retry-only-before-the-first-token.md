@@ -1,6 +1,6 @@
 # ADR 0008: Retry only before the first token
 
-Status: Accepted
+Status: Accepted; the number of retries, the tiers they may use and who pays are set by ADR 0026, idempotency keys by ADR 0028
 Date: 2026-12-15
 
 ## Context

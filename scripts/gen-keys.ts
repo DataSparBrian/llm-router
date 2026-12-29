@@ -124,14 +124,14 @@ export const ROUTER_REDIS_COMMANDS = [
 ] as const;
 
 // A Redis ACL file (ADR 0018): the default user is disabled, the router may touch only quota keys
-// and session pins (q:, site:, pin:; M6 plan D6), and an admin user exists for tests and operators.
+// session pins and idempotency keys (q:, site:, pin:, idem:; ADRs 0024 and 0028), and an admin user exists for tests and operators.
 // Passwords are stored as SHA-256 hashes.
 export function redisAcl(passwords: { router: string; admin: string }): string {
   const hash = (value: string) => `#${createHash("sha256").update(value).digest("hex")}`;
   const commands = ROUTER_REDIS_COMMANDS.map((command) => `+${command}`).join(" ");
   return [
     "user default off resetpass -@all",
-    `user router on ${hash(passwords.router)} resetkeys ~q:* ~site:* ~pin:* resetchannels -@all ${commands}`,
+    `user router on ${hash(passwords.router)} resetkeys ~q:* ~site:* ~pin:* ~idem:* resetchannels -@all ${commands}`,
     `user admin on ${hash(passwords.admin)} ~* &* +@all`,
     "",
   ].join("\n");

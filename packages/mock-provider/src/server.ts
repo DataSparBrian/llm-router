@@ -1,37 +1,29 @@
-// A deterministic, OpenAI-compatible fake model server for tests.
+// A deterministic fake model server for tests: OpenAI-compatible chat, the Claude Messages API
+// (messages.ts) and a yes/no decision endpoint.
 // Faults are armed out of band through /__control so that production code never needs a test hook.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { answerMessages, claudeError, refuseMessages, type MessagesBody } from "./messages.ts";
+import {
+  CHUNKS,
+  CHUNK_GAP_MS,
+  MODEL,
+  SLOW_HEADERS_MS,
+  STALL_MS,
+  contentBytes,
+  faultApplies,
+  isFaultMode,
+  json,
+  readBody,
+  sendComplete,
+  writeThenDrop,
+  type Endpoint,
+  type FaultMode,
+} from "./shared.ts";
 
-export const FAULT_MODES = [
-  "before-first-token",
-  "mid-stream",
-  "slow-headers",
-  "stall",
-  "truncated-json",
-  "no-usage",
-] as const;
-export type FaultMode = (typeof FAULT_MODES)[number];
-
-// Which kind of request each fault can apply to. A fault that cannot apply is never consumed:
-// the request gets 409, so a test that arms the wrong fault fails loudly instead of passing.
-const APPLIES_TO: Record<FaultMode, "any" | "stream" | "complete"> = {
-  "before-first-token": "any",
-  "slow-headers": "any",
-  "mid-stream": "stream",
-  stall: "stream",
-  "truncated-json": "complete",
-  "no-usage": "any",
-};
-
-export const CHUNKS = ["mock-0 ", "mock-1 ", "mock-2 ", "mock-3 ", "mock-4 "];
-export const MODEL = "mock-model";
+export { CHUNKS, FAULT_MODES, MODEL, type FaultMode } from "./shared.ts";
 export const DECISION_PATH = "/v1/decide";
 export const DECISION_YES_MARKER = "MOCK-DECISION-YES";
-
-const CHUNK_GAP_MS = 20;
-const SLOW_HEADERS_MS = 15_000;
-const STALL_MS = 40_000;
 
 export type MockOptions = { port: number; host?: string; timeScale?: number };
 export type MockProvider = {
@@ -41,35 +33,13 @@ export type MockProvider = {
   pendingTimers(): number;
 };
 
-function isFaultMode(value: unknown): value is FaultMode {
-  return typeof value === "string" && (FAULT_MODES as readonly string[]).includes(value);
-}
-
-async function readBody(request: IncomingMessage): Promise<string> {
-  let text = "";
-  for await (const chunk of request) text += String(chunk);
-  return text;
-}
-
-// Writes the last bytes, then drops the connection once they have been handed to the socket,
-// so the client sees exactly those bytes followed by an abrupt close.
-function writeThenDrop(response: ServerResponse, text: string): void {
-  response.write(text, () => {
-    response.destroy();
-  });
-}
-
 export type Usage = { prompt_tokens: number; completion_tokens: number; total_tokens: number };
 
 // Token usage, deterministic from the request so tests can predict a settled cost: prompt tokens
 // are the UTF-8 bytes of all message content divided by 4, rounded up; completion tokens are the
 // number of content chunks.
 export function mockUsage(messages: readonly { content?: unknown }[]): Usage {
-  let bytes = 0;
-  for (const message of messages) {
-    if (typeof message.content === "string") bytes += Buffer.byteLength(message.content);
-  }
-  const prompt = Math.ceil(bytes / 4);
+  const prompt = Math.ceil(contentBytes(messages) / 4);
   return {
     prompt_tokens: prompt,
     completion_tokens: CHUNKS.length,
@@ -116,11 +86,6 @@ function completionBody(usage: Usage | undefined): string {
     ],
     ...(usage === undefined ? {} : { usage }),
   });
-}
-
-function json(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, { "content-type": "application/json" });
-  response.end(JSON.stringify(body));
 }
 
 function validate(options: MockOptions): void {
@@ -258,6 +223,60 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     json(response, 200, { model: MODEL, answers });
   }
 
+  // Counts a model request, then applies what is armed for it. False: the request was answered.
+  // Otherwise the fault, if any, that the endpoint must act out in its own format.
+  async function admit(
+    response: ServerResponse,
+    endpoint: Endpoint,
+    body: { model?: unknown; stream?: unknown },
+    fail: (status: number) => void,
+  ): Promise<{ fault?: FaultMode } | false> {
+    chatRequests += 1;
+    const model = typeof body.model === "string" ? body.model.slice(0, 64) : "none";
+    byModel = { ...byModel, [model]: (byModel[model] ?? 0) + 1 };
+    const modelFault = modelFaults.get(model);
+    if (modelFault !== undefined) {
+      fail(modelFault);
+      return false;
+    }
+    if (armed === undefined) return {};
+    const fault = armed;
+    if (!faultApplies(fault, endpoint, body.stream === true)) {
+      json(response, 409, {
+        error: { message: `armed fault ${fault} does not apply to this request` },
+      });
+      return false;
+    }
+    armed = undefined;
+    faultsFired += 1;
+    if (fault === "before-first-token") {
+      fail(500);
+      return false;
+    }
+    if (fault === "drop-before-headers") {
+      response.destroy();
+      return false;
+    }
+    if (fault === "slow-headers") await wait(SLOW_HEADERS_MS);
+    return { fault };
+  }
+
+  async function handleMessages(request: IncomingMessage, response: ServerResponse) {
+    let body: MessagesBody;
+    try {
+      body = JSON.parse(await readBody(request)) as MessagesBody;
+    } catch {
+      claudeError(response, 400, "invalid_request_error");
+      return;
+    }
+    if (refuseMessages(request, response, body)) return;
+    const admitted = await admit(response, "messages", body, (status) => {
+      claudeError(response, status, "api_error");
+    });
+    if (admitted === false) return;
+    await answerMessages(response, body, admitted.fault, wait);
+  }
+
   async function handleChat(request: IncomingMessage, response: ServerResponse) {
     type Body = {
       model?: unknown;
@@ -272,55 +291,27 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       response.writeHead(400).end();
       return;
     }
-    const stream = body.stream === true;
     const usage = mockUsage(
       Array.isArray(body.messages) ? (body.messages as { content?: unknown }[]) : [],
     );
     const includeUsage = body.stream_options?.include_usage === true;
-    chatRequests += 1;
-    const model = typeof body.model === "string" ? body.model.slice(0, 64) : "none";
-    byModel = { ...byModel, [model]: (byModel[model] ?? 0) + 1 };
-    const modelFault = modelFaults.get(model);
-    if (modelFault !== undefined) {
-      json(response, modelFault, { error: { message: "mock model fault" } });
-      return;
-    }
+    const admitted = await admit(response, "chat", body, (status) => {
+      json(response, status, { error: { message: "mock failure" } });
+    });
+    if (admitted === false) return;
+    const { fault } = admitted;
 
-    let fault: FaultMode | undefined;
-    if (armed !== undefined) {
-      const appliesTo = APPLIES_TO[armed];
-      if ((appliesTo === "stream" && !stream) || (appliesTo === "complete" && stream)) {
-        json(response, 409, {
-          error: { message: `armed fault ${armed} does not apply to this request` },
-        });
-        return;
-      }
-      fault = armed;
-      armed = undefined;
-      faultsFired += 1;
-    }
-
-    if (fault === "before-first-token") {
-      json(response, 500, { error: { message: "mock failure" } });
-      return;
-    }
-    if (fault === "slow-headers") await wait(SLOW_HEADERS_MS);
-
-    if (!stream) {
+    if (body.stream !== true) {
       const text = completionBody(fault === "no-usage" ? undefined : usage);
-      response.writeHead(200, {
-        "content-type": "application/json",
-        "content-length": String(Buffer.byteLength(text)),
-      });
-      if (fault === "truncated-json") {
-        writeThenDrop(response, text.slice(0, Math.floor(text.length / 2)));
-        return;
-      }
-      response.end(text);
+      sendComplete(response, text, fault === "truncated-json");
       return;
     }
 
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    if (fault === "drop-before-content") {
+      writeThenDrop(response, sseEvent({ role: "assistant" }, null));
+      return;
+    }
     for (const [index, content] of CHUNKS.entries()) {
       if (response.destroyed) return;
       const event = sseEvent({ content }, null);
@@ -348,6 +339,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       route = handleControl(request, response, path);
     } else if (request.method === "POST" && path === "/v1/chat/completions") {
       route = handleChat(request, response);
+    } else if (request.method === "POST" && path === "/v1/messages") {
+      route = handleMessages(request, response);
     } else if (request.method === "POST" && path === DECISION_PATH) {
       route = handleDecision(request, response);
     } else {

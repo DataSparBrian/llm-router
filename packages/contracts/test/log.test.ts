@@ -431,3 +431,47 @@ describe("decide fields (M6 plan D2, D6, D7)", () => {
     expect(parsed().map((line) => line.event)).not.toContain("invalid");
   });
 });
+
+describe("provider attempts (M7, ADR 0026)", () => {
+  test("a failed attempt logs its number, class and possible cost; dropped fields by name", () => {
+    const { log, parsed } = capture();
+    log.warn({
+      requestId: "req-12345678",
+      event: "attempt_failed",
+      tier: "small",
+      attempt: 2,
+      upstreamClass: "account",
+      unbilledMicro: 1200,
+    });
+    log.info({
+      requestId: "req-12345678",
+      event: "request_completed",
+      attempts: 3,
+      droppedFields: ["temperature", "top_p"],
+    });
+    expect(parsed()[0]).toMatchObject({
+      event: "attempt_failed",
+      attempt: 2,
+      upstreamClass: "account",
+      unbilledMicro: 1200,
+    });
+    expect(parsed()[1]).toMatchObject({ attempts: 3, droppedFields: ["temperature", "top_p"] });
+  });
+
+  test("anything but a known field name is written as invalid, and bad numbers are dropped", () => {
+    const { log, parsed } = capture();
+    log.info({
+      requestId: "req-12345678",
+      event: "request_completed",
+      attempt: 0,
+      attempts: 1.5,
+      unbilledMicro: -1,
+      droppedFields: ["SECRET-PROMPT-7f3a"],
+    } as unknown as Parameters<typeof log.info>[0]);
+    const line = parsed()[0] ?? {};
+    expect(line.droppedFields).toBe("invalid");
+    for (const field of ["attempt", "attempts", "unbilledMicro"]) {
+      expect(line).not.toHaveProperty(field);
+    }
+  });
+});

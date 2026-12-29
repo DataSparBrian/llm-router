@@ -40,6 +40,7 @@ import {
   type BudgetOutcome,
   type LedgerFailure,
 } from "./ledger.ts";
+import { DROPPABLE_FIELDS, type DroppedField } from "./provider.ts";
 import { QUOTA_FAILURES, isLane, type Lane, type QuotaFailure } from "./quota.ts";
 
 // Named events only. There is deliberately no free-text field. At run time the logger writes
@@ -91,6 +92,8 @@ export const LOG_EVENTS = [
   "pin_broken",
   "session_ignored",
   "capacity_skipped",
+  // Provider attempts (M7, ADR 0026).
+  "attempt_failed", // a provider call failed before the answer started
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -145,6 +148,11 @@ export type LogFields = {
   cheaperHadRoom?: boolean; // a refusal made while a tier no costlier had room
   capacityMs?: number; // decide's call to the quota store
   upstreamClass?: UpstreamClass;
+  // Provider attempts (M7, ADRs 0026 and 0027).
+  attempt?: number; // on attempt_failed: which call of this request failed, from 1
+  attempts?: number; // on the request's last line: how many provider calls it made
+  unbilledMicro?: number; // worst case the provider may bill for a failed attempt, not charged on
+  droppedFields?: DroppedField[]; // request fields the serving provider refuses
 };
 
 export type Logger = {
@@ -187,6 +195,13 @@ function tierMap(value: unknown): Record<string, TierOutcome> | "invalid" {
     map[tier] = outcome as TierOutcome;
   }
   return map;
+}
+
+// Request fields left out for a provider: written only if every entry is a known field name.
+function droppedFieldList(value: unknown): string[] | "invalid" {
+  if (!Array.isArray(value) || value.length > DROPPABLE_FIELDS.length) return "invalid";
+  if (!value.every((entry) => isOneOf(DROPPABLE_FIELDS, entry))) return "invalid";
+  return value as string[];
 }
 
 const isEvent = (value: unknown): value is LogEvent =>
@@ -239,9 +254,16 @@ function safeLine(level: "info" | "warn" | "error", fields: LogFields): Record<s
   if (Number.isSafeInteger(fields.inFlight) && (fields.inFlight ?? -1) >= 0) {
     line.inFlight = fields.inFlight;
   }
-  for (const field of ["reservedMicro", "costMicro", "outputTokens"] as const) {
+  for (const field of ["reservedMicro", "costMicro", "outputTokens", "unbilledMicro"] as const) {
     const value = fields[field];
     if (Number.isSafeInteger(value) && (value ?? -1) >= 0) line[field] = value;
+  }
+  for (const field of ["attempt", "attempts"] as const) {
+    const value = fields[field];
+    if (Number.isSafeInteger(value) && (value ?? 0) >= 1) line[field] = value;
+  }
+  if (fields.droppedFields !== undefined) {
+    line.droppedFields = droppedFieldList(fields.droppedFields);
   }
   if ((BUDGET_OUTCOMES as readonly unknown[]).includes(fields.budgetOutcome)) {
     line.budgetOutcome = fields.budgetOutcome;

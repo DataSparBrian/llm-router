@@ -99,6 +99,12 @@ describe("OpenAPI contracts", () => {
     expect(Object.keys(chat["401"]?.headers ?? {})).not.toContain("x-llm-router-lane");
   });
 
+  test("the client may send Idempotency-Key, and learns which fields were dropped", () => {
+    const chat = load("router").paths["/v1/chat/completions"]?.post;
+    expect(chat?.parameters?.map((p) => p.name)).toContain("idempotency-key");
+    expect(Object.keys(chat?.responses["200"]?.headers ?? {})).toContain("x-llm-router-dropped");
+  });
+
   test("the lane request header lists exactly the five lanes", () => {
     const parameters = load("router").paths["/v1/chat/completions"]?.post?.parameters ?? [];
     const lane = parameters.find((p) => p.name === "x-llm-router-lane");

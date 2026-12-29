@@ -22,6 +22,12 @@ paths:
           description: >-
             Session id (ADR 0024): requests with the same value are kept on the same tier for 30 minutes after the last one, unless the request's class, the tenant's min_tier or the tier's health removes it, or a complex request ranks a more capable tier first. Opaque to the router, which stores only a hash and never echoes or logs it. A value that is not 1 to 64 characters of letters, digits, dot, underscore or dash is ignored, never refused.
           schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
+        - name: idempotency-key
+          in: header
+          required: false
+          description: >-
+            Names one answer (ADR 0028), so that a repeated request cannot start a second one: at most one started answer per tenant, key and region, best effort. No answer is stored, so a repeat gets 409 and never the first answer. An answered key is kept for 24 hours; a key whose request was refused, or failed before an answer started, is free again. A value that is not 1 to 64 characters of letters, digits, dot, underscore or dash is refused 400. The router stores only a hash and never echoes or logs it.
+          schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
       requestBody:
         required: true
         content:
@@ -31,8 +37,8 @@ paths:
       responses:
         "200":
           description: >-
-            Streamed (text/event-stream) or complete (application/json) answer. A stream that fails after it starts ends with one SSE error event, `data: {"error":{...}}`, instead of `data: [DONE]`: UPSTREAM_ERROR when the provider failed, GATEWAY_UNAVAILABLE when the gateway stream broke or went idle. BUDGET_DOWNGRADED when the tenant's budget was exhausted and its policy moved the request to a cheaper tier, named in x-llm-router-tier.
-          x-reasons: [ POLICY_CHEAPEST, POLICY_CAPABLE, POLICY_TENANT_ORDER, SESSION_PIN, BUDGET_DOWNGRADED ]
+            Streamed (text/event-stream) or complete (application/json) answer. A stream that fails after it starts ends with one SSE error event, `data: {"error":{...}}`, instead of `data: [DONE]`: UPSTREAM_ERROR when the provider failed, GATEWAY_UNAVAILABLE when the gateway stream broke or went idle. BUDGET_DOWNGRADED when the tenant's budget was exhausted and its policy moved the request to a cheaper tier, named in x-llm-router-tier. MOVED_AFTER_FAILURE when the first tier failed before its answer started and another tier, no costlier, served (ADR 0026).
+          x-reasons: [ POLICY_CHEAPEST, POLICY_CAPABLE, POLICY_TENANT_ORDER, SESSION_PIN, BUDGET_DOWNGRADED, MOVED_AFTER_FAILURE ]
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
@@ -40,6 +46,8 @@ paths:
               $ref: "#/components/headers/Reason"
             x-llm-router-tier:
               $ref: "#/components/headers/Tier"
+            x-llm-router-dropped:
+              $ref: "#/components/headers/Dropped"
             x-llm-router-lane:
               $ref: "#/components/headers/Lane"
           content:
@@ -48,14 +56,17 @@ paths:
             application/json:
               schema: { type: object }
         "400":
-          description: Body is not JSON or fails the schema.
-          x-reasons: [ INVALID_REQUEST ]
+          description: >-
+            Body is not JSON or fails the schema, or the Idempotency-Key is malformed (INVALID_REQUEST), or the chosen tier's provider cannot take the request (UNSUPPORTED_REQUEST, ADR 0027): it has no user message, ends with an assistant message, or sets a field the provider refuses for a tenant with `unsupported_fields: refuse`. The provider was not called and nothing is charged.
+          x-reasons: [ INVALID_REQUEST, UNSUPPORTED_REQUEST ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"
             x-llm-router-reason:
               $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
         "401":
           description: >-
             No usable bearer token (AUTH_REQUIRED, with `WWW-Authenticate: Bearer`), or the token failed verification (TOKEN_INVALID, with `WWW-Authenticate: Bearer error="invalid_token"`). The token is checked before the body is read.
@@ -70,6 +81,31 @@ paths:
           description: >-
             The token lacks the `chat` scope (INSUFFICIENT_SCOPE, with `WWW-Authenticate: Bearer error="insufficient_scope"`), or a safety detector of a tenant whose safety action is `block` matched the request's text (SAFETY_BLOCKED, ADR 0020). The reply never says which detector matched.
           x-reasons: [ INSUFFICIENT_SCOPE, SAFETY_BLOCKED ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
+        "409":
+          description: >-
+            The Idempotency-Key was used before (ADR 0028). Its first request is still running (IDEMPOTENCY_IN_PROGRESS, with `Retry-After: 5`); or its answer had started, even if it broke later (IDEMPOTENCY_ANSWERED), or its outcome is unknown and an answer may have been paid for (IDEMPOTENCY_UNKNOWN): for these two, a new answer needs a new key.
+          x-reasons: [ IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_ANSWERED, IDEMPOTENCY_UNKNOWN ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+            x-llm-router-lane:
+              $ref: "#/components/headers/Lane"
+            retry-after:
+              $ref: "#/components/headers/RetryAfter"
+        "422":
+          description: The Idempotency-Key was used with a different request body (IDEMPOTENCY_KEY_REUSED, ADR 0028).
+          x-reasons: [ IDEMPOTENCY_KEY_REUSED ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -140,8 +176,8 @@ paths:
               $ref: "#/components/headers/Lane"
         "503":
           description: >-
-            The request's data class allows no tier (NO_ALLOWED_TIER), or none at or above the tenant's min_tier (NO_TIER_AT_MIN), or no suitable tier is healthy (NO_HEALTHY_TIER, with `Retry-After: 5`: a down tier's traffic moves only to a healthy tier no costlier, or in the tenant's own `prefer` order), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site, or the chosen tier, is too loaded to admit this lane (LOAD_SHED, with `Retry-After`; for a full tier from 3 to 8 seconds; a request never moves to another tier because one is full unless its tenant set `when_full: cheaper`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`), or, for a tenant whose safety action is `block`, screening did not finish (SCREENING_UNAVAILABLE, with `Retry-After: 2`). A data class that cannot be determined never refuses a request: it gets the fallback class (ADR 0020). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
-          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, NO_TIER_AT_MIN, NO_HEALTHY_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE ]
+            The request's data class allows no tier (NO_ALLOWED_TIER), or none at or above the tenant's min_tier (NO_TIER_AT_MIN), or no suitable tier is healthy (NO_HEALTHY_TIER, with `Retry-After: 5`: a down tier's traffic moves only to a healthy tier no costlier, or in the tenant's own `prefer` order), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site, or the chosen tier, is too loaded to admit this lane (LOAD_SHED, with `Retry-After`; for a full tier from 3 to 8 seconds; a request never moves to another tier because one is full unless its tenant set `when_full: cheaper`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`), or, for a tenant whose safety action is `block`, screening did not finish (SCREENING_UNAVAILABLE, with `Retry-After: 2`), or the request has an Idempotency-Key and the quota store cannot check it (IDEMPOTENCY_UNAVAILABLE, with `Retry-After: 2`). A data class that cannot be determined never refuses a request: it gets the fallback class (ADR 0020). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, NO_TIER_AT_MIN, NO_HEALTHY_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, IDEMPOTENCY_UNAVAILABLE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -211,10 +247,16 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER and MODEL_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER, IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_UNAVAILABLE and MODEL_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
+    Dropped:
+      description: Request fields the serving tier's provider refuses, left out of the call (ADR 0027), separated by commas. Absent when none were.
+      schema:
+        type: string
+        examples:
+          - temperature,top_p
   schemas:
     Error:
       type: object
@@ -228,6 +270,7 @@ components:
               type: string
               enum:
                 - INVALID_REQUEST
+                - UNSUPPORTED_REQUEST
                 - NOT_FOUND
                 - METHOD_NOT_ALLOWED
                 - BODY_TOO_LARGE
@@ -248,6 +291,11 @@ components:
                 - QUOTA_UNAVAILABLE
                 - BUDGET_EXHAUSTED
                 - BUDGET_UNAVAILABLE
+                - IDEMPOTENCY_IN_PROGRESS
+                - IDEMPOTENCY_ANSWERED
+                - IDEMPOTENCY_UNKNOWN
+                - IDEMPOTENCY_KEY_REUSED
+                - IDEMPOTENCY_UNAVAILABLE
                 - SAFETY_BLOCKED
                 - TEXT_TOO_LARGE_TO_SCREEN
                 - SCREENING_UNAVAILABLE
