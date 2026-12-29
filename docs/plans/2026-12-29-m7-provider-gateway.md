@@ -234,7 +234,7 @@ As built: the router's `upstream_started` line carries `attempt`, so its calls a
 | Observability | Met | `llm_router_attempts_total`, `llm_router_saved_requests_total` and `llm_router_unbilled_micro_total`, checked end to end; idempotency outcomes in `llm_router_log_events_total` by reason |
 | Tests in CI | Met | All seven CI jobs green on #88: 982 unit tests, 40 Spin smoke tests, 40 SQL tests, 70 Redis tests and 76 end-to-end tests, including the exit proof |
 | Least privilege, no secrets | Met | The router's Redis user gained only the `~idem:*` keys, with its ACL test; an idempotency record never holds the request or the answer; no new outbound host in the app manifests and no new dependency; the key for the real-provider test was read from standard input and is in no file; gitleaks clean. Secret store still in M9 |
-| Versioned deploys | Pending | Changelog, runbook and READMEs are up to date; the owner releases `v0.7.0` |
+| Versioned deploys | Met | Changelog, runbook, READMEs and ADRs are up to date; the owner released `v0.7.0` on 2026-12-29 (`85a47f1`) |
 
 ## Not in this milestone
 
