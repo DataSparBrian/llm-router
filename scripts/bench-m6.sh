@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # M6 load runs (plan Task 7, Step 1): router-added time to first byte at 1 KiB, streaming, against
-# the mock with the same body. In order:
+# the mock. In order:
 #   no-capacity    priced tier, router with no stated capacity: decide makes no store call
 #   priced, free   router-decide: decide's one store call on every request
 #   tier-down      the first tier fails all through the run; traffic moves to the tenant's next one
 #   nearly-full    the first tier's slots are taken up to 40 short of Standard's limit
-#   downgrade      over budget on the first tier: reserve, refusal, slot moved, second reserve (M4)
+#   downgrade      over budget on the first tier: reserve, refusal, slot moved, second reserve
+#                  (M4's run, with its one-line prompt)
 # Needs k6 on PATH and the stack up with production timeouts and room on every tier of
 # router-decide, for example:
 #   MODEL_SAMPLE_RATE=0 npm run gen:dev && npm run build
@@ -93,6 +94,7 @@ granted="$(node scripts/ledger-admin.ts spend dev-tenant-load-down |
   node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).grantedMicro')"
 node scripts/ledger-admin.ts budget dev-tenant-load-down \
   $((granted + DOWNGRADE_ALLOWANCE_MICRO)) downgrade >/dev/null
-run downgrade dev-client-load-down "$ROUTER_DECIDE_PORT" router-decide -
+# M4's one-line prompt, so the results compare and the allowance lasts for the whole run.
+run downgrade dev-client-load-down "$ROUTER_DECIDE_PORT" router-decide - -e PROMPT_BYTES=0
 echo "summaries: $STACK_DIR/bench-m6-$LABEL-*.json"
 exit "$status"
