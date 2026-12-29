@@ -8,3 +8,10 @@ path = ".spin/auth-keys.db"
 [key_value_store.breaker]
 type = "spin"
 path = ".spin/breaker.db"
+
+# A new connection for each outbound call. Spin's server does not set TCP_NODELAY, so on a reused
+# connection the first event of an answer waits about 40 ms behind the headers (delayed
+# acknowledgements). The cost is one handshake per call to the gateway, ledger, classifier and
+# issuer, so keep those close to the router.
+[outbound_http]
+connection_pooling = false

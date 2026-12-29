@@ -67,6 +67,7 @@ wait_healthy() { # name, port
   done
 }
 
+# As apps/router/runtime-config.toml, which says why connections are not reused.
 # Each router gets its own breaker store (and the no-issuer router its own key cache), so one
 # router's quota-store failures never open another's breaker.
 runtime_config() {
@@ -79,6 +80,9 @@ path = "$auth_keys"
 [key_value_store.breaker]
 type = "spin"
 path = "$PWD/$STACK_DIR/$name-breaker.db"
+
+[outbound_http]
+connection_pooling = false
 TOML
   echo "$STACK_DIR/$name-runtime-config.toml"
 }

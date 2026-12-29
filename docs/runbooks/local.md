@@ -423,6 +423,10 @@ In this stack the routers reach the proxy through a port Docker publishes, which
 
 `scripts/bench-m6.sh` measures tier choice at 1 KiB: with and without decide's store call, on a free tier, with the first tier down, with it nearly full, and with a budget downgrade that reserves twice. Its header gives the stack settings it needs. After each run it prints, from the router's log, where the requests went and what each call took (`scripts/decide-times.ts`).
 
+`scripts/bench-m7.sh` compares this checkout with an earlier release in turn on one stack (`OLD_DIR`, a checkout of that release): priced, free, first tier down, and with idempotency keys. Then it kills a provider under load, and freezes one, and prints how long clients waited by outcome and number of provider calls (`scripts/attempt-times.ts`). Time to first byte now ends at the first content, because the router holds the headers until then (ADR 0026).
+
+If the first byte is about 40 ms later than the calls in the log explain, check that the router's runtime config has `connection_pooling = false` under `[outbound_http]` (`apps/router/runtime-config.toml` says why).
+
 The compiled detectors are part of the router's Wasm file, and each of these two tenants adds about 46 MB: in the control builds on the test machine the file was 114.6 MB, against 22.8 MB with both tenants cut to one detector (an earlier local check gave 20 to 25 MB per tenant). The build used for the load runs was 111.2 MB. The larger file added about 1 ms to p95 time to first byte, and the router held 759 MiB idle (`docs/results/m5-baseline.md`). Start-up time with many such tenants has not been measured.
 
 CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a second for 10 s against the CI stack, three times. A run with errors or dropped requests fails the job at once; latency is judged on the median of the three runs (`scripts/ci-load-median.ts`): router-added p95 and the burst test's 429 p95, each under 50 ms. One run's p95 is only its tenth-worst request, so a single slow run on a shared runner does not fail the job.

@@ -160,9 +160,11 @@ export type FakeLedgerCall = { path: string; body: Record<string, unknown>; answ
 export async function startFakeLedger(): Promise<{
   url: string;
   calls: FakeLedgerCall[];
+  connections: () => number; // opened so far
   close: () => Promise<void>;
 }> {
   const calls: FakeLedgerCall[] = [];
+  let connections = 0;
   const server = createHttpServer((request, response) => {
     let text = "";
     request.on("data", (chunk: Buffer) => (text += chunk.toString()));
@@ -178,11 +180,15 @@ export async function startFakeLedger(): Promise<{
       calls.push({ path, body, answeredAt: Date.now() });
     });
   });
+  server.on("connection", () => {
+    connections += 1;
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${String(port)}`,
     calls,
+    connections: () => connections,
     close: () =>
       new Promise((resolve) =>
         server.close(() => {
