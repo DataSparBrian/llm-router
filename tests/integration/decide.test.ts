@@ -133,12 +133,15 @@ afterAll(() => {
 });
 
 describe("tier health", () => {
+  // A failing request moves to the next tier no costlier (ADR 0026), so its client gets an answer.
+  const MOVED = { status: 200, tier: "small", reason: "MOVED_AFTER_FAILURE" };
+
   it("skips a failing tier after three failures, probes it once, and restores it", async () => {
     const session = randomUUID();
     expect(await send({ complex: true, session })).toMatchObject({ status: 200, tier: "large" });
 
     await failModel("large-model", 500);
-    for (let i = 0; i < 3; i += 1) expect((await send({ complex: true })).status).toBe(502);
+    for (let i = 0; i < 3; i += 1) expect(await send({ complex: true })).toMatchObject(MOVED);
     let openedMs = Date.now();
     expect(events("tier_breaker_open").at(-1)).toMatchObject({
       tier: "large",
@@ -159,12 +162,14 @@ describe("tier health", () => {
     expect(await decisionOf(pinned)).toMatchObject({ pin: "broken", pinBroken: "unhealthy" });
     expect(await largeCalls()).toBe(calls);
 
-    // After the open time one request probes it; the probe fails, so the tier is out again.
+    // After the open time one request probes it, once; the probe fails, so the tier is out again.
     await sleep(openedMs + OPEN_MS + 200 - Date.now());
-    expect((await send({ complex: true })).status).toBe(502);
+    expect(await send({ complex: true })).toMatchObject(MOVED);
     openedMs = Date.now();
     calls += 1;
-    expect(await send({ complex: true })).toMatchObject({ status: 200, tier: "small" });
+    const skipped = await send({ complex: true });
+    expect(skipped).toMatchObject({ status: 200, tier: "small" });
+    expect(skipped.reason).not.toBe(MOVED.reason);
     expect(await largeCalls()).toBe(calls);
 
     await failModel("large-model", 0);
@@ -348,7 +353,7 @@ describe("failure modes", () => {
       await withoutBreakerStore("router-decide", async () => {
         for (let i = 0; i < 5; i += 1) {
           const sent = await send({ complex: true });
-          expect(sent.status).toBe(502);
+          expect(sent).toMatchObject({ status: 200, reason: "MOVED_AFTER_FAILURE" });
           expect(await decisionOf(sent)).toMatchObject({ tier: "large" });
           const names = (await linesOf(sent)).map((line) => line.event);
           expect(names).toContain("health_store_error");

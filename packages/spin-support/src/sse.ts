@@ -30,6 +30,15 @@ export type WatchOptions = {
   // blank line). Only what it returns is sent, and only it can say that the answer is complete;
   // [DONE] and error events are then not looked for, and keepEvent is not called.
   translate?: (event: string) => TranslatedEvent;
+  // How long the whole stream may still run. At 0 it fails like an idle one, so an upstream that
+  // only sends pings cannot keep it open for ever.
+  remainingMs?: () => number;
+};
+
+// A stream another reader has already taken chunks from: held is what it took, in order.
+export type StartedStream = {
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+  held: readonly Uint8Array[];
 };
 
 // An SSE event ends at a blank line; any of the three line endings is allowed.
@@ -47,6 +56,29 @@ export function eventData(event: string): string {
     .join("\n");
 }
 
+export function isDoneEvent(event: string): boolean {
+  return DONE_LINE.test(event);
+}
+
+export function isErrorEvent(event: string): boolean {
+  return ERROR_LINE.test(event);
+}
+
+// The first complete event in the buffer: without its blank line (event) and with it (raw), and
+// what follows it. undefined when no event is complete.
+export function takeEvent(
+  buffer: string,
+): { event: string; raw: string; rest: string } | undefined {
+  const boundary = EVENT_BOUNDARY.exec(buffer);
+  if (boundary === null) return undefined;
+  const rawEnd = boundary.index + boundary[0].length;
+  return {
+    event: buffer.slice(0, boundary.index),
+    raw: buffer.slice(0, rawEnd),
+    rest: buffer.slice(rawEnd),
+  };
+}
+
 export function isEventStream(contentType: string | null): boolean {
   const mediaType = contentType?.split(";")[0]?.trim().toLowerCase();
   return mediaType === "text/event-stream";
@@ -58,12 +90,13 @@ export function isEventStream(contentType: string | null): boolean {
 // options.errorEvent instead, so a client can always tell a complete answer from a cut-off one.
 // A partial event left when the upstream fails is dropped, never relayed.
 export function watchSse(
-  body: ReadableStream<Uint8Array>,
+  source: ReadableStream<Uint8Array> | StartedStream,
   options: WatchOptions,
 ): ReadableStream<Uint8Array> {
-  const reader = body.getReader();
+  const { reader, held } = "reader" in source ? source : { reader: source.getReader(), held: [] };
   const decoder = new TextDecoder();
   let buffer = "";
+  for (const chunk of held) buffer += decoder.decode(chunk, { stream: true });
   let ended = false;
 
   const end = async (outcome: StreamOutcome): Promise<void> => {
@@ -109,12 +142,12 @@ export function watchSse(
     if (options.translate !== undefined) {
       return relayTranslated(controller, options.translate(event));
     }
-    if (DONE_LINE.test(event)) {
+    if (isDoneEvent(event)) {
       controller.enqueue(encoder.encode(raw));
       await close(controller, "completed");
       return true;
     }
-    if (ERROR_LINE.test(event)) {
+    if (isErrorEvent(event)) {
       if (options.upstreamErrorEvent === "replace") {
         await fail(controller);
       } else {
@@ -131,20 +164,18 @@ export function watchSse(
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       for (;;) {
-        const boundary = EVENT_BOUNDARY.exec(buffer);
-        if (boundary !== null) {
-          const rawEnd = boundary.index + boundary[0].length;
-          const event = buffer.slice(0, boundary.index);
-          const raw = buffer.slice(0, rawEnd);
-          buffer = buffer.slice(rawEnd);
+        const next = takeEvent(buffer);
+        if (next !== undefined) {
+          buffer = next.rest;
           // A dropped event enqueued nothing: carry on to the next one in this pull.
-          if (await relay(controller, event, raw)) return;
+          if (await relay(controller, next.event, next.raw)) return;
           continue;
         }
 
         let result: ReadableStreamReadResult<Uint8Array> | typeof TIMED_OUT;
         try {
-          result = await withDeadline(reader.read(), options.idleMs);
+          const waitMs = Math.min(options.idleMs, options.remainingMs?.() ?? options.idleMs);
+          result = waitMs > 0 ? await withDeadline(reader.read(), waitMs) : TIMED_OUT;
         } catch {
           await fail(controller);
           return;
@@ -156,7 +187,7 @@ export function watchSse(
         if (result.done) {
           buffer += decoder.decode();
           // A final event without its blank line still counts, if it is a proper end.
-          if (options.translate !== undefined || DONE_LINE.test(buffer.trim())) {
+          if (options.translate !== undefined || isDoneEvent(buffer.trim())) {
             await relay(controller, buffer.trim(), buffer);
           }
           if (!ended) await fail(controller);

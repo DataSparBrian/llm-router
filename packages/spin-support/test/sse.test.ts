@@ -204,3 +204,37 @@ describe("watchSse", () => {
     });
   });
 });
+
+describe("watchSse with a time limit for the whole stream", () => {
+  it("ends a stream that only pings, with the error event", async () => {
+    const started = Date.now();
+    const pings = Array.from({ length: 50 }, (): Step[] => [10, ": ping\n\n"]).flat();
+    const { stream: upstream, state } = scripted(pings);
+    const onEnd = vi.fn();
+    const stream = watchSse(upstream, {
+      idleMs: 1000,
+      remainingMs: () => 100 - (Date.now() - started),
+      errorEvent: ERROR_EVENT,
+      upstreamErrorEvent: "end",
+      onEnd,
+    });
+    const text = await readText(stream);
+    expect(Date.now() - started).toBeLessThan(400);
+    expect(text.endsWith(ERROR_EVENT)).toBe(true);
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith("upstream_error");
+    expect(state.cancelled).toBe(true);
+  });
+
+  it("goes on from what another reader already took", async () => {
+    const reader = scripted(["data: 2\n\n", "data: [DONE]\n\n"]).stream.getReader();
+    const held = [
+      new TextEncoder().encode("data: 1\n\nda"),
+      new TextEncoder().encode("ta: 1b\n\n"),
+    ];
+    const stream = watchSse(
+      { reader, held },
+      { idleMs: 1000, errorEvent: ERROR_EVENT, upstreamErrorEvent: "end" },
+    );
+    expect(await readText(stream)).toBe("data: 1\n\ndata: 1b\n\ndata: 2\n\ndata: [DONE]\n\n");
+  });
+});

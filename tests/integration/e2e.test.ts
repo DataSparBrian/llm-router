@@ -79,11 +79,17 @@ describe("end to end through router, gateway and mock provider", () => {
     expect(await response.json()).toMatchObject({ error: { code: "UPSTREAM_ERROR" } });
   });
 
-  it("returns 502 UPSTREAM_ERROR when the provider fails before the first token", async () => {
-    await armFault("before-first-token");
-    const response = await chat(ROUTER, { stream: true });
-    expect(response.status).toBe(502);
-    expect(response.headers.get("x-llm-router-reason")).toBe("UPSTREAM_ERROR");
+  it("calls the provider again when it fails before the first token (ADR 0026)", async () => {
+    for (const mode of ["before-first-token", "drop-before-headers", "drop-before-content"]) {
+      await armFault(mode);
+      const requestId = `e2e-retried-${mode}`;
+      const response = await chat(ROUTER, { stream: true }, { "x-request-id": requestId });
+      expect(response.status, mode).toBe(200);
+      expect(response.headers.get("x-llm-router-reason"), mode).toBe("POLICY_CHEAPEST");
+      expect((await response.text()).trimEnd().endsWith("data: [DONE]"), mode).toBe(true);
+      const lines = logLines("router").filter((line) => line.requestId === requestId);
+      expect(lines.filter((line) => line.event === "attempt_failed")).toHaveLength(1);
+    }
   });
 
   it("returns 502 GATEWAY_UNAVAILABLE when the gateway is unreachable", async () => {
