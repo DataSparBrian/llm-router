@@ -4,21 +4,43 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
-M6 (decide and health), in progress for 0.6.0.
+## [0.6.0] - 2026-12-29
 
-- **Breaking:** every tier needs a `capability` rank in config (a positive integer, unique, higher is more capable). Fix: add `capability: <n>` to each `router.tiers.<tier>`.
-- Tenant settings `prefer`, `min_tier` and `when_full`; reasons `NO_TIER_AT_MIN`, `NO_HEALTHY_TIER`, `POLICY_CHEAPEST`, `POLICY_CAPABLE`, `POLICY_TENANT_ORDER`, `SESSION_PIN` (ADRs 0023 and 0024; routing uses them from M6 Tasks 2 to 4).
-- **Changed defaults:** `decide` ranks tiers instead of taking the first one the data class lists: cheapest first for a simple request, most capable first for a complex one, or the tenant's `prefer`; `min_tier` sets a floor. To keep a class's listed order, set the tenant's `prefer` to that list. A complexity score of 1 now ranks as low. A budget downgrade picks the most capable tier that fits, not the costliest. Reason `STUB_DEFAULT_TIER` is gone.
+M6, decide and health: the router ranks the tiers a request may use by the tenant's policy, leaves out one that is down, limits each tier by lane, keeps a session on its tier, and logs what happened to every tier.
+
+Measured with 64 detectors per tenant and 1 KiB prompts at 50 requests a second (`docs/results/m6-baseline.md`): the router adds 33.79 to 34.27 ms at p95 on a priced tier (target 35 ms), also with a tier down or nearly full, and 20.25 to 20.52 ms on a free one (target 25 ms). With the model check on for 40% of requests, up to 34.65 and 21.08 ms. A budget downgrade adds 48.42 to 48.74 ms (M4: 61.65 ms).
+
+### Breaking
+
+- Every tier needs a `capability` rank in config (a positive integer, unique, higher is more capable). Fix: add `capability: <n>` to each `router.tiers.<tier>`.
+
+### Added
+
+- Tenant settings `prefer`, `min_tier` and `when_full`; reasons `NO_TIER_AT_MIN`, `NO_HEALTHY_TIER`, `POLICY_CHEAPEST`, `POLICY_CAPABLE`, `POLICY_TENANT_ORDER`, `SESSION_PIN` (ADRs 0023 and 0024).
 - Tier health: a tier that fails three times in a row is left out for 5 s, then tried with one request; its traffic moves only to a tier no costlier, or to the next in the tenant's `prefer` list (ADR 0023).
 - Tier capacity: `tier_max_in_flight` states how many requests each tier can run at a site, divided by lane (Reserved 100%, Priority 90%, Standard 80%, Flex and Batch 70% by default). A request whose tier is full gets 503 `LOAD_SHED` with `Retry-After` from 3 to 8 s, or moves to a tier no costlier when its tenant sets `when_full: cheaper` (ADR 0023).
-- The decision log: every request that reaches `decide`, refused or served, logs one `route_decided` line with `tiers`, what happened to each configured tier, and `complexityScore`. A refusal now logs that line before `request_failed`, with the refusal as its reason.
 - Session pins: requests with the same `x-llm-router-session` value stay on one tier for 30 minutes (ADR 0024), also when a cheaper tier that ranks first is down (ADR 0025). Only a hash of the value is stored.
-- `request_completed` lines carry `outputTokens` when the provider reported its usage, and `scripts/complexity-report.ts` reports output length per complexity score.
+- The decision log: every request that reaches `decide`, refused or served, logs one `route_decided` line with `tiers`, what happened to each configured tier, and `complexityScore`. A refusal now logs that line before `request_failed`, with the refusal as its reason.
 - Metrics `llm_router_decisions_total`, `llm_router_tier_outcomes_total` and `llm_router_tier_breaker_events_total`, and the log event `health_store_error`: the breaker store could not be read or written, so every tier counts as healthy. The exit proof `tests/integration/decide.test.ts`, on a seventh local router with tier capacities.
-- Fixed: with the ledger unreachable, a freshly started router on a busy machine could answer a paid request 500 instead of 503 `BUDGET_UNAVAILABLE`. The Spin runtime ended the request when the connection failed while its body was being sent; the router now lets the event loop turn once before it sends a body.
-- Measured at 1 KiB with the model check off (`docs/results/m6-baseline.md`): the router adds 33.79 to 34.24 ms at p95 on a priced tier (target 35 ms), also with a tier down or nearly full, and 20.25 to 20.39 ms on a free one (target 25 ms). A budget downgrade adds 48.42 to 48.74 ms (M4: 61.65 ms).
-- Fixed: the log report scripts crashed on, or skipped, log lines holding two records.
+- `request_completed` lines carry `outputTokens` when the provider reported its usage, and `scripts/complexity-report.ts` reports output length per complexity score.
+- Results: `docs/results/m6-baseline.md`.
+
+### Changed
+
+- **Defaults:** `decide` ranks tiers instead of taking the first one the data class lists: cheapest first for a simple request, most capable first for a complex one, or the tenant's `prefer`; `min_tier` sets a floor. To keep a class's listed order, set the tenant's `prefer` to that list. A complexity score of 1 now ranks as low. A budget downgrade picks the most capable tier that fits, not the costliest. Reason `STUB_DEFAULT_TIER` is gone.
 - A region stops asking the global ledger for 5 s once it reports nothing left. The router build refuses a Wasm file over `router.max_wasm_mb` (150). Text over 64 KiB is logged as a warning. The CI load check uses the median of three runs, and when the runner is too slow for the 50 ms target, compares the change with its base commit on the same runner.
+
+### Fixed
+
+- With the ledger unreachable, a freshly started router on a busy machine could answer a paid request 500 instead of 503 `BUDGET_UNAVAILABLE`. The Spin runtime ended the request when the connection failed while its body was being sent; the router now lets the event loop turn once before it sends a body.
+- The log report scripts crashed on, or skipped, log lines holding two records.
+
+### Known limits
+
+- The priced tier has under 1 ms of room to its target. The model check together with a tier down was not measured.
+- A complexity score of 1 ranks as low. Whether that is right needs a run on real traffic, which has not happened.
+- Tier health is kept per router node: each node learns of a down tier from its own failures.
+- Start-up time against tenant count and prompts over 64 KiB are still not measured.
 
 ## [0.5.0] - 2026-12-28
 
