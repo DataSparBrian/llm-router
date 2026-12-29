@@ -15,7 +15,12 @@ import {
 } from "@llm-router/contracts";
 import { sha256Base64url, signAssertion } from "@llm-router/auth/assertion";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
-import { isEventStream, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
+import {
+  eventData,
+  isEventStream,
+  watchSse,
+  type StreamOutcome,
+} from "@llm-router/spin-support/sse";
 
 export type Timeouts = { headersMs: number; idleMs: number; totalMs: number };
 
@@ -119,15 +124,6 @@ export function usageOf(value: unknown): Usage | undefined {
   const output = value.usage.completion_tokens;
   const count = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
   return count(input) && count(output) ? { input, output } : undefined;
-}
-
-// The data of one SSE event: its data lines joined with newlines.
-function eventData(event: string): string {
-  return event
-    .split(/\r\n|\n|\r/u)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(line.startsWith("data: ") ? 6 : 5))
-    .join("\n");
 }
 
 function logBase(input: ServeInput): Pick<LogFields, "requestId" | "traceId" | "tier"> {

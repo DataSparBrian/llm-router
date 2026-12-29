@@ -59,11 +59,12 @@ gateway:
   tiers:
     small: { origin_variable: tier_small_origin, base_path: /v1, model: small-model }
     large: { origin_variable: tier_large_origin, base_path: /v1, model: large-model }
-    frontier:
-      {
+    frontier: {
         origin_variable: tier_frontier_origin,
         base_path: /v1,
         model: frontier-model,
+        adapter: anthropic,
+        effort: low, # a thinking model spends part of max_tokens on thinking
         api_key_variable: tier_frontier_key,
       }
     economy: { origin_variable: tier_economy_origin, base_path: /v1, model: economy-model }

@@ -1,19 +1,22 @@
 import {
   HEADER,
+  droppedFieldsHeader,
   errorResponse,
   sseErrorEvent,
   type ChatRequest,
+  type DroppedField,
   type ErrorReason,
   type GatewayConfig,
   type LogFields,
   type Logger,
+  type UnsupportedFieldRule,
   type UpstreamClass,
 } from "@llm-router/contracts";
 import { TIMED_OUT, withDeadline } from "@llm-router/spin-support/deadline";
 import { isLoopback, parseOrigin } from "@llm-router/spin-support/origin";
 import { isEventStream, watchSse, type StreamOutcome } from "@llm-router/spin-support/sse";
 import { adapterFor } from "./adapters/index.ts";
-import type { Adapter } from "./adapters/types.ts";
+import type { Adapter, AdapterContext } from "./adapters/types.ts";
 
 export type Timeouts = { headersMs: number; idleMs: number; totalMs: number };
 
@@ -23,6 +26,7 @@ export type ForwardInput = {
   requestId: string;
   traceId?: string;
   startedAt: number;
+  unsupportedFields?: UnsupportedFieldRule; // absent: drop
 };
 
 export type ForwardDeps = {
@@ -34,7 +38,7 @@ export type ForwardDeps = {
   now: () => number;
 };
 
-type Upstream = { url: string; init: RequestInit; adapter: Adapter };
+type Upstream = { url: string; init: RequestInit; adapter: Adapter; dropped: DroppedField[] };
 
 function logBase(input: ForwardInput): Pick<LogFields, "requestId" | "traceId"> {
   return input.traceId === undefined
@@ -42,11 +46,16 @@ function logBase(input: ForwardInput): Pick<LogFields, "requestId" | "traceId"> 
     : { requestId: input.requestId, traceId: input.traceId };
 }
 
-function successHeaders(requestId: string, contentType: string): Record<string, string> {
+function successHeaders(
+  requestId: string,
+  contentType: string,
+  dropped: DroppedField[],
+): Record<string, string> {
   return {
     "content-type": contentType,
     [HEADER.requestId]: requestId,
     [HEADER.reason]: "FORWARDED",
+    ...(dropped.length === 0 ? {} : { [HEADER.dropped]: droppedFieldsHeader(dropped) }),
   };
 }
 
@@ -93,6 +102,15 @@ function completed(input: ForwardInput, deps: ForwardDeps): void {
   });
 }
 
+function adapterContext(input: ForwardInput, deps: ForwardDeps): AdapterContext {
+  return {
+    nowS: Math.floor(deps.now() / 1000),
+    onUnknownStop: () => {
+      deps.log.error({ ...logBase(input), event: "stop_reason_unknown", tier: input.tier });
+    },
+  };
+}
+
 function discard(response: Response): void {
   response.body?.cancel().catch(() => undefined);
 }
@@ -110,9 +128,6 @@ function buildUpstream(input: ForwardInput, deps: ForwardDeps): Upstream | Error
   const origin = parseOrigin(deps.getVariable(tier.origin_variable));
   if (origin === undefined) return "CONFIG_INVALID";
 
-  const adapter = adapterFor(tier.adapter);
-  if (adapter === undefined) return "CONFIG_INVALID";
-
   let key: string | undefined;
   if (tier.api_key_variable !== undefined) {
     // A key is sent only over https, or plain http to this machine (local testing).
@@ -121,10 +136,15 @@ function buildUpstream(input: ForwardInput, deps: ForwardDeps): Upstream | Error
     if (key === "") return "CONFIG_INVALID"; // fail closed (ADR 0007)
   }
 
+  const adapter = adapterFor(tier.adapter);
   const request = adapter.request(input.body, tier, key);
   if (request === "UNSUPPORTED_REQUEST") return request;
+  if (request.dropped.length > 0 && input.unsupportedFields === "refuse") {
+    return "UNSUPPORTED_REQUEST";
+  }
   return {
     adapter,
+    dropped: request.dropped,
     url: `${origin.replace(/\/+$/, "")}${request.path}`,
     init: {
       method: "POST",
@@ -177,16 +197,18 @@ async function forwardStream(
       durationMs: deps.now() - input.startedAt,
     });
   };
+  const translate = upstream.adapter.events?.(adapterContext(input, deps));
   const body = watchSse(response.body, {
     idleMs: deps.timeouts.idleMs,
     errorEvent: sseErrorEvent("UPSTREAM_ERROR", input.requestId),
     upstreamErrorEvent: "replace",
     onEnd,
+    ...(translate === undefined ? {} : { translate }),
   });
   return new Response(body, {
     status: 200,
     headers: {
-      ...successHeaders(input.requestId, "text/event-stream"),
+      ...successHeaders(input.requestId, "text/event-stream", upstream.dropped),
       "cache-control": "no-cache",
     },
   });
@@ -226,13 +248,13 @@ async function forwardComplete(
     // The late body is being read by text(), which locks it; it ends with the instance.
     return failure(input, deps, "UPSTREAM_ERROR");
   }
-  const answer = upstream.adapter.complete(text);
+  const answer = upstream.adapter.complete(text, adapterContext(input, deps));
   if (answer === undefined) return failure(input, deps, "UPSTREAM_ERROR");
 
   completed(input, deps);
   return new Response(answer, {
     status: 200,
-    headers: successHeaders(input.requestId, "application/json"),
+    headers: successHeaders(input.requestId, "application/json", upstream.dropped),
   });
 }
 

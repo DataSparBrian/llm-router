@@ -641,22 +641,23 @@ describe("decide settings (M6 plan D3, D5, D8; ADRs 0023 and 0024)", () => {
 });
 
 describe("provider adapters (M7, ADR 0027)", () => {
-  const frontier = "model: frontier-model,";
+  const small = "model: small-model }";
+  const withSmall = (extra: string) => example.replace(small, `model: small-model, ${extra} }`);
 
   test("adapter defaults to openai; anthropic is accepted, others are refused", () => {
     expect(parseGatewayConfig(example).tiers.small?.adapter).toBe("openai");
-    const claude = example.replace(frontier, `${frontier} adapter: anthropic, effort: low,`);
-    expect(parseGatewayConfig(claude).tiers.frontier).toMatchObject({
+    const claude = withSmall("adapter: anthropic, effort: low");
+    expect(parseGatewayConfig(claude).tiers.small).toMatchObject({
       adapter: "anthropic",
       effort: "low",
     });
-    const other = example.replace(frontier, `${frontier} adapter: gemini,`);
-    expect(errorPath(() => parseGatewayConfig(other))).toBe("gateway.tiers.frontier.adapter");
+    const other = withSmall("adapter: gemini");
+    expect(errorPath(() => parseGatewayConfig(other))).toBe("gateway.tiers.small.adapter");
   });
 
   test("effort is only for the anthropic adapter", () => {
-    const wrong = example.replace(frontier, `${frontier} effort: low,`);
-    expect(errorPath(() => parseGatewayConfig(wrong))).toBe("gateway.tiers.frontier.effort");
+    const wrong = withSmall("effort: low");
+    expect(errorPath(() => parseGatewayConfig(wrong))).toBe("gateway.tiers.small.effort");
   });
 
   test("a tenant may refuse unsupported fields; by default they are dropped", () => {

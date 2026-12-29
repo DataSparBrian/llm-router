@@ -174,7 +174,12 @@ async function handleChat(
   if (typeof body === "string") return reject(scope, deps, body);
 
   return forward(
-    { ...scope, tier, body },
+    {
+      ...scope,
+      tier,
+      body,
+      unsupportedFields: request.headers.get(HEADER.unsupported) === "refuse" ? "refuse" : "drop",
+    },
     {
       config: settings.config,
       timeouts: settings.timeouts,

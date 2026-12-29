@@ -4,6 +4,15 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Added
+
+- Tiers that speak the Claude Messages API: `adapter: anthropic` and an optional `effort` (ADR 0027). Request fields the provider refuses are left out and named in `x-llm-router-dropped`; a tenant can set `unsupported_fields: refuse` to get 400 `UNSUPPORTED_REQUEST` instead.
+
+### Changed
+
+- A provider's 401, 402, 403 or 404 (a refused key, an unpaid account, an unknown model) now counts against its tier, class `account`. Before, a revoked key failed every request without the tier being left out.
+- The `frontier` tier in `config/example.yaml` is now a Claude tier.
+
 ## [0.6.1] - 2026-12-29
 
 ### Fixed

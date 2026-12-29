@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { importHmacKey, sha256Base64url, signAssertion } from "@llm-router/auth/assertion";
 import { MAX_REQUEST_BODY_BYTES } from "@llm-router/contracts";
@@ -12,6 +13,7 @@ import {
 } from "./spin.ts";
 
 const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
+const PROVIDER_KEY = `test-${randomUUID()}`;
 const REQUEST_ID = "smoke-test-0001";
 let mock: MockProvider;
 let gateway: SpinApp;
@@ -23,6 +25,7 @@ beforeAll(async () => {
     tier_large_origin: mock.url,
     tier_frontier_origin: mock.url,
     tier_economy_origin: mock.url,
+    tier_frontier_key: PROVIDER_KEY,
     upstream_headers_timeout_ms: "1000",
     upstream_idle_timeout_ms: "2000",
     upstream_total_timeout_ms: "5000",
@@ -96,6 +99,37 @@ describe("gateway under Spin", () => {
     expect(body.choices[0]?.message.content).toBe(CHUNKS.join(""));
   });
 
+  // frontier speaks the Claude Messages API (config/example.yaml).
+  it("translates a Claude stream: chunks, usage, [DONE] and the dropped fields", async () => {
+    const body = { stream: true, max_tokens: 64, temperature: 0 };
+    const response = await chat(body, "frontier");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-llm-router-dropped")).toBe("temperature");
+    const text = await response.text();
+    for (const chunk of CHUNKS) expect(text).toContain(`"content":"${chunk}"`);
+    expect(text).toContain(": started\n\n");
+    expect(text).toContain(`"completion_tokens":${String(CHUNKS.length)}`);
+    expect(text.trimEnd().endsWith("data: [DONE]")).toBe(true);
+  });
+
+  it("translates a complete Claude answer", async () => {
+    const response = await chat({ stream: false, max_tokens: 64 }, "frontier");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      object: "chat.completion",
+      choices: [{ message: { content: CHUNKS.join("") }, finish_reason: "stop" }],
+      usage: { completion_tokens: CHUNKS.length },
+    });
+  });
+
+  it("ends a Claude stream with our error event when the provider is overloaded", async () => {
+    await armFault("overloaded-event");
+    const text = await (await chat({ stream: true, max_tokens: 64 }, "frontier")).text();
+    expect(text).toContain('"code":"UPSTREAM_ERROR"');
+    expect(text).not.toContain("Overloaded");
+    expect(text).not.toContain("[DONE]");
+  });
+
   it("ends a stream broken by the provider with the SSE error event", async () => {
     await armFault("mid-stream");
     const text = await (await chat({ stream: true })).text();
@@ -135,5 +169,6 @@ describe("gateway under Spin", () => {
     const log = readFileSync(gateway.logFile, "utf8");
     expect(log).toContain(`"requestId":"${REQUEST_ID}","event":"request_completed"`);
     expect(log).not.toContain(PROMPT_MARKER);
+    expect(log).not.toContain(PROVIDER_KEY);
   });
 });
