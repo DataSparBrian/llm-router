@@ -2,7 +2,9 @@
 # CI load check (M3 plan D7; M6 plan Task 0f): scripts/bench.sh at 20 streaming requests a second
 # for 10 s against the CI stack, three times. Each run fails at once on errors or dropped
 # requests; latency is judged on the median of the three runs (scripts/ci-load-median.ts):
-# router-added p95 and the burst test's 429 p95, each under TARGET_MS.
+# router-added p95 and the burst test's 429 p95, each under TARGET_MS. Runners differ in speed by
+# more than a change usually costs, so a miss is judged again against the base commit's router on
+# the same runner (scripts/ci-load-compare.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 STACK_DIR=.stack
@@ -19,4 +21,6 @@ for run in $(seq 1 "$RUNS"); do
   cp "$STACK_DIR"/bench-{mock,router,burst}.json "$dir/"
   dirs+=("$dir")
 done
-node scripts/ci-load-median.ts "$TARGET_MS" "${dirs[@]}"
+if node scripts/ci-load-median.ts "$TARGET_MS" "${dirs[@]}"; then exit 0; fi
+echo "== over the target: comparing with the base commit on this machine"
+scripts/ci-load-compare.sh
