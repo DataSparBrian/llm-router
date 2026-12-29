@@ -1,6 +1,6 @@
 # Latency before M8
 
-Status: draft, waiting for the owner's approval of D1 to D3.
+Status: approved by the owner on 2026-12-29 (D1 to D3 as recommended).
 Settles: decision 3 of ADR 0029.
 
 **Goal:** a priced request with an idempotency key adds under 35 ms at p95 again (now up to 36.67 ms), so M8 starts with at least 5 ms of room to the 40 ms target. No change to what the router promises.
