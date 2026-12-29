@@ -122,6 +122,7 @@ export type LogFields = {
   ledgerFailure?: LedgerFailure;
   ledgerMs?: number; // the reserve call
   settleMs?: number; // the settle call
+  outputTokens?: number; // on request_completed, when the provider reported its usage (M6 Task 7)
   // Screening (M5). Labels only: never text, a matched fragment, an offset or a hash. The router
   // passes only configured class and category names; the logger also checks their shape.
   dataClasses?: string[];
@@ -238,7 +239,7 @@ function safeLine(level: "info" | "warn" | "error", fields: LogFields): Record<s
   if (Number.isSafeInteger(fields.inFlight) && (fields.inFlight ?? -1) >= 0) {
     line.inFlight = fields.inFlight;
   }
-  for (const field of ["reservedMicro", "costMicro"] as const) {
+  for (const field of ["reservedMicro", "costMicro", "outputTokens"] as const) {
     const value = fields[field];
     if (Number.isSafeInteger(value) && (value ?? -1) >= 0) line[field] = value;
   }
