@@ -138,6 +138,20 @@ Files: `tests/load/router.k6.js` (tier mix), `scripts/bench-m6.sh` (new), `scrip
 
 As built: Step 1 is in `docs/results/m6-baseline.md`. `decide` fits its share: M5 left 3.2 ms on a priced tier with the model check off, and M6 uses about 2.2 ms, 0.9 ms of it the store call. With the model check on it was not measured.
 
+## Gate check for M6
+
+| Gate | Status | Evidence |
+|---|---|---|
+| Contract | Met | `NO_TIER_AT_MIN` and `NO_HEALTHY_TIER` (503), the tier case of `LOAD_SHED` and the `x-llm-router-session` header in the router's OpenAPI file; contract tests check the codes; `capability` required in config (breaking); ADRs 0023 to 0025 |
+| SLO | Met with the model check off | Router-added p95 at 1 KiB with 64 detectors per tenant, three runs: at most 34.24 ms against 35 ms (priced) and 20.39 ms against 25 ms (free), also with a tier down or nearly full. `decide`'s store call: 1.31 ms at p95 (`docs/results/m6-baseline.md`). Not measured: the model check on, start-up time, 256 KiB prompts |
+| Failure mode | Met | End to end in CI (Task 6): a failing tier is removed after three failures, probed once and restored; provider 4xx answers open nothing; with the quota store down, requests are served uncounted and Flex is refused; with the breaker store unavailable, every tier counts as healthy and it is logged; an unreachable gateway opens its own breaker and no tier's |
+| Observability | Met | One `route_decided` line for every request that reaches `decide`, refused or served, with one outcome for every configured tier (checked over all lines of the end-to-end run); decision, tier-outcome and breaker metrics, checked end to end |
+| Tests in CI | Met | All seven CI jobs green on #75: 839 unit tests, 34 Spin smoke tests, 40 SQL tests, 60 Redis tests and 65 end-to-end tests, including the exit proof |
+| Least privilege, no secrets | Met | The router's Redis user gained only the `~pin:*` keys, with its ACL test; pins store a hash of the tenant and session, never the value; no new outbound host or dependency; gitleaks clean. Secret store still in M9 |
+| Versioned deploys | Open | Changelog, runbook, READMEs and ADRs are up to date; `v0.6.0` waits for the owner |
+
+The complexity outcome check (Task 7, Step 2) has its tool but no real traffic to run on, so a score of 1 ranks as low until the owner decides otherwise.
+
 ## Changes
 
 - Revision 1: first draft. D3 settled (option b; per-site share, default 0.2). D5 settled (option a). D6 settled (recommended rules).
