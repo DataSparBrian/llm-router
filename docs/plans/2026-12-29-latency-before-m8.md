@@ -1,0 +1,71 @@
+# Latency before M8
+
+Status: draft, waiting for the owner's approval of D1 to D3.
+Settles: decision 3 of ADR 0029.
+
+**Goal:** a priced request with an idempotency key adds under 35 ms at p95 again (now up to 36.67 ms), so M8 starts with at least 5 ms of room to the 40 ms target. No change to what the router promises.
+
+## Where the time goes
+
+Measured on 2026-12-29 at `v0.7.0` on a small cloud machine (4 cores), 1 KiB prompts, priced tier, 8 requests a second, with timing marks in temporary builds. It is slower than the test machine (median 57 ms against 30.6 ms), so read shares, not milliseconds. Timed with setting D1 on, whose median is about 50 ms.
+
+| Step, in order | Median, ms | Notes |
+|---|---|---|
+| Read settings | 3.7 | 34 separate calls to the host, about 0.08 ms each |
+| Check the token | 4.2 | 2.8 of it getting the public key ready |
+| Read the body | 0.6 | |
+| Quota | 3.2 | |
+| Detectors | 1.8 | |
+| Choose the tier | 2.6 | with its store call and the breaker reads |
+| **Reserve the budget** | **21.9** | inside the ledger 11.0: database 4.1, settings 2.2, the rest checks. About 8 is the hop and starting the ledger's instance |
+| Call the gateway, to first content | 10.0 | |
+| Everything else | 0.6 | |
+| **Total** | **48.4** | |
+
+Two things stand out:
+
+1. **Every call starts a fresh instance in each app.** Spin then gives back the memory the last request used, and the next one has to fetch it again page by page. Spin keeps only 2 MB per instance by default.
+2. **Settings are read one by one**, in every app, on every request.
+
+## Decisions
+
+| # | Question | Recommendation | Who |
+|---|---|---|---|
+| D1 | Let Spin keep more memory between requests? | **Yes, 16 MB per instance slot**, through `SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT`. Two pairs of runs: median 56.9 to 51.1 ms and 57.0 to 51.2 ms, p95 67.3 to 55.5 ms and 67.3 to 63.6 ms. More than 16 MB gained nothing; 4 MB did nothing. Cost: memory, up to 16 MB for each request ever in flight at once, in each app. The variable is in Spin 4.3.1's source but not in its help text, so an upgrade could drop it | **owner** |
+| D2 | Which code changes? | **Only those that change no behaviour** (Tasks 2 and 3). Moving the reserve into the router would save the most, but gives the router a database login and reverses ADR 0003 | **owner** |
+| D3 | When to stop? | **When the goal is met on the test machine, or after Task 3.** The 40 ms target stays either way; lowering it would be a separate decision | **owner** |
+
+## Tasks
+
+### Task 1: Keep memory between requests
+
+- [ ] Set the variable for every Spin app in `scripts/stack-up.sh`. A test checks that each app's process has it.
+- [ ] Measure the memory of the router, gateway and ledger with 500 streams open at once, with and without it. Stop and ask the owner if any app needs over 8 GB.
+- [ ] Runbook and changelog: what it does, what it costs, how to size it.
+
+### Task 2: Read settings in one call
+
+- [ ] Failing test: a chat request makes one settings call to the host, not 34.
+- [ ] Each app's `spin.toml` builds one component variable from the existing application variables, so operators change nothing. Values are separated by a character that settings may not contain; a value that contains it is refused as `CONFIG_INVALID`.
+- [ ] Router, gateway and ledger. Expected saving on the cloud machine: about 2.5 ms in the router and 1 ms in the ledger (estimated from the calls' own time, not yet tried).
+
+### Task 3: Token key and breaker reads
+
+- [ ] Find what takes the 2.8 ms in getting the token key ready. The key store read itself is 0.2 ms.
+- [ ] Open each key-value store once per request (now 4 opens) and see whether the 6 breaker reads can be fewer; together these take 1.3 ms.
+- [ ] Change only what a side-by-side run shows to be faster.
+
+### Task 4: Measure and record
+
+- [ ] Run `scripts/bench-m7.sh` on the test machine (needs the owner's go-ahead), this build against `v0.7.0`; results in `docs/results/`.
+
+## Not in this plan
+
+- **Reusing one instance for many requests.** Spin does it for components built on WASI Preview 3. The JavaScript tools this project uses build Preview 2 components, which get a new instance per request. Check again when they support it: it would remove most of the cost above.
+- **Running the quota call and the reserve side by side.** Only one outbound call may be open at a time (ADR 0022).
+
+## Review focus
+
+- Many streams open at once: memory with D1 on.
+- A setting that is empty, has a line break or non-ASCII text, once all of them travel in one string.
+- A breaker that changes state between the one read and the end of the request.
