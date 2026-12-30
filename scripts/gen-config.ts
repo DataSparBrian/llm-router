@@ -114,7 +114,7 @@ function manifestSection(manifest: string, section: string): string[] {
 // gateway may call (M7 plan D10). Without this check the tier's first request would fail instead.
 function checkGatewayVariables(config: GatewayConfig, manifest: string): void {
   const declared = new Set(
-    manifestSection(manifest, "component.gateway.variables").map((line) => line.split(" ")[0]),
+    manifestSection(manifest, "component.gateway.variables").map((line) => line.split("=")[0]),
   );
   const component = manifestSection(manifest, "component.gateway").join("\n");
   for (const [tier, row] of Object.entries(config.tiers)) {
