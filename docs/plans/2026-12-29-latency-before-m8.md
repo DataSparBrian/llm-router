@@ -39,9 +39,16 @@ Two things stand out:
 
 ### Task 1: Keep memory between requests
 
-- [ ] Set the variable for every Spin app in `scripts/stack-up.sh`. A test checks that each app's process has it.
-- [ ] Measure the memory of the router, gateway and ledger with 500 streams open at once, with and without it. Stop and ask the owner if any app needs over 8 GB.
-- [ ] Runbook and changelog: what it does, what it costs, how to size it.
+- [x] Set the variable for every Spin app in `scripts/stack-up.sh`. A test checks that each app's process has it.
+- [x] Measure the memory of the router, gateway and ledger with 500 streams open at once, with and without it. Stop and ask the owner if any app needs over 8 GB.
+- [x] Runbook and changelog: what it does, what it costs, how to size it.
+
+**As built:** 10 MB, not D1's 16 MB.
+
+- Spin fills the whole kept amount for each slot. At 16 MB, 200 open streams took 3.5 GB in the router, about 17 MB each, so 500 would need about 8.6 GB (estimated), over the 8 GB limit above. A run at 16 MB with about 560 streams ran the 16 GB cloud machine out of memory.
+- At 10 MB, 561 open streams took 6.0 GB in the router, 5.9 GB in the gateway and 0.2 GB in the ledger, against 5.5, 3.9 and 0.2 GB without the setting. Memory stays near that peak until a restart; without the setting it falls to about 1.5 GB.
+- The gain is smaller than D1 says: 57.2 to 52.8 ms median and 67.4 to 57.8 ms p95 (medians of five runs each, in turn). D1's runs also set `SPIN_WASMTIME_TABLE_KEEP_RESIDENT`; five runs with both gave 51.4 and 58.5 ms, no clear further gain, so it is left out.
+- The cloud machine could not tell 8, 10 and 16 MB apart. Task 4 measures the gain on the test machine.
 
 ### Task 2: Read settings in one call
 

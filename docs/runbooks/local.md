@@ -433,6 +433,24 @@ CI runs `scripts/ci-load.sh` after the end-to-end tests: the same runs at 20 a s
 
 Shared runners also differ in speed: the same commit has given a median of 56.49 ms on one and 32.75 ms on another. When the 50 ms target is missed, `scripts/ci-load-compare.sh` builds the base commit's router (`HEAD^`, main before the change), starts it beside the changed one and loads the two in turn, three times each. The job then fails only if the change's median added p95 or 429 p95 is more than 1.25 times the base's, or if the base cannot be built with the change's config. It adds about 4 minutes. A slowdown under a quarter passes on a slow runner, so the SLO is still judged on the test machine, never in CI.
 
+### Memory kept between requests
+
+Spin gives every request a fresh instance and, by default, hands all but 2 MB of its memory back to the system afterwards, so the next request pays to get it again. `SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT` (bytes) raises that amount. `scripts/stack-env.sh` sets 10 MB for every app; set the same in your own deployment, for the router, gateway and ledger.
+
+On a shared 4-core cloud machine at 8 requests a second, 10 MB took the median time to first byte of a priced request from 57.2 to 52.8 ms and the p95 from 67.4 to 57.8 ms (medians of five runs each, in turn). Runs of the same build differed by up to 12 ms there, so it could not tell 8, 10 and 16 MB apart.
+
+It costs memory. Spin fills the whole kept amount for each slot, and a slot stays full until the app restarts, which keeps memory near its peak after a busy spell. Plan for about 11 MB for each request open at the busiest moment, in the router and again in the gateway. With 561 streams open at once:
+
+| App | Peak, default | Peak, 10 MB | A few seconds after, default | A few seconds after, 10 MB |
+| --- | --- | --- | --- | --- |
+| Router | 5.5 GB | 6.0 GB | 1.5 GB | 6.0 GB |
+| Gateway | 3.9 GB | 5.9 GB | 1.5 GB | 5.9 GB |
+| Ledger | 0.2 GB | 0.2 GB | 0.1 GB | 0.2 GB |
+
+At 16 MB, 200 streams already took 3.5 GB in the router, against 2.3 GB at 10 MB; 500 would need about 8.6 GB (estimated). On a small machine, lower the value or the site's `max_in_flight`.
+
+The variable is in Spin 4.3.1's source but not in its help, and Spin ignores a name it does not know. After a Spin upgrade, check that it still works: the app's memory should stay up after a burst.
+
 ### Detectors and the router's size
 
 The router build refuses a Wasm file larger than `router.max_wasm_mb` (default 150, a placeholder until start-up time is measured against tenant count, which M5 did not do) and names the size. Detectors move out of the router, in a new ADR superseding ADR 0021's decision 1, when either holds: the limit is reached with the detectors tenants need, or start-up p95 passes a target, still to be set from that measurement.
