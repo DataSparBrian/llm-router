@@ -8,7 +8,8 @@
     "./assertion": "./src/assertion.ts",
     "./base64url": "./src/base64url.ts",
     "./jws": "./src/jws.ts",
-    "./signed-request": "./src/signed-request.ts"
+    "./signed-request": "./src/signed-request.ts",
+    "./warm": "./src/warm.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"

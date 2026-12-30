@@ -1,5 +1,6 @@
 // Spin entry point: wires the real host functions into the handler. Everything testable lives
 // in handler.ts, pipeline.ts, stages/ and serve.ts.
+import { warmCrypto } from "@llm-router/auth/warm";
 import { createLogger, parseRouterConfig, warmValidators } from "@llm-router/contracts";
 import { compileDetectors } from "@llm-router/detect/detectors";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
@@ -36,6 +37,7 @@ z.config({ jitless: true });
 const config = parseRouterConfig(configText);
 const detectors = compileDetectors(config);
 warmValidators();
+void warmCrypto();
 const log = createLogger((line) => {
   console.log(line);
 });

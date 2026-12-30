@@ -172,6 +172,19 @@ describe("router in front of the gateway under Spin", () => {
     }
   });
 
+  // The decoder is the engine's own under Spin and ours in Node.js, so its strictness is checked
+  // here too. The last character of a signature carries four unused bits, which must be zero.
+  it("refuses a second spelling of a valid signature", async () => {
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const respelled = token.slice(0, -1) + String(letters[letters.indexOf(token.slice(-1)) + 1]);
+    const last = (text: string) => Buffer.from(text.split(".")[2] ?? "", "base64url");
+    expect(last(respelled)).toEqual(last(token)); // the same 64 bytes to a lenient decoder
+    const response = await chat({ stream: true }, router.url, {
+      authorization: `Bearer ${respelled}`,
+    });
+    expect(response.status).toBe(401);
+  });
+
   it("refuses a missing or forged token before calling the gateway", async () => {
     const before = await chatRequests();
     const none = await fetch(`${router.url}/v1/chat/completions`, { method: "POST", body: "{}" });
