@@ -131,3 +131,27 @@ describe("ledger under Spin", () => {
     }
   });
 });
+
+// All settings reach the app in one variable, split at U+001F: a value that contains it must be
+// refused, not cut short.
+it("refuses every request while a setting contains the settings separator", async () => {
+  const ledger = await startSpinApp(
+    "ledger",
+    {
+      ...shared,
+      db_password: `${DB_PASSWORD}\u001frest`,
+      ledger_role: "global",
+      region: "global",
+      caller_keys: `gk1:${b64(KEYS.global)}`,
+      db_name: "ledger_global",
+    },
+    "ledger-separator",
+  );
+  try {
+    const response = await fetch(`${ledger.url}/v1/grant`, { method: "POST", body: "{}" });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ error: { code: "CONFIG_INVALID" } });
+  } finally {
+    await ledger.stop();
+  }
+}, 30_000);

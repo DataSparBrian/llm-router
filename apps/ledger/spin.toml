@@ -37,20 +37,23 @@ source = "dist/ledger.wasm"
 # The ledger can reach its database's proxy and, for a regional ledger, the global ledger.
 allowed_outbound_hosts = ["postgres://{{ db_host }}", "{{ global_origin }}"]
 
+# All settings in one variable, so that a request asks the host once: every variable above, in order,
+# as name=value, separated by U+001F (packages/spin-support/src/settings.ts).
 [component.ledger.variables]
-ledger_role = "{{ ledger_role }}"
-region = "{{ region }}"
-caller_keys = "{{ caller_keys }}"
-admin_keys = "{{ admin_keys }}"
-db_host = "{{ db_host }}"
-db_name = "{{ db_name }}"
-db_user = "{{ db_user }}"
-db_password = "{{ db_password }}"
-global_origin = "{{ global_origin }}"
-global_kid = "{{ global_kid }}"
-global_key = "{{ global_key }}"
-global_timeout_ms = "{{ global_timeout_ms }}"
-lease_chunk_share = "{{ lease_chunk_share }}"
+settings = """\
+ledger_role={{ ledger_role }}\u001f\
+region={{ region }}\u001f\
+caller_keys={{ caller_keys }}\u001f\
+admin_keys={{ admin_keys }}\u001f\
+db_host={{ db_host }}\u001f\
+db_name={{ db_name }}\u001f\
+db_user={{ db_user }}\u001f\
+db_password={{ db_password }}\u001f\
+global_origin={{ global_origin }}\u001f\
+global_kid={{ global_kid }}\u001f\
+global_key={{ global_key }}\u001f\
+global_timeout_ms={{ global_timeout_ms }}\u001f\
+lease_chunk_share={{ lease_chunk_share }}"""
 
 [component.ledger.build]
 command = "npm run build"

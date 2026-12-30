@@ -2,6 +2,7 @@
 // in handler.ts and forward.ts.
 import { createLogger, parseGatewayConfig, warmValidators } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
+import { settingsReader } from "@llm-router/spin-support/settings";
 import * as Variables from "@spinframework/spin-variables";
 import { z } from "zod";
 import configText from "../config/gateway.yaml";
@@ -22,7 +23,7 @@ const log = createLogger((line) => {
 onFetch((request) =>
   handleRequest(request, {
     config,
-    getVariable: (name) => Variables.get(name),
+    getVariable: settingsReader(() => Variables.get("settings")),
     fetch: (input, init) => fetch(input, init),
     log,
     newId: () => crypto.randomUUID(),

@@ -4,6 +4,7 @@ import { createLogger, parseRouterConfig, warmValidators } from "@llm-router/con
 import { compileDetectors } from "@llm-router/detect/detectors";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
 import { outboundFetch } from "@llm-router/spin-support/outbound";
+import { settingsReader } from "@llm-router/spin-support/settings";
 import * as Kv from "@spinframework/spin-kv";
 import * as Redis from "@spinframework/spin-redis";
 import * as Variables from "@spinframework/spin-variables";
@@ -43,7 +44,7 @@ onFetch((request) =>
   handleRequest(request, {
     config,
     detectors,
-    getVariable: (name) => Variables.get(name),
+    getVariable: settingsReader(() => Variables.get("settings")),
     fetch: outboundFetch((input, init) => fetch(input, init)),
     log,
     newId: () => crypto.randomUUID(),

@@ -34,18 +34,21 @@ allowed_outbound_hosts = [
   "{{ tier_economy_origin }}",
 ]
 
+# All settings in one variable, so that a request asks the host once: every variable above, in order,
+# as name=value, separated by U+001F (packages/spin-support/src/settings.ts).
 [component.gateway.variables]
-tier_small_origin = "{{ tier_small_origin }}"
-tier_large_origin = "{{ tier_large_origin }}"
-tier_frontier_origin = "{{ tier_frontier_origin }}"
-tier_economy_origin = "{{ tier_economy_origin }}"
-tier_frontier_key = "{{ tier_frontier_key }}"
-upstream_headers_timeout_ms = "{{ upstream_headers_timeout_ms }}"
-upstream_idle_timeout_ms = "{{ upstream_idle_timeout_ms }}"
-upstream_total_timeout_ms = "{{ upstream_total_timeout_ms }}"
-assertion_keys = "{{ assertion_keys }}"
-gateway_audience = "{{ gateway_audience }}"
-region = "{{ region }}"
+settings = """\
+tier_small_origin={{ tier_small_origin }}\u001f\
+tier_large_origin={{ tier_large_origin }}\u001f\
+tier_frontier_origin={{ tier_frontier_origin }}\u001f\
+tier_economy_origin={{ tier_economy_origin }}\u001f\
+tier_frontier_key={{ tier_frontier_key }}\u001f\
+upstream_headers_timeout_ms={{ upstream_headers_timeout_ms }}\u001f\
+upstream_idle_timeout_ms={{ upstream_idle_timeout_ms }}\u001f\
+upstream_total_timeout_ms={{ upstream_total_timeout_ms }}\u001f\
+assertion_keys={{ assertion_keys }}\u001f\
+gateway_audience={{ gateway_audience }}\u001f\
+region={{ region }}"""
 
 [component.gateway.build]
 command = "npm run build"
