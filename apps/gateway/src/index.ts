@@ -1,5 +1,6 @@
 // Spin entry point: wires the real host functions into the handler. Everything testable lives
 // in handler.ts and forward.ts.
+import { warmCrypto } from "@llm-router/auth/warm";
 import { createLogger, parseGatewayConfig, warmValidators } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
 import { settingsReader } from "@llm-router/spin-support/settings";
@@ -16,6 +17,7 @@ z.config({ jitless: true });
 // an invalid config fails the build (ADR 0014). The file is written by `npm run gen:config`.
 const config = parseGatewayConfig(configText);
 warmValidators();
+void warmCrypto();
 const log = createLogger((line) => {
   console.log(line);
 });

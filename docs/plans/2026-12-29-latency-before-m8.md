@@ -60,9 +60,16 @@ Two things stand out:
 
 ### Task 3: Token key and breaker reads
 
-- [ ] Find what takes the 2.8 ms in getting the token key ready. The key store read itself is 0.2 ms.
-- [ ] Open each key-value store once per request (now 4 opens) and see whether the 6 breaker reads can be fewer; together these take 1.3 ms.
-- [ ] Change only what a side-by-side run shows to be faster.
+- [x] Find what takes the 2.8 ms in getting the token key ready. The key store read itself is 0.2 ms.
+- [x] Open each key-value store once per request (now 4 opens) and see whether the 6 breaker reads can be fewer; together these take 1.3 ms.
+- [x] Change only what a side-by-side run shows to be faster.
+
+**As built:** two causes, both in every app that checks a signature, so the router, gateway and ledger all gain.
+
+- **Setting up the crypto library** took about 1.2 ms on the first key import, whatever its format; a second import takes 0.02 ms. `warmCrypto` now does this when the component is built. It uses only published test values and a zero key, and no random numbers, because a saved random state would be the same in every instance.
+- **Our own base64url decoder** took 0.5 to 0.9 ms for a 360-character token part; the engine's built-in one takes 0.02 ms and is as strict when asked. Node.js 22 lacks it, so tests and scripts keep ours.
+- Six runs each, in turn, against Task 2's build: median 49.7 to 43.2 ms, p95 57.5 to 48.3 ms. Memory with 200 open streams did not change. The router's Wasm file grew from 66.5 to 73.2 MB with the development config.
+- **Key-value stores and breaker reads stay as they are.** Opening each store once would save about 0.3 ms, which runs here cannot show. Fewer breaker reads would mean one shared entry, and the store has no compare-and-swap, so two breakers could overwrite each other.
 
 ### Task 4: Measure and record
 
