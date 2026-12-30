@@ -79,14 +79,17 @@ start_old() { # name, copied from, app, its port, new port
   fi
   if [[ -f "$STACK_DIR/$2-runtime-config.toml" ]]; then
     rm -f "${STACK_DIR:?}/${1:?}-breaker.db"*
-    # Without the setting that M7 added at the end: the old release reused connections.
-    sed "s#$2-breaker.db#$1-breaker.db#; /^\[outbound_http\]/,\$d" "$STACK_DIR/$2-runtime-config.toml" >"$config"
+    sed "s#$2-breaker.db#$1-breaker.db#" "$STACK_DIR/$2-runtime-config.toml" >"$config"
+    # A release before v0.7.0 reused connections: leave out the setting that M7 added at the end.
+    grep -q '^\[outbound_http\]' "$OLD_DIR/apps/$3/runtime-config.toml" ||
+      sed -i.bak '/^\[outbound_http\]/,$d' "$config"
   fi
   command="$(sed -e "s#--from apps/$3 #--from $OLD_DIR/apps/$3 #" \
     -e "s#--listen 127.0.0.1:$4 #--listen 127.0.0.1:$5 #" \
     -e "s#GATEWAY_ORIGIN=http://127.0.0.1:$GATEWAY_PORT #GATEWAY_ORIGIN=http://127.0.0.1:$OLD_GATEWAY_PORT #" \
     -e "s#$STACK_DIR/$2-runtime-config.toml#$config#" "$STACK_DIR/run/$2.cmd")"
-  (eval "exec $command") >"$STACK_DIR/logs/$1.log" 2>&1 &
+  # Without the memory kept between requests, which stack-env.sh sets: v0.7.0 had none.
+  (eval "exec env -u SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT $command") >"$STACK_DIR/logs/$1.log" 2>&1 &
   pids+=($!)
   wait_for "http://127.0.0.1:$5/healthz"
 }
