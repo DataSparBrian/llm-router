@@ -112,5 +112,5 @@ export const FORMATS: readonly Format[] = [
 ];
 
 // The closing line of a private key, and how much text may hold the start of one.
-export const BLOCK_END = /-----END [A-Z0-9 ]{0,64}-----/u;
+export const BLOCK_END = /-----END [A-Z0-9 ]{0,64}-----/gu;
 export const BLOCK_END_LENGTH = 9 + 64 + 5;

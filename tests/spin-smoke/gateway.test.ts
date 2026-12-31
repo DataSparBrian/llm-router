@@ -15,6 +15,8 @@ import {
 const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 const PROVIDER_KEY = `test-${randomUUID()}`;
 const REQUEST_ID = "smoke-test-0001";
+// A made-up credential, built here so that none is written in this file.
+const TOKEN = `ghp_${randomUUID().replaceAll("-", "")}aB3d`;
 let mock: MockProvider;
 let gateway: SpinApp;
 
@@ -71,6 +73,13 @@ const chatBody = (body: Record<string, unknown>) =>
 
 const chat = (body: Record<string, unknown>, tier = "small") =>
   signedPost(`/v1/tiers/${tier}/chat/completions`, chatBody(body));
+
+// The provider's next answer: this text in small pieces.
+const armAnswer = (text: string, broken = false) =>
+  fetch(`${mock.url}/__control/next-answer`, {
+    method: "POST",
+    body: JSON.stringify({ chunks: text.match(/[^]{1,7}/gu), broken }),
+  });
 
 const armFault = (mode: string) =>
   fetch(`${mock.url}/__control/next-fault`, { method: "POST", body: JSON.stringify({ mode }) });
@@ -137,6 +146,25 @@ describe("gateway under Spin", () => {
     expect(text).not.toContain("[DONE]");
   });
 
+  // ADR 0030: the check in front of the gateway, for both adapters, streamed and complete.
+  it("removes a credential from every kind of answer", async () => {
+    for (const tier of ["small", "frontier"]) {
+      for (const stream of [true, false]) {
+        await armAnswer(`the key is ${TOKEN}, keep it`);
+        const text = await (await chat({ stream, max_tokens: 64 }, tier)).text();
+        expect(text).toContain("[credential removed]");
+        expect(text).not.toContain(TOKEN.slice(0, 12));
+      }
+    }
+  });
+
+  it("ends a stream it cannot check with INTERNAL_ERROR", async () => {
+    await armAnswer("text", true);
+    const text = await (await chat({ stream: true })).text();
+    expect(text).toContain('"code":"INTERNAL_ERROR"');
+    expect(text).not.toContain("not json");
+  });
+
   it("returns 404 UNKNOWN_TIER for an unconfigured tier", async () => {
     const response = await chat({ stream: true }, "missing");
     expect(response.status).toBe(404);
@@ -170,5 +198,7 @@ describe("gateway under Spin", () => {
     expect(log).toContain(`"requestId":"${REQUEST_ID}","event":"request_completed"`);
     expect(log).not.toContain(PROMPT_MARKER);
     expect(log).not.toContain(PROVIDER_KEY);
+    expect(log).toContain('"event":"output_redacted"');
+    expect(log).not.toContain(TOKEN.slice(0, 12));
   });
 });

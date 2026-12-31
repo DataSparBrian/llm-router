@@ -12,7 +12,8 @@ type TextField = { path: Path; redactor: Redactor };
 
 export type StreamOptions = {
   errorEvent: string; // sent when the check fails; built with contracts' sseErrorEvent
-  onEnd: (found: Found) => void; // called once, when the stream is over
+  // Called once, when the stream is over. failed: an event could not be checked.
+  onEnd: (found: Found, failed: boolean) => void;
 };
 
 // Fields of a delta that arrive whole and must not be split: holding back the end of an id would
@@ -187,27 +188,27 @@ export function checkStream(
   let buffer = "";
   let ended = false;
 
-  const end = (): void => {
+  const end = (failed = false): void => {
     if (ended) return;
     ended = true;
     reader.cancel().catch(() => undefined);
     check.countOpenFields();
-    options.onEnd(check.found);
+    options.onEnd(check.found, failed);
   };
 
   // Sends one checked event. An event that cannot be checked ends the stream with the error event.
   const relay = (controller: ReadableStreamDefaultController<Uint8Array>, event: string): void => {
     let checked: string;
-    let last = isDoneEvent(event) || isErrorEvent(event);
+    let failed = false;
     try {
       checked = check.event(event);
     } catch {
       checked = options.errorEvent;
-      last = true;
+      failed = true;
     }
     controller.enqueue(encoder.encode(checked));
-    if (last) {
-      end();
+    if (failed || isDoneEvent(event) || isErrorEvent(event)) {
+      end(failed);
       controller.close();
     }
   };
@@ -244,7 +245,9 @@ export function checkStream(
         buffer += decoder.decode(result.value, { stream: true });
       }
     },
-    cancel: end,
+    cancel() {
+      end();
+    },
   });
 }
 

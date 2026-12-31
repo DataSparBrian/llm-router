@@ -25,6 +25,14 @@ describe("redactWhole", () => {
     expect(redactWhole(`{"file":"a\\n${value}\\n"}`).text).toBe(`{"file":"a\\n${REMOVED}\\n"}`);
   });
 
+  // 25 ms on a laptop. It took over 4 s when the whole text was copied for each credential.
+  it("takes time in proportion to the text, also when it is full of credentials", () => {
+    const key = `${["AK", "IA"].join("")}234567ABCDEFGHIJ `;
+    const start = performance.now();
+    expect(redactWhole(key.repeat(50_000)).found.get("aws_access_key_id")).toBe(50_000);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
   it("leaves ordinary text alone", () => {
     for (const text of ORDINARY) expect(redactWhole(text)).toEqual({ text, found: new Map() });
   });

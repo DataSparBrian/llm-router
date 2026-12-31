@@ -4,8 +4,13 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Added
+
+- Credentials are removed from answers (ADR 0030): a new component, `output-check`, is the gateway app's only entrance and replaces API keys, access tokens, JSON web tokens and private keys of known formats with `[credential removed]`, in streamed and complete answers. It cannot be turned off, and it logs `output_redacted` with the format and count, never the text. Personal data and secrets without a known shape are not covered.
+
 ### Changed
 
+- **Worth knowing when you upgrade:** the gateway app now runs two components per request, about 10 MB more memory for each open request. `logprobs` in an answer are always `null`, because they repeat the text in pieces too small to check. A gateway that fails before the answer starts (`INTERNAL_ERROR` in the stream) gives 502 `GATEWAY_ERROR`, without a retry.
 - **Worth setting when you upgrade:** `SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT=10485760` in the environment of the router, gateway and ledger. Spin then keeps 10 MB of memory for each request slot instead of 2 MB, which took about 4 ms off the median time to first byte and 10 ms off the p95 on a cloud machine. The price is memory: about 11 MB for each request open at the busiest moment, in the router and in the gateway, held until a restart (`docs/runbooks/local.md`). The local stack sets it.
 - The router, gateway and ledger read all their settings with one call to Spin instead of up to 34, about 1.6 ms off the median time to first byte on a cloud machine. The variables you set are the same, but a value may no longer contain the control character U+001F: such an app answers 500 `CONFIG_INVALID`.
 - Tokens, keys and signatures are decoded by the JavaScript engine's own base64 decoder, and the crypto library is set up when the component is built instead of on each request: together about 6.5 ms off the median time to first byte on a cloud machine. The router's Wasm file is about 10 % larger.

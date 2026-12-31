@@ -33,9 +33,13 @@ function source(parts: string[], failure?: Error): ReadableStream<Uint8Array> {
 
 async function run(parts: string[], failure?: Error) {
   const ends: Found[] = [];
+  const failures: boolean[] = [];
   const checked = checkStream(source(parts, failure), {
     errorEvent: ERROR,
-    onEnd: (found) => ends.push(found),
+    onEnd: (found, failed) => {
+      ends.push(found);
+      failures.push(failed);
+    },
   });
   const text = await new Response(checked).text();
   const events: string[] = [];
@@ -48,7 +52,7 @@ async function run(parts: string[], failure?: Error) {
   const choices = events
     .filter((event) => event.startsWith("data: {"))
     .flatMap((event) => (JSON.parse(eventData(event)) as { choices?: Choice[] }).choices ?? []);
-  return { text, events, choices, ends };
+  return { text, events, choices, ends, failures };
 }
 
 const joined = (choices: Choice[], field: string, index = 0) =>
@@ -186,8 +190,13 @@ describe("checkStream", () => {
 
   it("ends with the error event when an event cannot be read, and sends nothing of it", async () => {
     for (const bad of [`data: ${TOKEN}\n\n`, "data: 7\n\n", 'data: {"choices":[1]}\n\n']) {
-      const { text, ends } = await run([chunk({ content: "a" }), bad, chunk({ content: "b" })]);
+      const { text, ends, failures } = await run([
+        chunk({ content: "a" }),
+        bad,
+        chunk({ content: "b" }),
+      ]);
       expect(text).toBe(chunk({ content: "a" }) + ERROR);
+      expect(failures).toEqual([true]);
       expect(ends).toHaveLength(1);
     }
   });

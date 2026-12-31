@@ -227,6 +227,9 @@ async function startStream(
     return notStarted(kind, { kind: "upstream", upstream: kind }, reason, facts);
   };
   if (held.why === "timeout") return failed("timeout", "UPSTREAM_ERROR", true);
+  if (held.why === "gateway_error") {
+    return notStarted("gateway_other", { kind: "other" }, "GATEWAY_ERROR", { mayBill: true });
+  }
   if (held.why === "error_event") return failed("server", "UPSTREAM_ERROR", false);
   return failed("connect", "GATEWAY_UNAVAILABLE", false);
 }

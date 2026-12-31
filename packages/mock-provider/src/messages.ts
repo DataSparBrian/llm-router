@@ -9,6 +9,7 @@ import {
   json,
   sendComplete,
   writeThenDrop,
+  type CustomAnswer,
   type FaultMode,
   type Wait,
 } from "./shared.ts";
@@ -96,6 +97,7 @@ async function sendStream(
   body: MessagesBody,
   fault: FaultMode | undefined,
   wait: Wait,
+  custom: CustomAnswer | undefined,
 ): Promise<void> {
   response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   const start = event("message_start", { message: message(body, [], null, 1) });
@@ -115,7 +117,7 @@ async function sendStream(
     event("content_block_start", { index, content_block: { type: "text", text: "" } }),
   );
   response.write(event("ping"));
-  for (const [position, text] of CHUNKS.entries()) {
+  for (const [position, text] of (custom?.chunks ?? CHUNKS).entries()) {
     if (response.destroyed) return;
     const delta = event("content_block_delta", { index, delta: { type: "text_delta", text } });
     if (fault === "mid-stream" && position === 2) {
@@ -128,7 +130,7 @@ async function sendStream(
       response.destroy();
       return;
     }
-    await wait(CHUNK_GAP_MS);
+    if (custom === undefined) await wait(CHUNK_GAP_MS);
   }
   response.write(event("content_block_stop", { index }));
   response.write(
@@ -145,12 +147,13 @@ export async function answerMessages(
   body: MessagesBody,
   fault: FaultMode | undefined,
   wait: Wait,
+  custom?: CustomAnswer,
 ): Promise<void> {
   if (body.stream === true) {
-    await sendStream(response, body, fault, wait);
+    await sendStream(response, body, fault, wait, custom);
     return;
   }
-  const content = [{ type: "text", text: CHUNKS.join("") }];
+  const content = [{ type: "text", text: (custom?.chunks ?? CHUNKS).join("") }];
   const text = JSON.stringify(message(body, content, "end_turn", CHUNKS.length));
   sendComplete(response, text, fault === "truncated-json");
 }

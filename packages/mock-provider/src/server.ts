@@ -19,6 +19,7 @@ import {
   writeThenDrop,
   type Endpoint,
   type FaultMode,
+  type CustomAnswer,
 } from "./shared.ts";
 
 export { CHUNKS, FAULT_MODES, MODEL, type FaultMode } from "./shared.ts";
@@ -71,7 +72,7 @@ function sseEvent(delta: Record<string, string>, finishReason: string | null): s
   return `data: ${JSON.stringify(payload)}\n\n`;
 }
 
-function completionBody(usage: Usage | undefined): string {
+function completionBody(chunks: readonly string[], usage: Usage | undefined): string {
   return JSON.stringify({
     id: "mock",
     object: "chat.completion",
@@ -80,7 +81,7 @@ function completionBody(usage: Usage | undefined): string {
     choices: [
       {
         index: 0,
-        message: { role: "assistant", content: CHUNKS.join("") },
+        message: { role: "assistant", content: chunks.join("") },
         finish_reason: "stop",
       },
     ],
@@ -114,6 +115,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   let byModel: Record<string, number> = {};
   // Models whose every chat request gets this error status, until cleared (M6: a tier down).
   let modelFaults = new Map<string, number>();
+  // The next answer instead of CHUNKS (M8: a model that repeats a credential).
+  let nextAnswer: CustomAnswer | undefined;
 
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -143,6 +146,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       decisionRequests = 0;
       byModel = {};
       modelFaults = new Map();
+      nextAnswer = undefined;
       response.writeHead(204).end();
       return;
     }
@@ -181,6 +185,13 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       }
       if (status === 0) modelFaults.delete(model);
       else modelFaults.set(model, status);
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === "POST" && path === "/__control/next-answer") {
+      // { chunks, broken? }: the next model request, on either endpoint, gets this answer.
+      const value = JSON.parse(await readBody(request)) as { chunks: string[]; broken?: boolean };
+      nextAnswer = { chunks: value.chunks, broken: value.broken === true };
       response.writeHead(204).end();
       return;
     }
@@ -261,6 +272,12 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     return { fault };
   }
 
+  function takeNextAnswer(): CustomAnswer | undefined {
+    const answer = nextAnswer;
+    nextAnswer = undefined;
+    return answer;
+  }
+
   async function handleMessages(request: IncomingMessage, response: ServerResponse) {
     let body: MessagesBody;
     try {
@@ -274,7 +291,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       claudeError(response, status, "api_error");
     });
     if (admitted === false) return;
-    await answerMessages(response, body, admitted.fault, wait);
+    await answerMessages(response, body, admitted.fault, wait, takeNextAnswer());
   }
 
   async function handleChat(request: IncomingMessage, response: ServerResponse) {
@@ -300,9 +317,11 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     });
     if (admitted === false) return;
     const { fault } = admitted;
+    const custom = takeNextAnswer();
+    const chunks = custom?.chunks ?? CHUNKS;
 
     if (body.stream !== true) {
-      const text = completionBody(fault === "no-usage" ? undefined : usage);
+      const text = completionBody(chunks, fault === "no-usage" ? undefined : usage);
       sendComplete(response, text, fault === "truncated-json");
       return;
     }
@@ -312,7 +331,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       writeThenDrop(response, sseEvent({ role: "assistant" }, null));
       return;
     }
-    for (const [index, content] of CHUNKS.entries()) {
+    if (custom?.broken === true) response.write("data: not json\n\n");
+    for (const [index, content] of chunks.entries()) {
       if (response.destroyed) return;
       const event = sseEvent({ content }, null);
       if (fault === "mid-stream" && index === 2) {
@@ -325,7 +345,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
         response.destroy();
         return;
       }
-      await wait(CHUNK_GAP_MS);
+      if (custom === undefined) await wait(CHUNK_GAP_MS);
     }
     response.write(sseEvent({}, "stop"));
     if (includeUsage && fault !== "no-usage") response.write(usageEvent(usage));

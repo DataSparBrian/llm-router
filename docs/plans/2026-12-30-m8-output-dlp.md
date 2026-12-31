@@ -74,7 +74,7 @@ Exact lengths follow gitleaks' rules at the commit named in the code. **Not caug
 
 ## Global constraints
 
-- Added p95 at 1 KiB stays within ADR 0029's 40 ms priced and 25 ms free. **Task 3 does not start until the speed task's result on the test machine is known**: v0.7.0 measured 34.5 ms there, and this check may add 5 to 7.
+- Added p95 at 1 KiB stays within ADR 0029's 40 ms priced and 25 ms free. v0.7.0 measured 34.5 ms on the test machine, and this check may add 5 to 7. The plan made Task 3 wait for the speed task's result there; the owner changed the order on 2026-12-31, because the machine was in use. **Both results are still needed before the release** (Task 5).
 - The check component gets no variables, no keys and one allowed host, `http://gateway.spin.internal`.
 - Tests build credential-shaped values at run time; none is written in a file.
 - No text of an answer in a log, trace or metric.
@@ -116,9 +116,11 @@ Exact lengths follow gitleaks' rules at the commit named in the code. **Not caug
 
 **Files:** `apps/gateway/output-check/` (entry point and build), `apps/gateway/spin.toml`, `scripts/test/manifest-settings.test.ts`, `apps/router/src/{started,gateway-call}.ts`.
 
-- [ ] **Step 1:** Failing tests: in the manifest only the check has a public route, and it has no variables and one allowed host. Request method, path, headers and body bytes arrive unchanged; a body over 1 MiB is 413 before the gateway is called; the gateway's error answers and headers pass through; a check that throws sends nothing unchecked (D7).
-- [ ] **Step 2:** Failing router test: an error event with `INTERNAL_ERROR` before the answer starts is `GATEWAY_ERROR`, one attempt, nothing on the tier's breaker.
-- [ ] **Step 3:** Implement; Spin smoke test through both components. Commit `feat(gateway): check every answer before it leaves`.
+- [x] **Step 1:** Failing tests: in the manifest only the check has a public route, and it has no variables and one allowed host. Request method, path, headers and body bytes arrive unchanged; a body over 1 MiB is 413 before the gateway is called; the gateway's error answers and headers pass through; a check that throws sends nothing unchecked (D7).
+- [x] **Step 2:** Failing router test: an error event with `INTERNAL_ERROR` before the answer starts is `GATEWAY_ERROR`, one attempt, nothing on the tier's breaker.
+- [x] **Step 3:** Implement; Spin smoke test through both components. Commit `feat(gateway): check every answer before it leaves`.
+
+**As built:** the component is `apps/gateway/src/output-check/`, built by the gateway's `build.js`, and the manifest test has its own file, `scripts/test/gateway-entrance.test.ts`. Any successful answer that is not a stream must be a JSON object, `/healthz` included, or the check answers 500. A failed check is logged as `request_failed` `INTERNAL_ERROR`. Long answers full of credentials took quadratic time (over 4 s for 1 MB in Node); the scanner now works through one buffer (25 ms). The slowest text found, `sk-` repeated, takes about 2.6 s of computing per 100 KB in the component on a cloud machine, against under 0.03 s for prose.
 
 ### Task 4: Metrics and exit proof
 
