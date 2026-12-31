@@ -152,6 +152,8 @@ export {
   parseDroppedFields,
 } from "./provider.ts";
 export type { AdapterName, DroppedField, Effort, UnsupportedFieldRule } from "./provider.ts";
+export { CREDENTIAL_FORMATS } from "./output.ts";
+export type { CredentialFormat } from "./output.ts";
 export {
   BUDGET_OUTCOMES,
   BudgetRequestSchema,

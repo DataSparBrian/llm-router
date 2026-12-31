@@ -475,3 +475,33 @@ describe("provider attempts (M7, ADR 0026)", () => {
     }
   });
 });
+
+describe("output check fields (M8)", () => {
+  test("a removed credential is logged as its format and a count", () => {
+    const { log, parsed } = capture();
+    log.warn({
+      requestId: "req-12345678",
+      event: "output_redacted",
+      tier: "small",
+      credentialFormat: "github_token",
+      credentials: 2,
+    });
+    expect(parsed()[0]).toMatchObject({
+      event: "output_redacted",
+      credentialFormat: "github_token",
+      credentials: 2,
+    });
+  });
+
+  test("anything but a known format name is left out", () => {
+    const { log, parsed } = capture();
+    log.warn({
+      requestId: "req-12345678",
+      event: "output_redacted",
+      credentialFormat: "SECRET-ANSWER-7f3a",
+      credentials: 0,
+    } as unknown as Parameters<typeof log.warn>[0]);
+    expect(JSON.stringify(parsed()[0])).not.toContain("SECRET-ANSWER");
+    expect(parsed()[0]).not.toHaveProperty("credentials");
+  });
+});

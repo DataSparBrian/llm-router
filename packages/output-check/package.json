@@ -1,0 +1,16 @@
+{
+  "name": "@llm-router/output-check",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./redact": "./src/redact.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"
+  },
+  "dependencies": {
+    "@llm-router/contracts": "0.1.0"
+  }
+}

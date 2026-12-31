@@ -94,9 +94,11 @@ Exact lengths follow gitleaks' rules at the commit named in the code. **Not caug
 **Files:** `packages/output-check/src/formats.ts`, `packages/contracts/src/{codes,log}.ts`, `docs/adr/0030-output-check-in-front-of-the-gateway.md`.
 **Produces:** `redactWhole(text: string): { text: string; found: Map<FormatName, number> }`.
 
-- [ ] **Step 1:** Failing tests: each format whole, at the start, middle and end of a text, twice in one text; one character short is left alone when more text follows, and replaced at the very end of the text ("Holding text"); AWS's documentation example is left alone; a private key block is replaced to its `END` line, and to the end of the text without one.
-- [ ] **Step 2:** Failing test for false alarms: no match in the repository's own Markdown and TypeScript.
-- [ ] **Step 3:** Implement; add the event `output_redacted`; write the ADR. Commit `feat(output-check): credential formats; ADR 0030`.
+- [x] **Step 1:** Failing tests: each format whole, at the start, middle and end of a text, twice in one text; one character short is left alone when more text follows, and replaced at the very end of the text ("Holding text"); AWS's documentation example is left alone; a private key block is replaced to its `END` line, and to the end of the text without one.
+- [x] **Step 2:** Failing test for false alarms: no match in the repository's own Markdown and TypeScript.
+- [x] **Step 3:** Implement; add the event `output_redacted`; write the ADR. Commit `feat(output-check): credential formats; ADR 0030`.
+
+**As built:** the scanner that takes text in pieces (`createRedactor(): { push, end, found }` in `redact.ts`) is already here, because `redactWhole` is that scanner given one piece; Task 2 uses it instead of `createHold`. The test of every split point is therefore here too. A `BEGIN … PRIVATE KEY` line counts only when a line break or 16 key characters follow, so that a sentence that mentions such a line is not swallowed. `output_redacted` is one log line per format, with `credentialFormat` and `credentials`.
 
 ### Task 2: Checking a stream
 

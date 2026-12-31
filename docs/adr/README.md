@@ -31,5 +31,6 @@
 | [0027](0027-one-common-schema-one-adapter-per-protocol.md) | One common chat schema, one gateway adapter per provider protocol | Accepted |
 | [0028](0028-idempotency-keys-without-stored-answers.md) | An idempotency key allows one started answer; no answer is stored | Accepted |
 | [0029](0029-priced-latency-target-40-ms.md) | The router may add 40 ms at p95 on a priced tier | Accepted |
+| [0030](0030-output-check-in-front-of-the-gateway.md) | Answers are checked for credentials by a component in front of the gateway | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.
