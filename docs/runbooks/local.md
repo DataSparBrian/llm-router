@@ -464,6 +464,8 @@ It costs memory. Spin fills the whole kept amount for each slot, and a slot stay
 | Gateway | 3.9 GB | 5.9 GB | 1.5 GB | 5.9 GB |
 | Ledger | 0.2 GB | 0.2 GB | 0.1 GB | 0.2 GB |
 
+With the output check, on the test machine with 400 streams open and 10 MB kept, the gateway app peaked at 8.4 GB instead of 4.3 GB, and the router at 4.6 GB (`docs/results/m8-baseline.md`).
+
 At 16 MB, 200 streams already took 3.5 GB in the router, against 2.3 GB at 10 MB; 500 would need about 8.6 GB (estimated). On a small machine, lower the value or the site's `max_in_flight`.
 
 The variable is in Spin 4.3.1's source but not in its help, and Spin ignores a name it does not know. After a Spin upgrade, check that it still works: the app's memory should stay up after a burst.

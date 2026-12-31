@@ -73,7 +73,9 @@ Two things stand out:
 
 ### Task 4: Measure and record
 
-- [ ] Run `scripts/bench-m7.sh` on the test machine (needs the owner's go-ahead), this build against `v0.7.0`; results in `docs/results/`.
+- [x] Run `scripts/bench-m7.sh` on the test machine (needs the owner's go-ahead), this build against `v0.7.0`; results in `docs/results/`.
+
+**As measured** (2026-12-31, with M8's runs, `docs/results/m8-baseline.md`): this build and v0.7.0 were each compared with M8, not with each other. Priced p95 is about 24.4 ms here against 31.6 ms for v0.7.0, about 7 ms less. A request with an idempotency key was measured only with M8's check on top: 29.0 to 29.5 ms, under the goal of 35 ms, except one disturbed round at 36.53 ms.
 
 ## Not in this plan
 

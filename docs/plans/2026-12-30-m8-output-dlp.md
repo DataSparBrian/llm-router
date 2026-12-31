@@ -132,20 +132,20 @@ Exact lengths follow gitleaks' rules at the commit named in the code. **Not caug
 
 ### Task 5: SLO, gates, release
 
-- [ ] **Step 1:** Load on the test machine (needs the owner's go-ahead), v0.7.x and M8 builds in turn: priced, free, and memory with many streams open; results in `docs/results/m8-baseline.md`. If p95 is over the target, stop and bring the owner D1 (c) with the numbers.
-- [ ] **Step 2:** Gate table; changelog; README; the owner releases `v0.8.0`.
+- [x] **Step 1:** Load on the test machine (needs the owner's go-ahead), v0.7.x and M8 builds in turn: priced, free, and memory with many streams open; results in `docs/results/m8-baseline.md`. If p95 is over the target, stop and bring the owner D1 (c) with the numbers.
+- [x] **Step 2:** Gate table; changelog; README; the owner releases `v0.8.0`.
 
 ## Gate check for M8
 
-| Gate | Evidence planned |
-|---|---|
-| Contract | ADR 0030; the component's interface is the gateway's, unchanged |
-| SLO under load | Task 5, against ADR 0029's targets |
-| Failure mode proven | Task 4 (c) |
-| Observability | `output_redacted`, its metric, and a span of its own for the component |
-| Tests in CI | Tasks 1 to 4 |
-| Least privilege | No variables, no keys, one allowed host; the gateway has no public route |
-| Versioned deploy, runbook | One app, as today; runbook in Task 4 |
+| Gate | Status | Evidence |
+|---|---|---|
+| Contract | Met | ADR 0030. The component keeps the gateway's interface; `GATEWAY_ERROR` (502) is in the router's OpenAPI file, and contract tests check the codes |
+| SLO | Met | Router-added p95 at 1 KiB with 64 detectors per tenant, eight rounds in two runs: priced 27.30 to 27.86 ms and one disturbed round at 35.27 (target 40), with an idempotency key 28.99 to 29.49 and one at 36.53, free at most 17.03 (target 25), first tier down at most 27.84 (`docs/results/m8-baseline.md`). The check costs about 3 ms and doubles the gateway app's memory. Not measured: the model check on, and a key together with a tier down |
+| Failure mode | Met | End to end in CI: a credential split over chunks never reaches the client, streamed or not; a request sent straight to the gateway app still passes the check; when the check fails, nothing unchecked is sent. Under load, a killed or frozen provider behaves as in M7 |
+| Observability | Met | `output_redacted` with format and count, `llm_router_credentials_removed_total`, checked end to end. The component has its own span, `execute_wasm_component output-check`, seen in Jaeger by hand; no test checks it |
+| Tests in CI | Met | All seven CI jobs green on #101: 1,070 unit tests, 44 Spin smoke tests, 40 SQL tests, 70 Redis tests and 89 end-to-end tests, including the exit proof. After #100 merged, main was red once: a test setting let the signing keys expire just before a burst (fixed in #101) |
+| Least privilege, no secrets | Met | The component has no variables and no keys, and one allowed host, `http://gateway.spin.internal`; the gateway has no public route, and a unit test fails if it gets one. No new dependency; gitleaks clean. Secret store still in M9 |
+| Versioned deploys | Met when the owner releases `v0.8.0` | Changelog, runbook, READMEs and ADRs are up to date |
 
 ## Not in this milestone
 
