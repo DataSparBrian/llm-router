@@ -16,6 +16,7 @@
 #     scripts/stack-up.sh && scripts/wait-ready.sh
 #   OLD_DIR=../old scripts/bench-m7.sh
 #   ROUNDS, RATE, DURATION   default 4 rounds, 50 requests a second, 60s
+#   OLD_KEEP_RESIDENT=1      the old build keeps memory between requests too (v0.7.0 did not)
 #   FAULT_S                  seconds before, during and after a provider's fault (default 15)
 # Summaries: .stack/bench-m7-<round>-<run>-<build>.json. Exits non-zero if a run of the new build
 # misses its target (40 ms priced, 25 ms free) or k6's own thresholds.
@@ -27,6 +28,7 @@ source scripts/stack-env.sh
 : "${RATE:=50}"
 : "${DURATION:=60s}"
 : "${FAULT_S:=15}"
+: "${OLD_KEEP_RESIDENT:=}"
 : "${OLD_ROUTER_PORT:=3103}"
 : "${OLD_GATEWAY_PORT:=3104}"
 OLD_DIR="$(cd "$OLD_DIR" && pwd)"
@@ -88,8 +90,11 @@ start_old() { # name, copied from, app, its port, new port
     -e "s#--listen 127.0.0.1:$4 #--listen 127.0.0.1:$5 #" \
     -e "s#GATEWAY_ORIGIN=http://127.0.0.1:$GATEWAY_PORT #GATEWAY_ORIGIN=http://127.0.0.1:$OLD_GATEWAY_PORT #" \
     -e "s#$STACK_DIR/$2-runtime-config.toml#$config#" "$STACK_DIR/run/$2.cmd")"
-  # Without the memory kept between requests, which stack-env.sh sets: v0.7.0 had none.
-  (eval "exec env -u SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT $command") >"$STACK_DIR/logs/$1.log" 2>&1 &
+  # Unless asked, without the memory kept between requests, which stack-env.sh sets.
+  if [[ -z "$OLD_KEEP_RESIDENT" ]]; then
+    command="-u SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT $command"
+  fi
+  (eval "exec env $command") >"$STACK_DIR/logs/$1.log" 2>&1 &
   pids+=($!)
   wait_for "http://127.0.0.1:$5/healthz"
 }

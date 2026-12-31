@@ -51,10 +51,11 @@ else
 fi
 STACK_DIR=".stack"
 # Key-cache ages in seconds (ADR 0017); short in the test profile so stale-cache tests finish.
+# Usable must stay well above the 30 s between refreshes, or a burst can meet expired keys.
 if [[ "${STACK_TIMEOUTS:-test}" == "production" ]]; then
   : "${KEY_CACHE_FRESH_S:=300}" "${KEY_CACHE_STALE_S:=86400}"
 else
-  : "${KEY_CACHE_FRESH_S:=2}" "${KEY_CACHE_STALE_S:=30}"
+  : "${KEY_CACHE_FRESH_S:=2}" "${KEY_CACHE_STALE_S:=45}"
 fi
 # Bytes of memory Spin keeps for each request slot between requests, in every app started by these
 # scripts (docs/runbooks/local.md, "Memory kept between requests").
