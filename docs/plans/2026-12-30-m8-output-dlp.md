@@ -1,6 +1,6 @@
 # M8: output DLP — implementation plan
 
-Draft, 2026-12-30. Waiting for the owner's decisions D1 to D4.
+Approved by the owner 2026-12-31, with the recommended option (a) for each of the owner decisions D1 to D4.
 
 For implementers: work task by task, in order; each step is a checkbox. Do not start a task until the previous one is merged. The Global constraints below and those of the M1 to M7 plans apply to every task.
 
