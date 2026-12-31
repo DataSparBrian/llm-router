@@ -16,6 +16,8 @@
 #                                                   MOVED_AFTER_FAILURE by a move, else by a retry
 #   llm_router_unbilled_micro_total{tier}           the most that providers may bill for failed calls
 #                                                   no tenant paid for, in micro-units
+#   llm_router_credentials_removed_total{credentialFormat,tier}
+#                                                   credentials removed from answers (M8)
 #   llm_router_quota_call_duration_milliseconds     the quota store call, from the quotaMs field
 #   llm_router_ledger_call_duration_milliseconds    the router's reserve call(s), from ledgerMs
 #   llm_router_settle_call_duration_milliseconds    the router's settle call, from settleMs
@@ -154,6 +156,18 @@ connectors:
             default_value: none
         sum:
           value: Double(log.attributes["unbilledMicro"])
+          monotonic: true
+      - name: llm_router.credentials_removed
+        description: Credentials that the output check removed from answers (ADR 0030), by format and tier.
+        conditions:
+          - log.attributes["event"] == "output_redacted"
+        attributes:
+          - key: credentialFormat
+            default_value: none
+          - key: tier
+            default_value: none
+        sum:
+          value: Double(log.attributes["credentials"])
           monotonic: true
       - name: llm_router.quota_call.duration
         description: Time the router spent on its quota store call (ADR 0018).

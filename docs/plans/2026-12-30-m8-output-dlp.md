@@ -124,9 +124,11 @@ Exact lengths follow gitleaks' rules at the commit named in the code. **Not caug
 
 ### Task 4: Metrics and exit proof
 
-- [ ] **Step 1:** Metric: credentials removed, by format and tier. Runbook: what a sudden rise means, how to add a format, what is not caught.
-- [ ] **Step 2: Exit proof**, end to end, with a mock provider that sends credential-shaped text made at run time: (a) each format, streamed one character at a time and complete, from an OpenAI and a Claude provider: the client gets the marker, and the value is in no log; (b) **a router fault**: a correctly signed request sent straight to the gateway app, without the router, still gets a checked answer, and no path or host name reaches the unchecked gateway; (c) the check made to fail: an error, no unchecked text, and the tier stays in use; (d) a clean answer arrives with the same text and usage as before M8.
-- [ ] **Step 3:** Commit `test: output check exit proof`.
+- [x] **Step 1:** Metric: credentials removed, by format and tier. Runbook: what a sudden rise means, how to add a format, what is not caught.
+- [x] **Step 2: Exit proof**, end to end, with a mock provider that sends credential-shaped text made at run time: (a) each format, streamed one character at a time and complete, from an OpenAI and a Claude provider: the client gets the marker, and the value is in no log; (b) **a router fault**: a correctly signed request sent straight to the gateway app, without the router, still gets a checked answer, and no path or host name reaches the unchecked gateway; (c) the check made to fail: an error, no unchecked text, and the tier stays in use; (d) a clean answer arrives with the same text and usage as before M8.
+- [x] **Step 3:** Commit `test: output check exit proof`.
+
+**As built:** `tests/integration/output.test.ts`, against the local stack. All formats travel in one answer per provider and mode, each on its own line, and the whole text is compared. The metric is `llm_router_credentials_removed_total{credentialFormat,tier}`.
 
 ### Task 5: SLO, gates, release
 

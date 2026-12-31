@@ -6,7 +6,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Added
 
-- Credentials are removed from answers (ADR 0030): a new component, `output-check`, is the gateway app's only entrance and replaces API keys, access tokens, JSON web tokens and private keys of known formats with `[credential removed]`, in streamed and complete answers. It cannot be turned off, and it logs `output_redacted` with the format and count, never the text. Personal data and secrets without a known shape are not covered.
+- Credentials are removed from answers (ADR 0030): a new component, `output-check`, is the gateway app's only entrance and replaces API keys, access tokens, JSON web tokens and private keys of known formats with `[credential removed]`, in streamed and complete answers. It cannot be turned off, and it logs `output_redacted` with the format and count, never the text. The metric `llm_router_credentials_removed_total` counts them. Personal data and secrets without a known shape are not covered.
 
 ### Changed
 

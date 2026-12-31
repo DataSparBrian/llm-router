@@ -110,6 +110,7 @@ curl -s localhost:8889/metrics | grep -E '^llm_router_'
 | `llm_router_attempts_total{event,tier,attempt,upstreamClass}` | The router's calls to the gateway (`event="upstream_started"`) and those that failed before an answer (`event="attempt_failed"`, with the failure's class; `none` when the gateway itself failed) |
 | `llm_router_saved_requests_total{tier,reason}` | Whole answers that needed more than one call: `reason="MOVED_AFTER_FAILURE"` came from another tier, any other reason from a repeat on the same tier |
 | `llm_router_unbilled_micro_total{tier}` | The most that providers may bill for failed calls no tenant paid for, in micro-units |
+| `llm_router_credentials_removed_total{credentialFormat,tier}` | Credentials removed from answers, by format (see "Credentials in answers") |
 | `llm_router_quota_call_duration_milliseconds` | Histogram of the router's quota store call (the `quotaMs` field) |
 | `llm_router_ledger_call_duration_milliseconds` | Histogram of the router's reserve call(s), once per paid request (the `ledgerMs` field) |
 | `llm_router_settle_call_duration_milliseconds` | Histogram of the router's settle call (the `settleMs` field) |
@@ -194,6 +195,22 @@ No log line in either app contains prompt or answer text; the end-to-end tests c
 A provider's own error event inside a stream (`data: {"error":...}`) is not relayed: the gateway replaces it with the fixed `UPSTREAM_ERROR` event and logs `request_failed`.
 
 A client that disconnects mid-stream is not reported to the apps under Spin 4.3.1: both log `request_received` and `upstream_started`, then nothing, and the gateway keeps its provider call open until the provider finishes or the idle timeout fires.
+
+## Credentials in answers
+
+The gateway app's `output-check` component replaces credentials in answers with `[credential removed]` (ADR 0030). For each format found it logs one `output_redacted` line with `credentialFormat`, `credentials` (how many), `tier` and `requestId`, never the text.
+
+**A sudden rise** in `llm_router_credentials_removed_total` means one of three things. Take a `requestId` from the lines and look at the router's lines for it, which name the tenant:
+
+- One tenant, many requests: a prompt, document or tool result of theirs holds real credentials and the model repeats them. Tell the tenant to replace those keys: the provider has already seen them.
+- One format, many tenants: probably a false alarm. Look for a new kind of text with that prefix, and add it to `ORDINARY` in `packages/output-check/test/samples.ts` as a failing test before changing the format.
+- One tier: its model may be making up keys in example code. Harmless, but the examples lose their placeholder.
+
+**Add a format:** its name in `packages/contracts/src/output.ts`, its prefix, characters and least length in `packages/output-check/src/formats.ts`, and a sample built at run time in `samples.ts`. The tests then try it at every split point, and `tests/integration/output.test.ts` end to end. It needs a deploy.
+
+**Not caught:** passwords, keys without a known prefix, credentials the model was asked to disguise (spaces, base64), personal data, and payment cards.
+
+**When the check fails** the client gets 502 `GATEWAY_ERROR`, or an `INTERNAL_ERROR` event if the answer had started, and the gateway app logs `request_failed` `INTERNAL_ERROR`. The tier stays in use, because its provider did nothing wrong. Nobody can switch the check off; to go back, deploy the previous release.
 
 ## Quotas and lanes
 
