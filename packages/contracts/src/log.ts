@@ -40,6 +40,7 @@ import {
   type BudgetOutcome,
   type LedgerFailure,
 } from "./ledger.ts";
+import { CREDENTIAL_FORMATS, type CredentialFormat } from "./output.ts";
 import { DROPPABLE_FIELDS, type DroppedField } from "./provider.ts";
 import { QUOTA_FAILURES, isLane, type Lane, type QuotaFailure } from "./quota.ts";
 
@@ -95,6 +96,8 @@ export const LOG_EVENTS = [
   // Provider attempts (M7, ADR 0026).
   "attempt_failed", // a provider call failed before the answer started
   "stop_reason_unknown", // a provider ended its answer for a reason its adapter does not know
+  // Output check (M8, ADR 0030).
+  "output_redacted", // credentials were removed from an answer; one line per format
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -154,6 +157,9 @@ export type LogFields = {
   attempts?: number; // on the request's last line: how many provider calls it made
   unbilledMicro?: number; // worst case the provider may bill for a failed attempt, not charged on
   droppedFields?: DroppedField[]; // request fields the serving provider refuses
+  // Output check (M8, ADR 0030): the format's name and how many, never the text or its place.
+  credentialFormat?: CredentialFormat;
+  credentials?: number;
 };
 
 export type Logger = {
@@ -259,7 +265,7 @@ function safeLine(level: "info" | "warn" | "error", fields: LogFields): Record<s
     const value = fields[field];
     if (Number.isSafeInteger(value) && (value ?? -1) >= 0) line[field] = value;
   }
-  for (const field of ["attempt", "attempts"] as const) {
+  for (const field of ["attempt", "attempts", "credentials"] as const) {
     const value = fields[field];
     if (Number.isSafeInteger(value) && (value ?? 0) >= 1) line[field] = value;
   }
@@ -286,6 +292,7 @@ function safeLine(level: "info" | "warn" | "error", fields: LogFields): Record<s
     ["pinBroken", PIN_BREAKS],
     ["whenFull", WHEN_FULL_OUTCOMES],
     ["upstreamClass", UPSTREAM_CLASSES],
+    ["credentialFormat", CREDENTIAL_FORMATS],
   ] as const;
   for (const [field, list] of choices) {
     if (isOneOf(list, fields[field])) line[field] = fields[field];
