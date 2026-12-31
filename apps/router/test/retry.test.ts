@@ -153,11 +153,13 @@ describe("retry and move", () => {
     const cases: [Answer, string][] = [
       [upstream("client"), "UPSTREAM_ERROR"],
       [() => gatewayError(500, "CONFIG_INVALID"), "GATEWAY_ERROR"],
+      [stream(ROLE, sseErrorEvent("INTERNAL_ERROR", "req-12345678")), "GATEWAY_ERROR"],
       [dropped, "GATEWAY_UNAVAILABLE"],
     ];
     for (const [answer, reason] of cases) {
       const s = gateway([answer]);
       await expectError((await s.send()).response, 502, reason);
+      expect(s.tiers()).toEqual(["small"]);
     }
   });
 

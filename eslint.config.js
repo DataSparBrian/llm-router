@@ -66,7 +66,7 @@ export default tseslint.config(
       "packages/quota/src/**/*.ts",
       "apps/*/src/**/*.ts",
     ],
-    ignores: ["apps/*/src/index.ts"],
+    ignores: ["apps/*/src/index.ts", "apps/gateway/src/output-check/index.ts"],
     rules: { "no-console": "error" },
   },
   { files: ["**/*.js"], ...tseslint.configs.disableTypeChecked },

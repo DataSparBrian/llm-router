@@ -436,3 +436,24 @@ describe("a fault armed for one model (M6 Task 2)", () => {
     }
   });
 });
+
+describe("a custom answer (M8)", () => {
+  const arm = (value: object) =>
+    fetch(`${mock.url}/__control/next-answer`, { method: "POST", body: JSON.stringify(value) });
+
+  it("replaces the next answer only, streamed or complete", async () => {
+    expect((await arm({ chunks: ["a", "b"] })).status).toBe(204);
+    const text = await (await chat(true)).text();
+    expect(text).toContain('"content":"a"');
+    expect(text).not.toContain(CHUNKS[0]);
+    expect(await (await chat(true)).text()).toContain(CHUNKS[0]);
+
+    await arm({ chunks: ["a", "b"] });
+    expect(await (await chat(false)).text()).toContain('"content":"ab"');
+  });
+
+  it("can start with an event that is not JSON", async () => {
+    await arm({ chunks: ["a"], broken: true });
+    expect(await (await chat(true)).text()).toMatch(/^data: not json\n\n/u);
+  });
+});

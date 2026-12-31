@@ -10,6 +10,7 @@ const ROLE = delta({ role: "assistant", content: "" });
 const TEXT = delta({ content: "héllo" });
 const DONE = "data: [DONE]\n\n";
 const ERROR = chunk({ error: { code: "UPSTREAM_ERROR" } });
+const GATEWAY_FAULT = chunk({ error: { code: "INTERNAL_ERROR" } });
 
 const hold = (steps: Step[], limitMs = 30) => {
   const upstream = scripted(steps);
@@ -65,6 +66,7 @@ describe("holdUntilStarted (ADR 0026, decision 5)", () => {
     const cases: [Step[], string][] = [
       [[ROLE, ERROR, HANG], "error_event"],
       [[ROLE + ERROR, HANG], "error_event"],
+      [[ROLE, GATEWAY_FAULT, HANG], "gateway_error"],
       [[ROLE], "ended"],
       [[], "ended"],
       [[ROLE, BREAK], "ended"],
@@ -73,7 +75,7 @@ describe("holdUntilStarted (ADR 0026, decision 5)", () => {
     for (const [steps, why] of cases) {
       const { result, state } = hold(steps);
       expect(await result).toEqual({ started: false, why });
-      if (why === "timeout" || why === "error_event") expect(state.cancelled).toBe(true);
+      if (why !== "ended") expect(state.cancelled).toBe(true);
     }
   });
 

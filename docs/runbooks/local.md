@@ -85,7 +85,7 @@ sleep 2
 curl -s localhost:16686/api/traces/$TRACE    # JSON; or open http://localhost:16686/trace/$TRACE
 ```
 
-The trace holds spans from both `llm-router-edge` and `llm-router-gateway`: for each app a server span `POST /...` (with `http.status_code`), a span for the Wasm component, one span per Spin variable read, and a client span `POST` for its outbound call (with `url.full`). Spans carry HTTP status and timing only; reason codes are in the logs.
+The trace holds spans from both `llm-router-edge` and `llm-router-gateway`: for each app a server span `POST /...` (with `http.status_code`), a span for the Wasm component (two in the gateway app: `output-check`, then `gateway`), one span per Spin variable read, and a client span `POST` for its outbound call (with `url.full`). Spans carry HTTP status and timing only; reason codes are in the logs.
 
 Joining logs to a trace: gateway log lines always carry the `traceId`, because Spin sends trace context to the gateway. Router log lines carry it only when the client sent `traceparent` (the router cannot see the trace Spin starts for it). Without one, go from the router's `requestId` to the gateway line with the same `requestId`, which has the `traceId`.
 
@@ -439,7 +439,7 @@ Spin gives every request a fresh instance and, by default, hands all but 2 MB of
 
 On a shared 4-core cloud machine at 8 requests a second, 10 MB took the median time to first byte of a priced request from 57.2 to 52.8 ms and the p95 from 67.4 to 57.8 ms (medians of five runs each, in turn). Runs of the same build differed by up to 12 ms there, so it could not tell 8, 10 and 16 MB apart.
 
-It costs memory. Spin fills the whole kept amount for each slot, and a slot stays full until the app restarts, which keeps memory near its peak after a busy spell. Plan for about 11 MB for each request open at the busiest moment, in the router and again in the gateway. With 561 streams open at once:
+It costs memory. Spin fills the whole kept amount for each slot, and a slot stays full until the app restarts, which keeps memory near its peak after a busy spell. Plan for about 11 MB for each request open at the busiest moment, in the router and again in each of the gateway app's two components. With 561 streams open at once, measured before the gateway app had its output check:
 
 | App | Peak, default | Peak, 10 MB | A few seconds after, default | A few seconds after, 10 MB |
 | --- | --- | --- | --- | --- |

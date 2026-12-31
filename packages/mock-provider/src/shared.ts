@@ -33,6 +33,10 @@ const APPLIES_TO: Record<FaultMode, { kind: "any" | "stream" | "complete"; only?
 };
 
 export const CHUNKS = ["mock-0 ", "mock-1 ", "mock-2 ", "mock-3 ", "mock-4 "];
+// One answer in place of CHUNKS, sent without pauses. broken: a stream starts with an event that is
+// not JSON (chat only).
+export type CustomAnswer = { chunks: string[]; broken: boolean };
+
 export const MODEL = "mock-model";
 
 export const CHUNK_GAP_MS = 20;

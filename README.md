@@ -73,11 +73,12 @@ The full local stack (mock, issuer, gateways, routers, budget ledgers, and in Do
 | `docs/plans/` | Per-milestone implementation plans |
 | `packages/contracts/` | Request schema, status and reason codes, config schemas, logger, OpenAPI files |
 | `packages/mock-provider/` | Deterministic fake model server with switchable faults, for tests |
+| `packages/output-check/` | Finds credentials in answers, whole or arriving in pieces, and replaces them (ADR 0030) |
 | `packages/spin-support/` | Helpers for the Spin apps: fetch-event wiring, deadline races, SSE watcher, body limit, key-value store, circuit breaker |
 | `packages/auth/` | Token (JWS) signing and checks, and the router-to-gateway signature |
 | `packages/quota/` | Admission: the Redis script (token buckets, in-flight caps, load bands), lane and cost estimate, error classes |
 | `apps/router/` | Edge router (Spin app): token check, quotas and lanes, routing pipeline, gateway call ([README](apps/router/README.md)) |
-| `apps/gateway/` | Provider gateway (Spin app): the only component that holds provider credentials |
+| `apps/gateway/` | Provider gateway (Spin app): the `gateway` component is the only one that holds provider credentials; the `output-check` component in front of it removes credentials from answers |
 | `apps/issuer/` | Token issuer (Spin app): OAuth 2.0 client credentials ([README](apps/issuer/README.md)) |
 | `apps/ledger/` | Budget ledger (Spin app), regional and global roles, and its SQL in PostgreSQL ([README](apps/ledger/README.md)) |
 | `tests/spin-smoke/` | Tests that run each built app under Spin |

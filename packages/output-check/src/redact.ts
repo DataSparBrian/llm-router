@@ -38,6 +38,9 @@ const START = new RegExp(
 // How far START looks back.
 const CONTEXT = 2;
 
+// What a value longer than MAX_HELD goes on with.
+const LONG_VALUE = /[\w.-]*/uy;
+
 type Verdict = { format: Format; length: number } | "wait" | "no";
 
 function judge(format: Format, text: string, final: boolean): Verdict {
@@ -75,29 +78,33 @@ function judgeAll(text: string, final: boolean): Verdict {
 
 export function createRedactor(): Redactor {
   const found: Found = new Map();
-  let sent = ""; // the last CONTEXT characters already dealt with
-  let held = "";
+  // The last CONTEXT characters already dealt with, then the held text, which starts at position.
+  // The buffer is cut only between pushes, so a long text is not copied for each credential in it.
+  let buffer = "";
+  let position = 0;
   let inside: "text" | "long value" | "block" = "text";
 
   const take = (length: number): string => {
-    const taken = held.slice(0, length);
-    sent = (sent + taken).slice(-CONTEXT);
-    held = held.slice(length);
+    const taken = buffer.slice(position, position + length);
+    position += length;
     return taken;
   };
 
   // Drops the rest of a credential. False: more text is needed.
   const skipRest = (final: boolean): boolean => {
     if (inside === "long value") {
-      take(/^[\w.-]*/u.exec(held)?.[0].length ?? 0);
-      if (held === "") return false;
+      LONG_VALUE.lastIndex = position;
+      take(LONG_VALUE.exec(buffer)?.[0].length ?? 0);
+      if (position === buffer.length) return false;
     } else {
-      const end = BLOCK_END.exec(held);
+      BLOCK_END.lastIndex = position;
+      const end = BLOCK_END.exec(buffer);
       if (end === null) {
-        take(final ? held.length : Math.max(0, held.length - BLOCK_END_LENGTH));
+        const held = buffer.length - position;
+        take(final ? held : Math.max(0, held - BLOCK_END_LENGTH));
         return false;
       }
-      take(end.index + end[0].length);
+      take(end.index + end[0].length - position);
     }
     inside = "text";
     return true;
@@ -105,25 +112,26 @@ export function createRedactor(): Redactor {
 
   const next = (final: boolean): string => {
     let out = "";
-    let from = 0; // no credential starts before this place in held
-    while (held !== "") {
+    let from = position; // no credential starts before this place
+    while (position < buffer.length) {
       if (inside !== "text") {
         if (!skipRest(final)) break;
+        from = position;
         continue;
       }
-      START.lastIndex = sent.length + from;
-      const start = START.exec(sent + held);
-      if (start === null) return out + take(held.length);
-      const at = start.index - sent.length;
-      const verdict = judgeAll(held.slice(at, at + MAX_HELD), final);
+      START.lastIndex = from;
+      const start = START.exec(buffer);
+      if (start === null) return out + take(buffer.length - position);
+      const at = start.index;
+      const verdict = judgeAll(buffer.slice(at, at + MAX_HELD), final);
       if (verdict === "no") {
         from = at + 1;
         continue;
       }
-      out += take(at);
-      from = 0;
+      out += take(at - position);
       if (verdict === "wait") break;
       take(verdict.length);
+      from = position;
       out += REMOVED;
       const { name, block } = verdict.format;
       found.set(name, (found.get(name) ?? 0) + 1);
@@ -135,7 +143,9 @@ export function createRedactor(): Redactor {
 
   return {
     push(text) {
-      held += text;
+      const start = Math.max(0, position - CONTEXT);
+      buffer = buffer.slice(start) + text;
+      position -= start;
       return next(false);
     },
     end: () => next(true),

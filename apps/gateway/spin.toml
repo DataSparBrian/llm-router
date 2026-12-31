@@ -21,9 +21,20 @@ assertion_keys = { required = true, secret = true }
 gateway_audience = { required = true }
 region = { required = true }
 
+# The output check is the only public entrance (ADR 0030). The gateway must keep its private route:
+# with a public one, answers could leave unchecked (scripts/test/gateway-entrance.test.ts).
 [[trigger.http]]
 route = "/..."
+component = "output-check"
+
+[[trigger.http]]
+route = { private = true }
 component = "gateway"
+
+# No variables and no keys; it may call the gateway component only.
+[component.output-check]
+source = "dist/output-check.wasm"
+allowed_outbound_hosts = ["http://gateway.spin.internal"]
 
 [component.gateway]
 source = "dist/gateway.wasm"
@@ -51,5 +62,5 @@ gateway_audience={{ gateway_audience }}\u001f\
 region={{ region }}"""
 
 [component.gateway.build]
-command = "npm run build"
+command = "npm run build" # builds both components
 watch = ["src/**/*.ts"]

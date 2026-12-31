@@ -12,10 +12,11 @@ import {
 // A stream that sends this much without content counts as started, so memory stays bounded.
 export const MAX_HELD_BYTES = 64 * 1024;
 
-// error_event: the gateway reported a provider failure. ended: the stream closed or broke.
+// error_event: the gateway reported a provider failure. gateway_error: it reported a fault of its
+// own (ADR 0030, decision 6). ended: the stream closed or broke.
 export type HeldStream =
   | { started: true; source: StartedStream }
-  | { started: false; why: "timeout" | "error_event" | "ended" };
+  | { started: false; why: "timeout" | "error_event" | "gateway_error" | "ended" };
 
 // The comment an adapter sends when the provider has begun work it does not show, such as thinking.
 const STARTED_COMMENT = /^: ?started$/mu;
@@ -45,6 +46,17 @@ function startsAnswer(event: string): boolean {
   return isObject(value) && Array.isArray(value.choices) && value.choices.some(hasContent);
 }
 
+// The gateway names a provider's failure UPSTREAM_ERROR and its own fault INTERNAL_ERROR.
+function isGatewayFault(event: string): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(eventData(event));
+  } catch {
+    return false;
+  }
+  return isObject(value) && isObject(value.error) && value.error.code === "INTERNAL_ERROR";
+}
+
 type Reader = ReadableStreamDefaultReader<Uint8Array>;
 
 async function readUntilStarted(reader: Reader): Promise<HeldStream> {
@@ -70,7 +82,10 @@ async function readUntilStarted(reader: Reader): Promise<HeldStream> {
     buffer += decoder.decode(result.value, { stream: true });
     for (let next = takeEvent(buffer); next !== undefined; next = takeEvent(buffer)) {
       buffer = next.rest;
-      if (isErrorEvent(next.event)) return { started: false, why: "error_event" };
+      if (isErrorEvent(next.event)) {
+        const own = isGatewayFault(next.event);
+        return { started: false, why: own ? "gateway_error" : "error_event" };
+      }
       if (startsAnswer(next.event)) return started();
     }
     if (heldBytes > MAX_HELD_BYTES) return started();
