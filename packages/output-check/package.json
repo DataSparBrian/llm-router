@@ -5,12 +5,14 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./answer": "./src/answer.ts",
     "./redact": "./src/redact.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.src.json"
   },
   "dependencies": {
-    "@llm-router/contracts": "0.1.0"
+    "@llm-router/contracts": "0.1.0",
+    "@llm-router/spin-support": "0.1.0"
   }
 }
