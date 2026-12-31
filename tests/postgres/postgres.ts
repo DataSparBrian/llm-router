@@ -32,6 +32,10 @@ function compose(args: readonly string[], input: string, env: Record<string, str
   return { output: `${result.stdout}${result.stderr}`.trim(), status: result.status };
 }
 
+export function acceptsTcp(): boolean {
+  return compose(["exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"], "").status === 0;
+}
+
 // Superuser over the container's socket: setup and inspection only.
 export function asSuperuser(database: string, sql: string): PsqlResult {
   return compose(
