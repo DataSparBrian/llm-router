@@ -4,6 +4,12 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+M8, output check: credentials are removed from answers before a client sees them, by a component that no request can go round. The router is also faster than v0.7.0, even with the check.
+
+Measured with 64 detectors per tenant and 1 KiB prompts at 50 requests a second (`docs/results/m8-baseline.md`): against v0.7.0 on the same stack, the time the router adds at p95 fell from 31.5–31.6 to 27.3–27.4 ms on a priced tier and from 20.9–21.0 to 16.7–16.9 ms on a free tier (targets 40 and 25 ms). With an idempotency key it is 29.0 to 29.2 ms, with the first tier down 27.4 to 27.6 ms. In a second run, one round was slower, at 35.27 ms and 36.53 ms with a key. The check itself costs about 3 ms, and twice the memory in the gateway app.
+
 ### Added
 
 - Credentials are removed from answers (ADR 0030): a new component, `output-check`, is the gateway app's only entrance and replaces API keys, access tokens, JSON web tokens and private keys of known formats with `[credential removed]`, in streamed and complete answers. It cannot be turned off, and it logs `output_redacted` with the format and count, never the text. The metric `llm_router_credentials_removed_total` counts them. Personal data and secrets without a known shape are not covered.

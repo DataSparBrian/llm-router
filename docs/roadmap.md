@@ -62,4 +62,4 @@ flowchart LR
 | M9 | Residency | Per-tenant hostnames, region-scoped keys and deployment, two simulated regions | Wrong-region request forwarded still encrypted or rejected; no cross-region logs | location return path |
 | M10 | Hardening and showcase | Full-system load and chaos runs, runbooks, architecture presentation in `docs/`, README walkthrough | Results published in the repo | none |
 
-Before M8 starts, one task looks for latency to win back on the priced path (ADR 0029).
+Before M8, one task won back latency on the priced path (ADR 0029): about 7 ms at p95 (`docs/results/m8-baseline.md`).
