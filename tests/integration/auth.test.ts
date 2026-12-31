@@ -86,7 +86,7 @@ describe("issuer outage and key rotation", () => {
   it("keeps verifying from the cached keys while the issuer is down, and logs key_cache_stale", async () => {
     const cached = await requestToken();
     // The router refreshes its key copy at most every 30 s, and the stack serves a stale copy for
-    // 30 s, so how old the copy is depends on what ran before. Wait for a refresh first, so the
+    // 45 s, so how old the copy is depends on what ran before. Wait for a refresh first, so the
     // copy is new when the issuer stops.
     const since = logLines("router").length;
     const refreshed = await eventually(async () => {
