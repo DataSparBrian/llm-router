@@ -106,9 +106,11 @@ Exact lengths follow gitleaks' rules at the commit named in the code. **Not caug
 **Consumes:** `redactWhole`; `takeEvent`, `eventData` from `@llm-router/spin-support/sse`.
 **Produces:** `createHold(): { push(text: string): string; end(): string }`; `checkStream(body: ReadableStream<Uint8Array>, onEnd: (found: Map<FormatName, number>) => void): ReadableStream<Uint8Array>`; `checkComplete(json: string): { json: string; found: Map<FormatName, number> } | undefined` (undefined: not a JSON object).
 
-- [ ] **Step 1:** Failing tests of the hold: for every format and every split point the output equals `redactWhole` of the joined text; the same for the ordinary texts of Review focus 2; each rule of "Holding text", with 15 and 16 characters after a prefix at the end.
-- [ ] **Step 2:** Failing tests of the answer: two string fields held apart; a nested string in a tool call; a string outside the choices; usage and finish reason unchanged; comments as in D6; an event that is not JSON ends in an error event with nothing of it sent; Review focus 3 and 4.
-- [ ] **Step 3:** Implement. Commit `feat(output-check): check streamed and complete answers`.
+- [x] **Step 1:** Failing tests of the hold: for every format and every split point the output equals `redactWhole` of the joined text; the same for the ordinary texts of Review focus 2; each rule of "Holding text", with 15 and 16 characters after a prefix at the end.
+- [x] **Step 2:** Failing tests of the answer: two string fields held apart; a nested string in a tool call; a string outside the choices; usage and finish reason unchanged; comments as in D6; an event that is not JSON ends in an error event with nothing of it sent; Review focus 3 and 4.
+- [x] **Step 3:** Implement. Commit `feat(output-check): check streamed and complete answers`.
+
+**As built:** `answer.ts` holds both checks; there is no `hold.ts` (see Task 1). `checkStream` takes `{ errorEvent, onEnd }`. Three rules the plan did not have: a delta's `id`, `name`, `role` and `type` are checked by themselves and never held, because a held end would change an id; `logprobs` become `null`, because they repeat the answer in pieces too small to check; and answers are always written anew from the parsed value, so a repeated JSON name cannot hide a credential. When the gateway's stream breaks, the check sends what it holds and closes, and the router reports the failure as before.
 
 ### Task 3: The component
 
