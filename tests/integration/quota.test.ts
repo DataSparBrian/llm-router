@@ -15,6 +15,7 @@ import {
   metricValue,
   requestToken,
 } from "./stack.ts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 const SITE = process.env.SITE_ID ?? "local-a";
 const SITE_CAPACITY = Number(process.env.SITE_MAX_IN_FLIGHT ?? "100");
@@ -52,7 +53,7 @@ function tokenFor(client: string): Promise<string> {
 async function send(client: string, lane?: string, idempotencyKey?: string): Promise<Sent> {
   const requestId = `quota-${randomUUID()}`;
   const started = performance.now();
-  const response = await fetch(`${ROUTER}/v1/chat/completions`, {
+  const response = await routerFetch(`${ROUTER}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

@@ -19,6 +19,7 @@ import {
   metricValue,
   token,
 } from "./stack.ts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 const PORTS = {
   small: process.env.PROVIDER_SMALL_PORT ?? "8091",
@@ -85,7 +86,7 @@ async function send(request: Request): Promise<Sent> {
   const requestId = `provider-${randomUUID()}`;
   // Six messages and a code block make the request complex.
   const content = `${PROMPT_MARKER} ${request.text ?? ""}\n\`\`\`x\`\`\``;
-  const response = await fetch(`${ROUTER_PROVIDER}/v1/chat/completions`, {
+  const response = await routerFetch(`${ROUTER_PROVIDER}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

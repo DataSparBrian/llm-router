@@ -13,7 +13,7 @@ import {
   tokenWith,
 } from "./helpers.ts";
 
-const CHAT = "http://router.test/v1/chat/completions";
+const CHAT = "http://t-00000000000a.region-a.example.com/v1/chat/completions";
 const BODY = JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: false });
 
 function setup(

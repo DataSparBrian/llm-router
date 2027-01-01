@@ -57,14 +57,17 @@ The config file is validated when each app is built (ADR 0014), so a running app
 SECRET=$(node -p 'require("./.stack/keys/clients.json")["dev-client-a"]')
 TOKEN=$(curl -s localhost:3004/oauth/token -u "dev-client-a:$SECRET" \
   -d grant_type=client_credentials | node -p 'JSON.parse(require("fs").readFileSync(0)).access_token')
+ROUTER_HOST=$(node scripts/dev-host.ts dev-client-a)
 ```
+
+The router answers only on the hostname of the token's tenant in its own region, `<host_label>.<region>.<host_domain>` (ADR 0031). `$ROUTER_HOST` is that name for dev-client-a; without it, every chat request is 421 `MISDIRECTED_REQUEST`. A 421 whose log line (`request_failed`) has a `tenant` means the label is not that tenant's; without a `tenant`, the name is not of this region. The log does not hold the name.
 
 The token lasts 15 minutes (`expires_in` in the answer); clients keep it until then rather than asking per request. A wrong secret is 401 `invalid_client`, logged by the issuer as `request_failed` with status 401; the log never holds the secret or the token.
 
 ## Send a request
 
 ```sh
-curl -sN localhost:3000/v1/chat/completions \
+curl -sN localhost:3000/v1/chat/completions -H "Host: $ROUTER_HOST" \
   -H "authorization: Bearer $TOKEN" \
   -H 'x-request-id: manual-test-0001' \
   -d '{"messages":[{"role":"user","content":"hello"}],"stream":true}'
@@ -78,7 +81,8 @@ Send a `traceparent` with a trace id you choose (32 lowercase hex digits), then 
 
 ```sh
 TRACE=$(openssl rand -hex 16)
-curl -s -o /dev/null localhost:3000/v1/chat/completions -H "authorization: Bearer $TOKEN" \
+curl -s -o /dev/null localhost:3000/v1/chat/completions \
+  -H "Host: $ROUTER_HOST" -H "authorization: Bearer $TOKEN" \
   -H "traceparent: 00-$TRACE-$(openssl rand -hex 8)-01" \
   -d '{"messages":[{"role":"user","content":"hello"}],"stream":true}'
 sleep 2
@@ -171,7 +175,8 @@ A router with an empty cache fetches the keys on its first chat request, so that
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' localhost:3000/v1/chat/completions \
-  -H "authorization: Bearer $TOKEN" -d '{"messages":[{"role":"user","content":"warm-up"}]}'
+  -H "Host: $ROUTER_HOST" -H "authorization: Bearer $TOKEN" \
+  -d '{"messages":[{"role":"user","content":"warm-up"}]}'
 grep -c key_cache_refreshed .stack/logs/router.log
 ```
 

@@ -28,7 +28,7 @@ source scripts/stack-env.sh
 credentials() { # client id -> k6 arguments
   local secret
   secret="$(node -p "require('./$STACK_DIR/keys/clients.json')['$1']")"
-  echo "-e CLIENT_ID=$1 -e CLIENT_SECRET=$secret"
+  echo "-e CLIENT_ID=$1 -e CLIENT_SECRET=$secret -e TARGET_HOST=$(node scripts/dev-host.ts "$1")"
 }
 metric() { # summary file, metric, stat
   node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));

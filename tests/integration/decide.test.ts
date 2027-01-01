@@ -24,6 +24,7 @@ import {
   warmKeys,
   withoutBreakerStore,
 } from "./stack.ts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 const SITE = process.env.DECIDE_SITE_ID ?? "local-decide";
 const ECONOMY_ROOM = 20; // DECIDE_TIER_MAX_IN_FLIGHT in scripts/stack-env.sh
@@ -59,7 +60,7 @@ function messages(request: Request) {
 
 async function send(request: Request = {}): Promise<Sent> {
   const requestId = `decide-${randomUUID()}`;
-  const response = await fetch(`${request.router ?? ROUTER_DECIDE}/v1/chat/completions`, {
+  const response = await routerFetch(`${request.router ?? ROUTER_DECIDE}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

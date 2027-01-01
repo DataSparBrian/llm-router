@@ -38,7 +38,7 @@ load() { # summary name, client, url, further k6 arguments
   shift 3
   secret="$(node -p "require('./$STACK_DIR/keys/clients.json')['$client']")"
   k6 run --quiet -e ISSUER_URL="http://127.0.0.1:$ISSUER_PORT" -e CLIENT_ID="$client" \
-    -e CLIENT_SECRET="$secret" -e RATE="$RATE" -e DURATION="$DURATION" -e PROMPT_BYTES=1024 \
+    -e CLIENT_SECRET="$secret" -e TARGET_HOST="$(node scripts/dev-host.ts "$client")" -e RATE="$RATE" -e DURATION="$DURATION" -e PROMPT_BYTES=1024 \
     -e TARGET_URL="$url/v1/chat/completions" -e SUMMARY_FILE="$file" "$@" \
     tests/load/router.k6.js >/dev/null
 }

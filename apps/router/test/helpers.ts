@@ -26,11 +26,15 @@ const EXAMPLE = parse(
 // tests exercise the ledger; by the default rule a simple request goes to the free tier (ADR 0024).
 const PREFER_SMALL = { prefer: ["small"] };
 const TEST_TENANTS = ["anonymous", "tenant-a"];
+// Requests in the tests go to tenant-a's hostname (harness.ts).
+const HOST_LABELS: Record<string, object> = { "tenant-a": { host_label: "t-00000000000a" } };
 
 export function routerConfig(overrides: Record<string, unknown> = {}): RouterConfig {
   const router = { ...(EXAMPLE.router as Record<string, unknown>), ...overrides };
   const tenants = { ...(router.tenants as Record<string, object> | undefined) };
-  for (const tenant of TEST_TENANTS) tenants[tenant] = { ...PREFER_SMALL, ...tenants[tenant] };
+  for (const tenant of TEST_TENANTS) {
+    tenants[tenant] = { ...PREFER_SMALL, ...HOST_LABELS[tenant], ...tenants[tenant] };
+  }
   router.tenants = tenants;
   return parseRouterConfig(stringify({ router }));
 }
@@ -198,6 +202,7 @@ export const CLASSIFIER_RAW = new Uint8Array(randomBytes(32));
 export const CLASSIFIER_ORIGIN = "http://classifier.test:3012";
 
 export const AUTH_VARIABLES = {
+  host_domain: "example.com",
   classifier_origin: CLASSIFIER_ORIGIN,
   classifier_audience: "classifier",
   classifier_kid: "classifier-test-1",

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { signToken } from "@llm-router/auth/jws";
 import { parseRouterConfig } from "@llm-router/contracts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 // Addresses of the stack started by scripts/stack-up.sh; same variables and defaults as
 // scripts/stack-env.sh.
@@ -162,7 +163,7 @@ export async function chat(
   body: Record<string, unknown>,
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  return fetch(`${base}/v1/chat/completions`, {
+  return routerFetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

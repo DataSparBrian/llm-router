@@ -5,7 +5,7 @@
 // (default 25). A refusal costs the token check and one quota call; the gateway is never called.
 //
 //   k6 run -e TARGET_URL=http://127.0.0.1:3000/v1/chat/completions -e ISSUER_URL=... \
-//          -e CLIENT_ID=dev-client-burst -e CLIENT_SECRET=... tests/load/burst.k6.js
+//          -e CLIENT_ID=dev-client-burst -e CLIENT_SECRET=... -e TARGET_HOST=... tests/load/burst.k6.js
 //
 // scripts/bench.sh runs it after the router run. With -e SUMMARY_FILE=<path>, the end-of-test
 // summary is also written there as JSON.
@@ -59,6 +59,7 @@ export function setup() {
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${response.json("access_token")}`,
+      ...(__ENV.TARGET_HOST ? { Host: __ENV.TARGET_HOST } : {}),
     },
   };
 }
