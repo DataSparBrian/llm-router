@@ -86,9 +86,11 @@ case "${1:-}" in
     start_ledger "$2"
     ;;
   wrong-key)
-    key="$(node -p 'require("node:crypto").randomBytes(32).toString("base64url")')"
-    command="$(sed -E "s/SPIN_VARIABLE_CALLER_KEYS=[^ ]+/SPIN_VARIABLE_CALLER_KEYS=wrong-1:$key/" \
-      "$STACK_DIR/run/ledger-a.cmd")"
+    right="$STACK_DIR/secrets/region-a/ledger"
+    wrong="$STACK_DIR/secrets/region-a/ledger-wrong-key"
+    (umask 077 && mkdir -p "$wrong" && cp "$right"/* "$wrong/" &&
+      node -p '"wrong-1:" + require("node:crypto").randomBytes(32).toString("base64url")' >"$wrong/caller_keys")
+    command="$(sed "s#$right #$wrong #" "$STACK_DIR/run/ledger-a.cmd")"
     touch "$wrong_key_marker"
     start_ledger ledger-a "$command"
     ;;

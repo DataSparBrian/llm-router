@@ -42,10 +42,10 @@ stop() {
 }
 
 start() {
-  local signer="${1:-current}" publish="${2:-}" file next_public=""
+  local signer="${1:-current}" publish="${2:-}" file secrets next_public=""
   case "$signer" in
-    current) file="$keys/signing.json" ;;
-    next) file="$keys/next.json" ;;
+    current) file="$keys/signing.json" secrets="$STACK_DIR/secrets/region-a/issuer" ;;
+    next) file="$keys/next.json" secrets="$STACK_DIR/secrets/region-a/issuer-next" ;;
     *) echo "usage: $0 start [current|next] [publish-next]" >&2 && exit 2 ;;
   esac
   if [[ "$publish" == "publish-next" ]]; then
@@ -55,8 +55,7 @@ start() {
   fi
   stop
   mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids"
-  env \
-    SPIN_VARIABLE_SIGNING_KEY="$(json_field "$file" privateJwk)" \
+  scripts/with-secrets.sh "$secrets" signing_key -- env \
     SPIN_VARIABLE_SIGNING_KID="$(json_field "$file" kid)" \
     SPIN_VARIABLE_NEXT_PUBLIC_KEY="$next_public" \
     spin up --from apps/issuer --listen "127.0.0.1:$ISSUER_PORT" \

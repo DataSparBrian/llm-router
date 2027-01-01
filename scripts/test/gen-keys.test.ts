@@ -15,6 +15,7 @@ import {
   signingKey,
   LEDGER_TEST_TENANTS,
   devHostLabel,
+  secretFiles,
   stackConfig,
 } from "../gen-keys.ts";
 import { splitConfig } from "../gen-config.ts";
@@ -199,4 +200,25 @@ test("the M6 proof's tenants use the default tier order, or move from a full tie
     prefer: ["large", "economy"],
     when_full: "cheaper",
   });
+});
+
+test("each service has a file for every variable its manifest marks secret, and no other", () => {
+  const files = secretFiles({
+    signing: {},
+    next: {},
+    assertion: { "hmac-1": "a" },
+    classifier: classifierKeys("x"),
+    ledger: ledgerKeys("x"),
+    quotaProxy: "b",
+    providerKey: "c",
+  });
+  for (const [directory, values] of Object.entries(files)) {
+    const [region, service = ""] = directory.split("/");
+    const app = service.replace("-next", "");
+    const manifest = readFileSync(new URL(`../../apps/${app}/spin.toml`, import.meta.url), "utf8");
+    const secret = [...manifest.matchAll(/^(\w+) = \{.*secret = true/gm)].map((match) => match[1]);
+    // The global ledger has no ledger above it to call.
+    const expected = region === "global" ? secret.filter((name) => name !== "global_key") : secret;
+    expect(Object.keys(values).sort(), directory).toEqual(expected.sort());
+  }
 });

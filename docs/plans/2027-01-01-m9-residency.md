@@ -115,8 +115,10 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
 **Files:** `scripts/with-secrets.sh`, `scripts/{stack-up,stack-env,ledger,issuer}.sh`, `docs/runbooks/local.md`.
 
-- [ ] **Step 1:** Failing tests: a missing, empty or world-readable secret file stops the start and names the file, never the value; no secret appears in a process's arguments or in the restart files under `.stack/run`, where they are today.
-- [ ] **Step 2:** Implement, with one directory per region; runbook: how to fill it from a secret store, and for each secret, whether changing it refuses requests and for how long.
+- [x] **Step 1:** Failing tests: a missing, empty or world-readable secret file stops the start and names the file, never the value; no secret appears in a process's arguments or in the restart files under `.stack/run`, where they are today.
+- [x] **Step 2:** Implement, with one directory per region; runbook: how to fill it from a secret store, and for each secret, whether changing it refuses requests and for how long.
+
+**As built:** one directory per region and service (`.stack/secrets/<region>/<service>`), so each service can be given only its own; the file's name is the Spin variable's.
 
 ### Task 5: Keys and builds per region
 

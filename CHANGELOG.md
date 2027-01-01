@@ -6,6 +6,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Changed
 
+- **Worth knowing when you upgrade (M9, ADR 0032):** `scripts/with-secrets.sh` starts a service with its secrets read from files, one per Spin variable marked `secret`, and refuses a file that is missing, empty or readable by everyone. The local stack uses it, so no secret is in a process's arguments or in `.stack/run` any more. The variables themselves are unchanged.
 - **Needed when you upgrade (M9, ADR 0031):** the config source has a new section, `regions`, and `gen:config` refuses it without these: every issuer client's tenant is listed in `router.tenants` with a random `host_label` (`node scripts/gen-host-label.ts` prints one) and its `regions`, and every gateway tier and the classifier's `model` name the `regions` their provider runs in.
 - **Needed when you upgrade (M9, ADR 0031):** the router needs the new Spin variable `host_domain`, and clients must call `<host_label>.<region>.<host_domain>` with the label of their own tenant. Any other name, an IP address included, is 421 `MISDIRECTED_REQUEST`; there is no setting to turn this off. `/healthz` answers on any name.
 
