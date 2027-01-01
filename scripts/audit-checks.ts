@@ -153,6 +153,14 @@ function money(evidence: Evidence, lost: Set<string>): string[] {
       );
     }
   }
+  const left = new Map(allowances.map((a) => [a.tenant, a.allowance - a.granted]));
+  for (const { id, tenant, reason } of client) {
+    const unspent = left.get(tenant) ?? 0;
+    if (reason !== "BUDGET_EXHAUSTED" || unspent <= 0) continue;
+    found.push(
+      `money: ${id} was told its budget is used up, but ${tenant} has ${String(unspent)} left`,
+    );
+  }
   const costLogged = new Map(settled.map((line) => [line.requestId, line.costMicro]));
   for (const c of client) {
     const { id, requestId, ending, repeat } = c;

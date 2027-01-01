@@ -125,6 +125,35 @@ describe("reserve", () => {
     }
   });
 
+  test("short again because others took the slice: asks again while the global ledger has money", async () => {
+    const stack = regionalWithGlobal([
+      SHORT,
+      { ...SHORT, shortfall: 12 },
+      { outcome: "reserved", month: "2026-12" },
+    ]);
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      stack.deps,
+    );
+    expect(response.status).toBe(201);
+    expect(stack.global.calls).toEqual([
+      "grant region-a tenant-a 2026-12 30 50000",
+      "grant region-a tenant-a 2026-12 12 50000",
+    ]);
+    expect(stack.events().map((e) => e.event)).not.toContain("budget_exhausted");
+  });
+
+  test("short every time until the limit: the grant failed, the budget is not used up", async () => {
+    const stack = regionalWithGlobal(Array.from({ length: 50 }, () => SHORT));
+    let now = NOW;
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      { ...stack.deps, now: () => (now += 5) },
+    );
+    expect(response.status).toBe(503);
+    expect(stack.events().at(-1)?.reason).toBe("GRANT_UNAVAILABLE");
+  });
+
   test("a grant that leaves the month used up says so, and the region marks it (M6 Task 0b)", async () => {
     const stack = regionalWithGlobal([SHORT, SHORT], {
       outcome: "granted",
