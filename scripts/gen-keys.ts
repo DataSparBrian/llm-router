@@ -90,7 +90,7 @@ export function devHostLabel(tenant: string): string {
 // Tenants for the budget tests, each used once and served in both regions. The tests sign their own
 // tokens, so each has a client only because gen-config wants one, with a secret nobody has.
 export const LEDGER_TEST_TENANTS = Array.from(
-  { length: 40 },
+  { length: 60 },
   (_, i) => `ledger-test-${String(i + 1).padStart(2, "0")}`,
 );
 

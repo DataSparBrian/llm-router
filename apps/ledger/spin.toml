@@ -24,7 +24,7 @@ db_password = { required = true, secret = true }
 global_origin = { default = "http://127.0.0.1:9" }
 global_kid = { default = "" }
 global_key = { default = "", secret = true }
-global_timeout_ms = { default = "150" }
+global_timeout_ms = { default = "400" }
 # Global only: the share of a tenant's allowance a grant gives at least (plan D8).
 lease_chunk_share = { default = "0.05" }
 

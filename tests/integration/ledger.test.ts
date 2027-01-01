@@ -299,6 +299,97 @@ describe("ledger failure drills", () => {
     for (const [base, token] of regions) expect(await servedAgain(base, token)).toBe(true);
   }, 90_000);
 
+  // ADR 0033. frozen: the connection is accepted and nothing answers, so every grant waits for
+  // global_timeout_ms.
+  it.each([
+    { state: "stopped", breakIt: ["stop", "ledger-global"], repair: ["start", "ledger-global"] },
+    { state: "frozen", breakIt: ["frozen"], repair: ["near"] },
+  ])(
+    "the global ledger $state: tenants that need a grant do not stop the others",
+    async ({ breakIt, repair }) => {
+      const needsGrant = await tenantWith(["100000000", "stop"]);
+      const funded = await tenantWith(["100000000", "stop"]);
+      expect((await send(ROUTER, funded.a)).status).toBe(200); // its region now holds a grant
+      const since = logLines("router").length;
+      ledgerDrill(...breakIt);
+      try {
+        for (let i = 0; i < 5; i += 1) {
+          const refused = await send(ROUTER, needsGrant.a);
+          expect(refused).toMatchObject({ status: 503, reason: "BUDGET_UNAVAILABLE" });
+          expect(refused.ms).toBeLessThan(1_000);
+          expect((await send(ROUTER, funded.a)).status).toBe(200);
+        }
+        const burst = await Promise.all(
+          Array.from({ length: 20 }, () => send(ROUTER, needsGrant.a)),
+        );
+        expect(burst.every((sent) => sent.reason === "BUDGET_UNAVAILABLE")).toBe(true);
+        expect((await send(ROUTER, funded.a)).status).toBe(200);
+      } finally {
+        ledgerDrill(...repair);
+      }
+      expect(new Set(failures(since))).toEqual(new Set(["grant"]));
+      // No breaker to wait for: the next request gets its grant.
+      expect((await send(ROUTER, needsGrant.a)).status).toBe(200);
+    },
+    90_000,
+  );
+
+  it("the regional ledger back before the global one: its breaker closes", async () => {
+    const needsGrant = await tenantWith(["100000000", "stop"]);
+    ledgerDrill("stop", "ledger-global");
+    ledgerDrill("stop", "ledger-a");
+    try {
+      for (let i = 0; i < 3; i += 1) await send(ROUTER, needsGrant.a);
+      ledgerDrill("start", "ledger-a");
+      const since = logLines("router").length;
+      await sleep(BREAKER_OPEN_MS);
+      expect((await send(ROUTER, needsGrant.a)).reason).toBe("BUDGET_UNAVAILABLE");
+      expect(logLines("router").slice(since)).toContainEqual(
+        expect.objectContaining({ event: "ledger_breaker_closed" }),
+      );
+    } finally {
+      ledgerDrill("repair");
+    }
+  }, 90_000);
+
+  it("a global ledger 100 ms away: a tenant's first paid request is served", async () => {
+    const { tenant, a } = await tenantWith(["100000000", "stop"]);
+    ledgerDrill("far", "100");
+    try {
+      const first = await send(ROUTER, a);
+      expect(first.status).toBe(200);
+      expect(first.ms).toBeGreaterThan(300); // a new connection: TCP, TLS and the grant
+      expect(spend(tenant, "region-a").grantedMicro).toBeGreaterThan(0);
+    } finally {
+      ledgerDrill("near");
+    }
+  }, 90_000);
+
+  it("the turn of the month: many first grants at once are served, some after one retry, within the allowance", async () => {
+    const ALLOWANCE = 100_000_000;
+    const tenants = [];
+    for (let i = 0; i < 10; i += 1) tenants.push(await tenantWith([String(ALLOWANCE), "stop"]));
+    const one = await tenantWith([String(ALLOWANCE), "stop"]);
+    await warmKeys();
+    const since = logLines("router").length;
+    const first = await Promise.all(
+      [...tenants.map(({ a }) => a), ...Array.from({ length: 10 }, () => one.a)].map(
+        async (token) => ({ token, sent: await send(ROUTER, token) }),
+      ),
+    );
+    // A machine with few processors cannot do all 20 within global_timeout_ms. What it cannot do in
+    // time it refuses for that request only, and a retry after Retry-After is served (ADR 0033).
+    const refused = first.filter(({ sent }) => sent.status !== 200);
+    expect(refused.length).toBeLessThan(first.length);
+    expect(refused.every(({ sent }) => sent.reason === "BUDGET_UNAVAILABLE")).toBe(true);
+    expect(failures(since)).toEqual(refused.map(() => "grant"));
+    await sleep(2_000);
+    const again = await Promise.all(refused.map(({ token }) => send(ROUTER, token)));
+    expect(again.map(({ status }) => status)).toEqual(again.map(() => 200));
+    expect(spend(one.tenant, "global").grantedMicro).toBeLessThanOrEqual(ALLOWANCE);
+    expect(spend(one.tenant, "region-a")).toMatchObject({ spentMicro: 10 * ACTUAL, heldMicro: 0 });
+  }, 90_000);
+
   it("region B stopped entirely: region A serves on, also a request that needs a new grant", async () => {
     const regionB = (action: "stop" | "start") =>
       execFileSync(join(ROOT, "scripts/region-b.sh"), [action], { cwd: ROOT, stdio: "pipe" });

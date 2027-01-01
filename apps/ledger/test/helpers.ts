@@ -153,6 +153,7 @@ export function deps(
     global?: GlobalDb;
     fetch?: typeof fetch;
     log?: HandlerDeps["log"];
+    now?: () => number;
   } = {},
 ): HandlerDeps {
   const unused = (): never => {
@@ -163,7 +164,7 @@ export function deps(
     fetch: parts.fetch ?? (() => Promise.reject(new Error("no network in tests"))),
     log: parts.log ?? captureLog().log,
     newId: () => "generated-id-0001",
-    now: () => NOW,
+    now: parts.now ?? (() => NOW),
     regionalDb: () => parts.regional ?? unused(),
     globalDb: () => parts.global ?? unused(),
   };

@@ -197,11 +197,37 @@ describe("reserve", () => {
     );
     expect(Date.now() - started).toBeLessThan(1000);
     expect(response.status).toBe(503);
-    expect(response.headers.get("x-llm-router-reason")).toBe("LEDGER_UNAVAILABLE");
+    expect(response.headers.get("x-llm-router-reason")).toBe("GRANT_UNAVAILABLE");
     expect(response.headers.get("retry-after")).toBe("2");
     expect(events().find((e) => e.event === "ledger_unavailable")).toMatchObject({
       ledgerFailure: "timeout",
     });
+  });
+
+  test("time the database took counts against global_timeout_ms", async () => {
+    const regional = fakeRegional([SHORT]);
+    let clock = NOW;
+    const slow = {
+      ...regional.db,
+      reserve: (...args: Parameters<typeof regional.db.reserve>) => {
+        clock += 50;
+        return regional.db.reserve(...args);
+      },
+    };
+    let calls = 0;
+    const fetch: typeof globalThis.fetch = () => {
+      calls += 1;
+      return Promise.reject(new Error("too late"));
+    };
+    const response = await handleRequest(
+      await signed("POST", "/v1/reservations", RESERVE, "ledger"),
+      deps(
+        { ...REGIONAL_VARIABLES, global_timeout_ms: "50" },
+        { regional: slow, fetch, now: () => clock },
+      ),
+    );
+    expect(response.headers.get("x-llm-router-reason")).toBe("GRANT_UNAVAILABLE");
+    expect(calls).toBe(0);
   });
 
   test("a global ledger that cannot be reached, errs or refuses is 503 with its class", async () => {
@@ -218,6 +244,7 @@ describe("reserve", () => {
         deps(REGIONAL_VARIABLES, { regional: fakeRegional([SHORT]).db, fetch, log }),
       );
       expect(response.status, failure).toBe(503);
+      expect(response.headers.get("x-llm-router-reason"), failure).toBe("GRANT_UNAVAILABLE");
       expect(events().find((e) => e.event === "ledger_unavailable")?.ledgerFailure).toBe(failure);
     }
   });
@@ -233,6 +260,7 @@ describe("reserve", () => {
       deps(REGIONAL_VARIABLES, { regional: failing("unavailable") }),
     );
     expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get("x-llm-router-reason")).toBe("LEDGER_UNAVAILABLE");
     const defect = await handleRequest(
       await signed("POST", "/v1/reservations", RESERVE, "ledger"),
       deps(REGIONAL_VARIABLES, { regional: failing("defect") }),

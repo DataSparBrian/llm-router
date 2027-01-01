@@ -50,7 +50,7 @@ ledger_origin = { required = true } # scheme://host:port of this region's ledger
 ledger_audience = { default = "ledger" }
 ledger_key = { required = true, secret = true }
 ledger_kid = { required = true }
-ledger_timeout_ms = { default = "300" }
+ledger_timeout_ms = { default = "800" } # the ledger's global_timeout_ms + 400 (ADR 0033)
 ledger_settle_timeout_ms = { default = "300" }
 # The optional model check (ADR 0021), read only when router.classifier.enabled is true in the
 # build config. Signed with the router's own key for audience classifier_audience; bounded by

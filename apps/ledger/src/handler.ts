@@ -175,7 +175,9 @@ function globalDeps(call: Call): global.GlobalDeps {
   };
 }
 
-// The regional ledger's call to the global ledger, bounded by global_timeout_ms (plan D9).
+// The regional ledger's call to the global ledger. global_timeout_ms counts from the arrival of the
+// reserve, not from this call: the router is waiting too, and if it gave up first it would take the
+// failure for this ledger's own (ADR 0033).
 export async function callGlobal(
   request: GrantRequest,
   settings: RegionalSettings,
@@ -183,6 +185,8 @@ export async function callGlobal(
   deps: HandlerDeps,
 ): Promise<regional.GrantResult> {
   const { origin, kid, key, timeoutMs } = settings.global;
+  const leftMs = timeoutMs - (deps.now() - scope.startedAt);
+  if (leftMs <= 0) return { ok: false, failure: "timeout" };
   const signer = {
     kid,
     key: await importHmacKey(key, "sign"),
@@ -197,7 +201,7 @@ export async function callGlobal(
   };
   let answer: { status: number; text: string } | typeof TIMED_OUT;
   try {
-    answer = await withDeadline(attempt(), timeoutMs);
+    answer = await withDeadline(attempt(), leftMs);
   } catch {
     return { ok: false, failure: "connect" };
   }
@@ -338,7 +342,8 @@ async function handle(
     else deps.log.info(line);
   }
   if ("error" in outcome) {
-    const retry = outcome.error === "LEDGER_UNAVAILABLE" ? { retryAfterS: 2 } : {};
+    const outage = outcome.error === "LEDGER_UNAVAILABLE" || outcome.error === "GRANT_UNAVAILABLE";
+    const retry = outage ? { retryAfterS: 2 } : {};
     const { error, ...fields } = outcome;
     return reject(scope, deps, error, retry, fields);
   }

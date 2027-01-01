@@ -34,7 +34,8 @@ export type LedgerClientOptions = {
   nowMs: () => number;
 };
 
-// connect, timeout and unavailable count toward the breaker; the rest are defects.
+// connect, timeout and unavailable count toward the breaker. grant is an answer of a healthy regional
+// ledger (ADR 0033); the rest are defects.
 export function countsTowardLedgerBreaker(failure: LedgerFailure): boolean {
   return failure === "connect" || failure === "timeout" || failure === "unavailable";
 }
@@ -57,15 +58,19 @@ async function call<T>(
       options.nowMs(),
     );
     const response = await options.fetch(`${options.origin}${path}`, init);
-    return { status: response.status, text: await response.text() };
+    const reason = response.headers.get("x-llm-router-reason");
+    return { status: response.status, reason, text: await response.text() };
   };
-  let answer: { status: number; text: string } | typeof TIMED_OUT;
+  let answer: Awaited<ReturnType<typeof attempt>> | typeof TIMED_OUT;
   try {
     answer = await withDeadline(attempt(), timeoutMs);
   } catch {
     return { ok: false, failure: "connect" };
   }
   if (answer === TIMED_OUT) return { ok: false, failure: "timeout" };
+  if (answer.status === 503 && answer.reason === "GRANT_UNAVAILABLE") {
+    return { ok: false, failure: "grant" };
+  }
   if (answer.status >= 500) return { ok: false, failure: "unavailable" };
   if (answer.status === 401) return { ok: false, failure: "auth" };
   if (answer.status === 409) return { ok: false, failure: "conflict" };

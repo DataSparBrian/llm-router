@@ -4,6 +4,14 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Worth knowing when you upgrade (M10, ADR 0033):** the regional ledger waits up to 400 ms for a grant (`global_timeout_ms`, was 150) and the router up to 800 ms for a reserve (`ledger_timeout_ms`, was 300), so a global ledger about 85 ms away fits. If you set either yourself, keep the router's 400 ms above the ledger's, and upgrade the router first.
+
+### Fixed
+
+- While the global ledger was down, one tenant that needed a new grant made the router refuse every paying tenant in its region. Now only requests that need a grant are refused (503 `BUDGET_UNAVAILABLE`). The regional ledger answers them 503 with the new reason `GRANT_UNAVAILABLE`, and the router logs `ledgerFailure` `grant` and does not open its ledger breaker.
+
 ## [0.9.0] - 2027-01-01
 
 M9, residency: a tenant's prompts and answers are decrypted only in the tenant's own region, because the keys that open them exist only there. A connection that reaches the wrong region is closed, or passed on still encrypted. Where it ends: the provider, which gets the prompt in plain text; the router only makes sure a region uses providers declared for it.

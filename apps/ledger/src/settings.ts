@@ -93,7 +93,7 @@ export function loadSettings(getVariable: (name: string) => string | null): Sett
     const origin = get("global_origin");
     const key = parseAssertionKey(getVariable("global_kid"), getVariable("global_key"));
     if (!ORIGIN.test(origin) || key === undefined) return undefined;
-    const timeoutMs = readMilliseconds(getVariable, "global_timeout_ms", 150);
+    const timeoutMs = readMilliseconds(getVariable, "global_timeout_ms", 400);
     return {
       ...common,
       callerKeys,

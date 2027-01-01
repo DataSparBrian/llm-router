@@ -109,8 +109,11 @@ export const budget: Stage = async (ctx, deps) => {
       ledger.timeoutMs,
     );
     ledgerMs += Math.max(0, ledger.monotonicMs() - started);
+    // A failed grant is still an answer: the regional ledger is healthy (ADR 0033).
+    if ((result.ok || result.failure === "grant") && breaker.success()) {
+      ledger.log.info({ ...base, event: "ledger_breaker_closed" });
+    }
     if (result.ok) {
-      if (breaker.success()) ledger.log.info({ ...base, event: "ledger_breaker_closed" });
       return { ok: true, reply: result.reply, key, amountMicro };
     }
     ledger.log.error({
