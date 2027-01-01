@@ -220,8 +220,8 @@ x-unrouted-responses:
       x-llm-router-reason:
         $ref: "#/components/headers/Reason"
   "503":
-    description: The ledger's database, or for a regional ledger the global ledger, did not answer in time.
-    x-reasons: [ LEDGER_UNAVAILABLE ]
+    description: The ledger's database did not answer in time, or a regional ledger could not get a grant from the global one.
+    x-reasons: [ LEDGER_UNAVAILABLE, GRANT_UNAVAILABLE ]
     content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     headers:
       x-request-id:
@@ -260,6 +260,7 @@ components:
                 - RESERVATION_CONFLICT
                 - MONTH_CLOSED
                 - LEDGER_UNAVAILABLE
+                - GRANT_UNAVAILABLE
             message: { type: string }
             request_id: { type: string }
     ReserveRequest:

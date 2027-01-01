@@ -252,7 +252,14 @@ export const REASONS = {
   },
   LEDGER_UNAVAILABLE: {
     status: 503,
-    message: "The ledger's database or the global ledger is unavailable.",
+    message: "The ledger's database is unavailable.",
+    emittedBy: ["ledger"],
+    passedThroughBy: [],
+  },
+  // Only from a regional ledger, which is healthy itself (ADR 0033).
+  GRANT_UNAVAILABLE: {
+    status: 503,
+    message: "The region needs a new grant, and the global ledger did not give one in time.",
     emittedBy: ["ledger"],
     passedThroughBy: [],
   },

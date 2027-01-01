@@ -14,11 +14,14 @@ export const BUDGET_OUTCOMES = ["reserved", "overage", "downgraded", "exhausted"
 export type BudgetOutcome = (typeof BUDGET_OUTCOMES)[number];
 
 // Why a ledger call failed (logged as ledgerFailure). connect, timeout and unavailable are outages
-// and count toward the router's breaker; conflict, auth and contract are defects.
+// and count toward the router's breaker; conflict, auth and contract are defects. grant: the regional
+// ledger answered, but could not get more from the global ledger, so only this request is refused
+// (ADR 0033).
 export const LEDGER_FAILURES = [
   "connect",
   "timeout",
   "unavailable",
+  "grant",
   "conflict",
   "auth",
   "contract",

@@ -123,6 +123,7 @@ describe("reason codes", () => {
       RESERVATION_CONFLICT: [409, "ledger", ""],
       MONTH_CLOSED: [409, "ledger", ""],
       LEDGER_UNAVAILABLE: [503, "ledger", ""],
+      GRANT_UNAVAILABLE: [503, "ledger", ""],
       SAFETY_BLOCKED: [403, "router", ""],
       TEXT_TOO_LARGE_TO_SCREEN: [413, "router", ""],
       SCREENING_UNAVAILABLE: [503, "router", ""],

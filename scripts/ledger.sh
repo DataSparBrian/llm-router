@@ -6,6 +6,9 @@
 #                                             one ledger process stopped: ledger-a, ledger-b or
 #                                             ledger-global
 #   scripts/ledger.sh wrong-key | right-key   ledger-a accepts a key the routers do not have
+#   scripts/ledger.sh far <ms> | frozen | near
+#                                             ledger-a reaches the global ledger through a relay that
+#                                             adds a round trip of <ms>, or never answers
 #   scripts/ledger.sh repair                  undo whichever of the above is in effect
 # Every repair waits until both regional ledgers can read their database again.
 set -euo pipefail
@@ -73,6 +76,18 @@ wait_db() {
   exit 1
 }
 
+# Puts scripts/distance.ts between ledger-a and the global ledger.
+start_relay() { # round trip in ms, or "frozen"
+  stop_ledger relay
+  node scripts/distance.ts "$LEDGER_RELAY_PORT" "$LEDGER_GLOBAL_PORT" "$1" >>"$STACK_DIR/logs/relay.log" 2>&1 &
+  echo $! >"$STACK_DIR/pids/relay.pid"
+  start_ledger ledger-a "$(sed "s#127.0.0.1:$LEDGER_GLOBAL_PORT#127.0.0.1:$LEDGER_RELAY_PORT#" "$STACK_DIR/run/ledger-a.cmd")"
+}
+stop_relay() {
+  stop_ledger relay
+  start_ledger ledger-a
+}
+
 case "${1:-}" in
   pg-stop) "${compose[@]}" stop -t 0 postgres >/dev/null ;;
   pg-start) "${compose[@]}" start postgres >/dev/null && wait_db ;;
@@ -99,6 +114,9 @@ case "${1:-}" in
     rm -f "$wrong_key_marker"
     start_ledger ledger-a
     ;;
+  far) start_relay "${2:?round trip in ms}" ;;
+  frozen) start_relay frozen ;;
+  near) stop_relay ;;
   repair)
     state="$(docker inspect -f '{{.State.Status}}' "$("${compose[@]}" ps -aq postgres)")"
     [[ "$state" == "paused" ]] && "${compose[@]}" unpause postgres >/dev/null
@@ -107,13 +125,14 @@ case "${1:-}" in
       rm -f "$wrong_key_marker"
       start_ledger ledger-a
     fi
+    [[ -f "$STACK_DIR/pids/relay.pid" ]] && stop_relay
     for name in ledger-global ledger-a ledger-b; do
       healthy "$name" || start_ledger "$name"
     done
     wait_db
     ;;
   *)
-    echo "usage: $0 pg-stop|pg-start|pg-pause|pg-resume|stop <ledger>|start <ledger>|wrong-key|right-key|repair" >&2
+    echo "usage: $0 pg-stop|pg-start|pg-pause|pg-resume|stop <ledger>|start <ledger>|wrong-key|right-key|far <ms>|frozen|near|repair" >&2
     exit 2
     ;;
 esac

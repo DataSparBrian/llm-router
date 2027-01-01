@@ -233,6 +233,32 @@ describe("budget stage", () => {
     expect(await budget(decided("economy"), deps)).toMatchObject({ ok: true });
   });
 
+  it("a grant that could not be had refuses only that request, and opens no breaker (ADR 0033)", async () => {
+    const { deps, ledger, events } = setup();
+    ledger.reserveReplies = ["grant", "grant", "grant", "grant", "grant"];
+    for (let i = 0; i < 5; i += 1) {
+      expect(await budget(decided("small"), deps)).toMatchObject({
+        ok: false,
+        reason: "BUDGET_UNAVAILABLE",
+        retryAfterS: 2,
+      });
+    }
+    expect(events()).toContainEqual(
+      expect.objectContaining({ event: "ledger_unavailable", ledgerFailure: "grant" }),
+    );
+    expect(events().some((e) => e.event === "ledger_breaker_open")).toBe(false);
+    expect(ledger.settles).toEqual([]); // nothing is held, so nothing is cancelled
+    // The next tenant, whose region has money for it, is served.
+    expect(await budget(decided("small"), deps)).toMatchObject({ ok: true });
+  });
+
+  it("a grant failure shows that the regional ledger answers: earlier failures are forgotten", async () => {
+    const { deps, ledger, events } = setup();
+    ledger.reserveReplies = ["connect", "connect", "grant", "connect", "connect"];
+    for (let i = 0; i < 5; i += 1) await budget(decided("small"), deps);
+    expect(events().some((e) => e.event === "ledger_breaker_open")).toBe(false);
+  });
+
   it("never logs a reservation key", async () => {
     const { deps, ledger, lines } = setup();
     ledger.reserveReplies = [

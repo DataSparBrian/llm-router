@@ -38,11 +38,11 @@ The contract is `packages/contracts/openapi/ledger.yaml`. Every route but `/heal
 | `db_name`, `db_user` | required | The ledger's database and login role |
 | `db_password` | required, secret | That role's password |
 | `global_origin`, `global_kid`, `global_key` | regional only | The global ledger and the key that signs grant requests |
-| `global_timeout_ms` | 150 | Bound on a grant request (plan D9) |
+| `global_timeout_ms` | 400 | Bound on a grant, counted from the arrival of the reserve; the rule for the value is in ADR 0033 |
 | `lease_chunk_share` | 0.05 | Global only: the share of the allowance a grant gives at least (plan D8), up to six decimals |
 
 ## SLO
 
 Regional reserve: **15 ms at p95** at 50 requests a second on the local stack, measured with `tests/load/ledger.k6.js` (M4 plan D12; 13.37 ms in `docs/results/m4-baseline.md`; `docs/results/m4-spike.md` for where the time goes). A reserve that needs a grant adds the global ledger's call, bounded by `global_timeout_ms`.
 
-Failures are bounded: login roles run with `statement_timeout` 200 ms and `lock_timeout` 100 ms, the proxy closes a call idle for 0.5 s, and a new connection gives up after 1 s. A database that cannot answer is 503 `LEDGER_UNAVAILABLE` with `Retry-After: 2`; a global ledger that cannot answer in time is 503 for reserves that need a grant, while reserves within the lease go on.
+Failures are bounded: login roles run with `statement_timeout` 200 ms and `lock_timeout` 100 ms, the proxy closes a call idle for 0.5 s, and a new connection gives up after 1 s. A database that cannot answer is 503 `LEDGER_UNAVAILABLE` with `Retry-After: 2`; a global ledger that cannot answer in time is 503 `GRANT_UNAVAILABLE` (ADR 0033) for reserves that need a grant, while reserves within the lease go on.

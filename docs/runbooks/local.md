@@ -436,7 +436,7 @@ A reservation whose settle never arrives (a router that crashed, a settle that t
 
 ### Ledger down
 
-A regional ledger that cannot be reached, or cannot reach its database, makes the router refuse paid requests 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2` (fail closed, ADR 0006) and log `ledger_unavailable` with `ledgerFailure` `connect`, `timeout` or `unavailable`. A reserve is bounded by `ledger_timeout_ms` (300 ms); a timed-out one is then cancelled, bounded by `ledger_settle_timeout_ms`. After three failures the router's `ledger` breaker opens (`ledger_breaker_open`) and refuses paid requests at once for 5 s, then probes every 2 s; the first success logs `ledger_breaker_closed`. Free tiers never call the ledger. Settles that fail while the ledger is down leave their reservations to the sweep. Rehearse:
+A regional ledger that cannot be reached, or cannot reach its database, makes the router refuse paid requests 503 `BUDGET_UNAVAILABLE` with `Retry-After: 2` (fail closed, ADR 0006) and log `ledger_unavailable` with `ledgerFailure` `connect`, `timeout` or `unavailable`. A reserve is bounded by `ledger_timeout_ms` (800 ms); a timed-out one is then cancelled, bounded by `ledger_settle_timeout_ms`. After three failures the router's `ledger` breaker opens (`ledger_breaker_open`) and refuses paid requests at once for 5 s, then probes every 2 s; the first success logs `ledger_breaker_closed`. Free tiers never call the ledger. Settles that fail while the ledger is down leave their reservations to the sweep. Rehearse:
 
 ```sh
 scripts/ledger.sh stop ledger-a     # or pg-stop, pg-pause
@@ -449,7 +449,9 @@ Each ledger reaches its database through the Envoy proxy on its machine (`ledger
 
 ### Global ledger down
 
-Regions keep serving from the slices they already hold. A reservation that needs more than its region's slice is refused 503 `BUDGET_UNAVAILABLE`; the regional ledger logs `ledger_unavailable` for its call to the global ledger (bounded by `global_timeout_ms`, 150 ms) and asks again on the next reservation that needs more. Rehearse with `scripts/ledger.sh stop ledger-global` and `start ledger-global`.
+Regions keep serving from the slices they already hold. A reservation that needs more than its region's slice is refused 503 `BUDGET_UNAVAILABLE`; the regional ledger logs `ledger_unavailable` for its call to the global ledger (bounded by `global_timeout_ms`, 400 ms) and asks again on the next reservation that needs more. The router logs `ledgerFailure` `grant`, and no breaker opens, so other tenants are not affected (ADR 0033). Rehearse with `scripts/ledger.sh stop ledger-global` and `start ledger-global`, or `frozen` and `near` for one that accepts connections and never answers.
+
+If the global ledger is far from a region, check both limits: `global_timeout_ms` at least four round trips plus 50 ms, and the router's `ledger_timeout_ms` 400 ms more than that. `scripts/ledger.sh far 100` adds a round trip of 100 ms between region A's ledger and the global one; `near` removes it.
 
 ### Another region down
 

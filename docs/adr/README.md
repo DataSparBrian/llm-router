@@ -20,7 +20,7 @@
 | [0016](0016-router-to-gateway-hmac-assertion.md) | The router signs each request to the gateway with an HMAC assertion | Accepted |
 | [0017](0017-signing-keys-cached-in-key-value-store.md) | The issuer's public keys are cached in the Spin key-value store | Accepted |
 | [0018](0018-quota-state-in-regional-redis.md) | Quota state lives in one Redis per region, reached through a local proxy | Accepted |
-| [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted; extended by the M6 plan, Task 0b, and by 0026; latency target superseded by 0029 |
+| [0019](0019-budget-ledger-in-postgres-with-regional-leases.md) | The budget ledger is PostgreSQL behind a ledger service, with regional leases | Accepted; extended by the M6 plan, Task 0b, and by 0026; latency target superseded by 0029; time limits and failed grants by 0033 |
 | [0020](0020-data-class-from-tenant-detectors.md) | A request's data class comes from tenant detectors, before routing | Accepted; decision 7 superseded by 0024 |
 | [0021](0021-detectors-in-the-router-model-beside-the-call.md) | Detectors run in the router; an optional model runs beside the provider call | Accepted; timing superseded by 0022 |
 | [0022](0022-model-check-after-the-answer.md) | The model check runs after the answer, one outbound call at a time | Accepted |
@@ -34,5 +34,6 @@
 | [0030](0030-output-check-in-front-of-the-gateway.md) | Answers are checked for credentials by a component in front of the gateway | Accepted |
 | [0031](0031-each-region-decrypts-only-its-own-hostnames.md) | Each region decrypts only its own hostnames | Accepted |
 | [0032](0032-secrets-from-files-key-service-later.md) | Secrets are read from files at start; the key service comes later | Accepted |
+| [0033](0033-a-failed-grant-is-not-the-regional-ledgers-failure.md) | A failed grant is not the regional ledger's failure | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

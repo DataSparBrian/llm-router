@@ -173,7 +173,7 @@ function ledgerSettings(getVariable: (name: string) => string | null): LedgerSet
     origin,
     ...key,
     audience,
-    timeoutMs: readMilliseconds(getVariable, "ledger_timeout_ms", 300),
+    timeoutMs: readMilliseconds(getVariable, "ledger_timeout_ms", 800),
     settleTimeoutMs: readMilliseconds(getVariable, "ledger_settle_timeout_ms", 300),
   };
 }

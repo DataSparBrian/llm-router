@@ -47,7 +47,7 @@ export async function reserve(request: ReserveRequest, deps: RegionalDeps): Prom
   });
   if (!granted.ok) {
     deps.note({ event: "ledger_unavailable", tenant, ledgerFailure: granted.failure });
-    return { error: "LEDGER_UNAVAILABLE", ledgerFailure: granted.failure };
+    return { error: "GRANT_UNAVAILABLE", ledgerFailure: granted.failure };
   }
   const reply = granted.reply;
   if (reply.outcome === "missing") {
