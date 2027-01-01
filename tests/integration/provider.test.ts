@@ -11,10 +11,12 @@ import { join } from "node:path";
 import { CHUNKS } from "@llm-router/mock-provider";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  GATEWAY_PROVIDER,
   PROMPT_MARKER,
   ROOT,
   ROUTER_PROVIDER,
   eventually,
+  gatewayHeaders,
   logLines,
   metricValue,
   token,
@@ -275,3 +277,23 @@ it("the metrics show the failed calls, the saved requests and the possible provi
     expect(counted, `${name} ${JSON.stringify(labels)}`).toBe(true);
   }
 }, 60_000);
+
+// The runtime can end a request without an answer when its connection is refused
+// (packages/spin-support/src/outbound.ts). Calls that overlap showed it, about 1 in 50.
+it("a refused provider connection is always 502 UPSTREAM_ERROR from the gateway", async () => {
+  await kill("large");
+  const path = "/v1/tiers/large/chat/completions";
+  const body = JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }] });
+  const outcomes: Record<string, number> = {};
+  const callFiftyTimes = async () => {
+    for (let i = 0; i < 50; i += 1) {
+      const headers = await gatewayHeaders(path, body, `provider-${randomUUID()}`);
+      const response = await fetch(`${GATEWAY_PROVIDER}${path}`, { method: "POST", headers, body });
+      const code = /"code":"(\w+)"/.exec(await response.text())?.[1] ?? "no code";
+      const outcome = `${response.status.toString()} ${code}`;
+      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, callFiftyTimes));
+  expect(outcomes).toEqual({ "502 UPSTREAM_ERROR": 400 });
+});

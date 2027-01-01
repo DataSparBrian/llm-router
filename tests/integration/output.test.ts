@@ -1,10 +1,9 @@
 // M8 exit proof (docs/plans/2026-12-30-m8-output-dlp.md, Task 4; ADR 0030): credentials made at run
 // time do not reach the client or a log, and no fault of the router or the check lets them through.
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
-import { importHmacKey, signAssertion } from "@llm-router/auth/assertion";
 import { CHUNKS } from "@llm-router/mock-provider";
 import { describe, expect, it } from "vitest";
 import { SAMPLES } from "../../packages/output-check/test/samples.ts";
@@ -14,8 +13,8 @@ import {
   PROMPT_MARKER,
   ROOT,
   ROUTER_DECIDE,
-  devKeys,
   eventually,
+  gatewayHeaders,
   logLines,
   metricValue,
   readLog,
@@ -115,32 +114,6 @@ describe.each(PROVIDERS)("answers from the $format provider", ({ client, tier })
 
 describe("a router fault", () => {
   const PATH = "/v1/tiers/small/chat/completions";
-  const { kid, key } = Object.entries(
-    devKeys("region-a/assertion.json") as Record<string, string>,
-  ).map(([id, raw]) => ({ kid: id, key: raw }))[0] ?? { kid: "", key: "" };
-
-  // What a router with a fault could still send: a correctly signed request of its own making.
-  async function signedHeaders(path: string, body: string, requestId: string) {
-    const claims = {
-      method: "POST",
-      pathAndQuery: path,
-      requestId,
-      audience: process.env.GATEWAY_AUDIENCE ?? "llm-router-gateway",
-      region: process.env.REGION ?? "region-a",
-      bodySha256: createHash("sha256").update(body).digest("base64url"),
-    };
-    const hmac = await importHmacKey(new Uint8Array(Buffer.from(key, "base64url")), "sign");
-    return {
-      "content-type": "application/json",
-      "x-request-id": requestId,
-      "x-llm-router-assertion": await signAssertion(
-        claims,
-        kid,
-        hmac,
-        Math.floor(Date.now() / 1000),
-      ),
-    };
-  }
 
   // fetch does not let a caller choose the Host header.
   function post(path: string, headers: Record<string, string>, body: string) {
@@ -165,7 +138,7 @@ describe("a router fault", () => {
   it("cannot get an unchecked answer from the gateway app", async () => {
     await armAnswer([LEAKED]);
     const requestId = `output-${randomUUID()}`;
-    const answer = await post(PATH, await signedHeaders(PATH, body, requestId), body);
+    const answer = await post(PATH, await gatewayHeaders(PATH, body, requestId), body);
     expect(answer.status).toBe(200);
     expect(answer.text).toContain(REMOVED);
     for (const part of SECRET_PARTS) expect(answer.text).not.toContain(part);
@@ -182,7 +155,7 @@ describe("a router fault", () => {
     for (const path of paths) {
       for (const host of hosts) {
         await armAnswer([LEAKED]);
-        const headers = await signedHeaders(path, body, `output-${randomUUID()}`);
+        const headers = await gatewayHeaders(path, body, `output-${randomUUID()}`);
         const answer = await post(path, { ...headers, ...(host && { host }) }, body);
         for (const part of SECRET_PARTS) {
           expect(answer.text, `${String(host)} ${path}`).not.toContain(part);

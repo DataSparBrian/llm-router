@@ -2,6 +2,7 @@
 // handler.ts, adapter.ts and settings.ts.
 import { createLogger, parseClassifierConfig, warmValidators } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
+import { outboundFetch } from "@llm-router/spin-support/outbound";
 import * as Variables from "@spinframework/spin-variables";
 import { z } from "zod";
 import configText from "../config/classifier.yaml";
@@ -22,7 +23,7 @@ onFetch((request) =>
   handleRequest(request, {
     config,
     getVariable: (name) => Variables.get(name),
-    fetch: (input, init) => fetch(input, init),
+    fetch: outboundFetch((input, init) => fetch(input, init)),
     log,
     newId: () => crypto.randomUUID(),
     now: () => Date.now(),

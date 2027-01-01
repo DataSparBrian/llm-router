@@ -3,6 +3,7 @@
 import { warmCrypto } from "@llm-router/auth/warm";
 import { createLogger, warmValidators } from "@llm-router/contracts";
 import { onFetch } from "@llm-router/spin-support/fetch-event";
+import { outboundFetch } from "@llm-router/spin-support/outbound";
 import { settingsReader } from "@llm-router/spin-support/settings";
 import * as Variables from "@spinframework/spin-variables";
 import { z } from "zod";
@@ -20,7 +21,7 @@ const log = createLogger((line) => {
 onFetch((request) =>
   handleRequest(request, {
     getVariable: settingsReader(() => Variables.get("settings")),
-    fetch: (input, init) => fetch(input, init),
+    fetch: outboundFetch((input, init) => fetch(input, init)),
     log,
     newId: () => crypto.randomUUID(),
     now: () => Date.now(),

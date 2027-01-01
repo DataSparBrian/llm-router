@@ -21,6 +21,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Fixed
 
+- With a provider refusing connections, about 1 in 50 overlapping gateway calls ended in a bare 500 without an error code, and the router then did not try another tier. The gateway now always answers 502 `UPSTREAM_ERROR`. The ledger and the classifier make their calls the same way.
 - `npm run gen:config` times tenant patterns by processor time instead of time on the clock, so a busy machine no longer makes it refuse a fast pattern.
 
 ## [0.8.0] - 2026-12-31
