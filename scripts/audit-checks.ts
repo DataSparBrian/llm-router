@@ -1,0 +1,232 @@
+// The promises that must hold after the load mix, whatever broke meanwhile (M10 plan, Task 3). Each
+// check compares two records that were kept independently. scripts/audit.ts collects the evidence.
+import type { MockRecord } from "../packages/mock-provider/src/record.ts";
+
+// One line of tests/load/mix.k6.js: what the client sent and got.
+export type ClientRecord = {
+  id: string;
+  requestId: string;
+  at: number;
+  ms: number;
+  tenant: string;
+  region: string;
+  use: string;
+  lane: string;
+  bytes: number;
+  stream: boolean;
+  repeat: boolean;
+  session: boolean;
+  restricted: boolean;
+  credentialGot: boolean;
+  status: number;
+  tier?: string;
+  reason?: string;
+  ending: "whole" | "error" | "cut";
+};
+
+// A router's last line for a request, or an edge's line for one that got no answer from a router.
+export type FinalLine = { requestId: string; reason?: string };
+export type SettledLine = { requestId: string; tenant: string; tier: string; costMicro: number };
+
+// A tenant's month in one region's ledger. charged: what its reservations add up to, settled ones at
+// their actual cost and expired ones in full. The run's own part is given apart.
+export type Account = {
+  tenant: string;
+  lease: number;
+  held: number;
+  spent: number;
+  charged: number;
+  settledInRun: number;
+};
+export type Allowance = { tenant: string; allowance: number; granted: number };
+export type Price = { price_in: number; price_out: number };
+
+export type Evidence = {
+  client: ClientRecord[];
+  finals: FinalLine[];
+  settled: SettledLine[];
+  provider: MockRecord[]; // of every provider
+  modelTier: Record<string, string>; // the tier each provider model belongs to
+  prices: Record<string, Price>;
+  accounts: Account[]; // of both regions
+  allowances: Allowance[];
+  grantedInRun: string[]; // the tenants that got a grant during the run
+  openSlots: { key: string; count: number }[];
+  leaks: string[]; // found by scanning logs and stores, already as sentences
+  crashedAt?: number; // when one process was killed on purpose
+};
+
+const RESTRICTED_TIER = "small"; // the only one the stack's class `restricted` allows
+const ENOUGH = 5;
+const SPARE_MS = 1_000; // between the client's clock and the moment of a crash
+
+const sum = (numbers: number[]) => numbers.reduce((total, one) => total + one, 0);
+
+function groupBy<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groups.get(keyOf(item));
+    if (group === undefined) groups.set(keyOf(item), [item]);
+    else group.push(item);
+  }
+  return groups;
+}
+
+// Rounded up, as the router does.
+function costOf(price: Price, { inputTokens, outputTokens }: MockRecord): number {
+  return Math.ceil((inputTokens * price.price_in + outputTokens * price.price_out) / 1_000_000);
+}
+
+// Requests that were open when a process was killed and that no router finished. Only these may
+// lack a final line, be cut off, or be settled without a line.
+function lostInCrash(evidence: Evidence, finals: Map<string, FinalLine[]>): Set<string> {
+  const { client, crashedAt } = evidence;
+  if (crashedAt === undefined) return new Set();
+  const open = client.filter(
+    ({ at, ms, requestId }) =>
+      at <= crashedAt + SPARE_MS && at + ms >= crashedAt - SPARE_MS && !finals.has(requestId),
+  );
+  return new Set(open.map(({ requestId }) => requestId));
+}
+
+function money(evidence: Evidence, lost: Set<string>): string[] {
+  const { accounts, allowances, settled, client, provider, prices, modelTier } = evidence;
+  const found: string[] = [];
+  const answers = groupBy(
+    provider.filter(({ whole }) => whole),
+    ({ id }) => id,
+  );
+  const costAt = (id: string): number | undefined => {
+    const answer = answers.get(id)?.at(-1);
+    const price = prices[modelTier[answer?.model ?? ""] ?? ""];
+    return answer === undefined || price === undefined ? undefined : costOf(price, answer);
+  };
+
+  for (const { tenant, held, spent, charged, settledInRun } of accounts) {
+    if (held !== 0) found.push(`money: ${tenant} still has ${String(held)} reserved`);
+    if (spent !== charged) {
+      found.push(
+        `money: ${tenant} is charged ${String(spent)}, its reservations add up to ${String(charged)}`,
+      );
+    }
+    const logged = sum(settled.filter((l) => l.tenant === tenant).map((l) => l.costMicro));
+    // A router killed between the settle and its log line leaves a settle without a line.
+    const unlogged = sum(
+      client
+        .filter((c) => c.tenant === tenant && lost.has(c.requestId))
+        .map((c) => costAt(c.id) ?? 0),
+    );
+    if (settledInRun < logged || settledInRun > logged + unlogged) {
+      found.push(
+        `money: ${tenant} settled ${String(settledInRun)} in the ledger and ${String(logged)} in the routers' logs`,
+      );
+    }
+  }
+  for (const { tenant, allowance, granted } of allowances) {
+    const leases = sum(accounts.filter((a) => a.tenant === tenant).map((a) => a.lease));
+    if (granted > allowance) {
+      found.push(`money: ${tenant} was granted ${String(granted)} of ${String(allowance)}`);
+    }
+    if (granted !== leases) {
+      found.push(
+        `money: ${tenant} was granted ${String(granted)}, its regions hold ${String(leases)}`,
+      );
+    }
+  }
+  const costLogged = new Map(settled.map((line) => [line.requestId, line.costMicro]));
+  for (const { id, requestId, ending, repeat } of client) {
+    const expected = costAt(id);
+    if (ending !== "whole" || repeat || expected === undefined || expected === 0) continue;
+    const paid = costLogged.get(requestId);
+    if (paid !== expected && !lost.has(requestId)) {
+      found.push(
+        `money: ${id} used ${String(expected)} at the provider and was charged ${String(paid ?? "nothing")}`,
+      );
+    }
+  }
+  return found;
+}
+
+function answers(evidence: Evidence, lost: Set<string>): string[] {
+  const sent = groupBy(evidence.provider, ({ id }) => id);
+  return evidence.client.flatMap((c) => {
+    const found: string[] = [];
+    const whole = (sent.get(c.id) ?? []).filter((record) => record.whole).length;
+    if (c.credentialGot) found.push(`answers: ${c.id} got a credential`);
+    if (c.ending === "cut" && !lost.has(c.requestId)) {
+      found.push(`answers: ${c.id} was cut off without an error event`);
+    }
+    if (c.ending === "whole" && !c.repeat && whole === 0) {
+      found.push(`answers: ${c.id} got a whole answer that no provider finished`);
+    }
+    if (c.repeat && c.status === 200) found.push(`answers: ${c.id} was answered twice`);
+    if (!c.repeat && whole > 1) found.push(`answers: ${c.id} was bought ${String(whole)} times`);
+    return found;
+  });
+}
+
+function dataClass({ client, provider, modelTier }: Evidence): string[] {
+  const restricted = new Set(client.filter((c) => c.restricted).map(({ id }) => id));
+  return provider
+    .filter(({ id, model }) => restricted.has(id) && modelTier[model] !== RESTRICTED_TIER)
+    .map(({ id, model }) => `data class: ${id} is restricted and went to ${model}`);
+}
+
+function finalLines({ client }: Evidence, finals: Map<string, FinalLine[]>, lost: Set<string>) {
+  return client.flatMap((c) => {
+    const lines = finals.get(c.requestId) ?? [];
+    if (lines.length !== 1) {
+      const allowed = lines.length === 0 && lost.has(c.requestId);
+      return allowed ? [] : [`logs: ${c.requestId} has ${String(lines.length)} final lines`];
+    }
+    if (c.status === 200 || c.status === 0) return [];
+    if (c.reason === undefined) return [`logs: ${c.requestId} was refused without a reason`];
+    return lines[0]?.reason === c.reason
+      ? []
+      : [`logs: ${c.requestId} got ${c.reason}, the log says ${String(lines[0]?.reason)}`];
+  });
+}
+
+function enoughSamples({ client, provider, grantedInRun, accounts }: Evidence): string[] {
+  const classes: Record<string, number> = {
+    repeats: client.filter((c) => c.repeat).length,
+    "in a session": client.filter((c) => c.session).length,
+    restricted: client.filter((c) => c.restricted).length,
+    "answers with a credential": provider.filter((p) => p.credential && p.whole).length,
+  };
+  const count = (group: string, values: (string | number | boolean)[], of: keyof ClientRecord) => {
+    for (const value of values) {
+      classes[`${group} ${String(value)}`] = client.filter((c) => c[of] === value).length;
+    }
+  };
+  count("size", [1024, 16_384, 65_536], "bytes");
+  count("lane", ["reserved", "priority", "standard", "flex", "batch"], "lane");
+  count("tenants on", ["small-budget", "small", "large", "frontier", "free"], "use");
+  count("region", ["region-a", "region-b"], "region");
+  count("streamed", [true, false], "stream");
+  const found = Object.entries(classes)
+    .filter(([, n]) => n < ENOUGH)
+    .map(([name, n]) => `samples: only ${String(n)} requests of "${name}"`);
+  const asked = new Set(grantedInRun);
+  const paying = new Set(accounts.map(({ tenant }) => tenant));
+  if (asked.size < 2) found.push("samples: fewer than two tenants needed a grant");
+  if ([...paying].filter((tenant) => !asked.has(tenant)).length < 2) {
+    found.push("samples: fewer than two paying tenants did without a grant");
+  }
+  return found;
+}
+
+// One line per broken promise; none if all hold.
+export function auditFindings(evidence: Evidence): string[] {
+  const finals = groupBy(evidence.finals, ({ requestId }) => requestId);
+  const lost = lostInCrash(evidence, finals);
+  return [
+    ...money(evidence, lost),
+    ...evidence.openSlots.map(({ key, count }) => `slots: ${key} still counts ${String(count)}`),
+    ...dataClass(evidence),
+    ...answers(evidence, lost),
+    ...evidence.leaks,
+    ...finalLines(evidence, finals, lost),
+    ...enoughSamples(evidence),
+  ];
+}

@@ -61,6 +61,11 @@ function inputTokens(body: MessagesBody): number {
   return Math.ceil(contentBytes([...messageList(body), { content: body.system }]) / 4);
 }
 
+export const claudeTokens = (body: MessagesBody) => ({
+  inputTokens: inputTokens(body),
+  outputTokens: CHUNKS.length,
+});
+
 function event(type: string, fields: Record<string, unknown> = {}): string {
   return `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
 }

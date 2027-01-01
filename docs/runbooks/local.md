@@ -141,6 +141,18 @@ In a deployment:
 - Only other regions' edges should reach the `--peer-listen` port.
 - Envoy reads the certificate at start, so a renewed one needs a new edge: start it beside the old one, move traffic, and let the old one finish its streams (at most 630 s).
 
+## The load mix and its audit
+
+`scripts/mix.sh` sends 20 tenants' requests of every kind through both edges: priced and free, all lanes, three prompt sizes, streamed or not, with sessions, idempotency keys, restricted text and answers that hold a made-up credential. Then `scripts/audit.ts` compares what the client got with the ledgers, the quota store, the providers' own records and every log, and prints one line per broken promise.
+
+```sh
+export STACK_MIX=1     # for the stack and the script: a provider per tier, small grants
+scripts/stack-up.sh && scripts/wait-ready.sh
+RATE=6 DURATION=30s scripts/mix.sh
+```
+
+It needs k6 (`scripts/install-k6.sh <dir>`) and ledger databases that were not used without `STACK_MIX`, because large slices from before would leave nobody asking for a grant (`docker compose -f deploy/local/compose.yaml down -v` removes them). `SEED` decides the requests: the same seed, rate and duration send the same ones. The client's record stays in `.stack/mix/requests.jsonl`. An audit takes about 30 s, and after a crash (`--crashed`, see the script) up to two minutes more.
+
 ## View a trace by id
 
 Send a `traceparent` with a trace id you choose (32 lowercase hex digits), then look it up:
