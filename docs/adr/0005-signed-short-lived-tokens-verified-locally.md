@@ -1,6 +1,6 @@
 # ADR 0005: Signed short-lived tokens, verified locally
 
-Status: Accepted
+Status: Accepted; where the private key is held until a key management service signs: ADR 0032; one issuer per region: ADR 0031
 Date: 2026-12-15
 
 ## Context

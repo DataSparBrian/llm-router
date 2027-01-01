@@ -25,6 +25,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
+import { parseGatewayConfig } from "../packages/contracts/src/config.ts";
 import { TABLE_TENANT } from "../packages/detect/test/fixtures.ts";
 
 const root = new URL("../", import.meta.url);
@@ -69,6 +70,25 @@ export const CLIENTS = {
   // The downgrade load run (M6 Task 7): large first, over budget there, then small.
   "dev-client-load-down": { tenant: "dev-tenant-load-down", region: "region-a", scopes: ["chat"] },
 } as const;
+
+// Each dev tenant's label, the same on every run so the tests can compute it. A real label must be
+// random: anyone can hash a name they guess.
+export function devHostLabel(tenant: string): string {
+  return `t-${createHash("sha256").update(tenant).digest("hex").slice(0, 12)}`;
+}
+
+// Every tenant of CLIENTS with its label and regions, and the settings it has, if any.
+function withHosts(settings: Record<string, TenantSettings>): Record<string, TenantSettings> {
+  const tenants: Record<string, TenantSettings> = {};
+  for (const { tenant, region } of Object.values(CLIENTS)) {
+    tenants[tenant] = {
+      host_label: devHostLabel(tenant),
+      regions: [region],
+      ...settings[tenant],
+    };
+  }
+  return tenants;
+}
 
 // A low limit so the end-to-end tests can reach it in a few requests, and limits the load tests
 // never reach, so they measure what admission costs rather than refusals.
@@ -284,12 +304,20 @@ export function stackConfig(
     detectors: [restrictedDetector],
     prefer: ["large", "small", "economy"],
   };
-  document.setIn(["router", "tenants"], {
+  const settings = {
     ...withTierOrder(tenants),
     ...DECIDE_TENANTS,
     ...PROVIDER_TENANTS,
     "dev-tenant-load-down": loadDown,
-  });
+  };
+  document.setIn(["router", "tenants"], withHosts(settings));
+  // The mock provider stands in for a provider in each region.
+  const regions = ["region-a", "region-b"];
+  document.setIn(["regions"], Object.fromEntries(regions.map((region) => [region, {}])));
+  for (const tier of Object.keys(parseGatewayConfig(exampleText).tiers)) {
+    document.setIn(["gateway", "tiers", tier, "regions"], regions);
+  }
+  document.setIn(["classifier", "model", "regions"], regions);
   document.setIn(["router", "data_classes"], STACK_DATA_CLASSES);
   const categories =
     (

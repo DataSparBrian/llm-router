@@ -13,6 +13,7 @@ import {
   ledgerKeys,
   redisAcl,
   signingKey,
+  devHostLabel,
   stackConfig,
 } from "../gen-keys.ts";
 import { splitConfig } from "../gen-config.ts";
@@ -88,20 +89,11 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
   });
   expect(issuer.clients["dev-client-burst"]?.tenant).toBe("dev-tenant-burst");
   const tenants = parseRouterConfig(text).tenants;
-  expect(Object.keys(tenants)).toEqual([
-    "dev-tenant-burst",
-    "dev-tenant-load",
-    "dev-tenant-table",
-    "dev-tenant-open",
-    "dev-tenant-free",
-    "dev-tenant-thrifty",
-    "dev-tenant-internal",
-    "dev-tenant-load-free",
-    "dev-tenant-decide",
-    "dev-tenant-cheaper",
-    "dev-tenant-provider",
-    "dev-tenant-load-down",
-  ]);
+  // Every dev tenant is there, because each needs a hostname (ADR 0031).
+  const clientTenants = Object.values(issuer.clients).map((client) => client.tenant);
+  expect(Object.keys(tenants).sort()).toEqual([...new Set(clientTenants)].sort());
+  expect(tenants["dev-tenant-b"]?.regions).toEqual(["region-b"]);
+  expect(tenants["dev-tenant-b"]?.host_label).toBe(devHostLabel("dev-tenant-b"));
   expect(tenants).toMatchObject({
     "dev-tenant-burst": { requests_per_minute: 5 },
     "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },

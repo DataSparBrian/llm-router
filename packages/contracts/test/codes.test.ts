@@ -87,6 +87,8 @@ describe("reason codes", () => {
       NOT_FOUND: [404, "router+gateway+ledger+classifier", ""],
       UNKNOWN_TIER: [404, "gateway", ""],
       METHOD_NOT_ALLOWED: [405, "router+gateway+ledger+classifier", ""],
+      MISDIRECTED_REQUEST: [421, "router", ""],
+      EARLY_DATA_REFUSED: [425, "router", ""],
       BODY_TOO_LARGE: [413, "router+gateway+ledger+classifier", ""],
       CONFIG_INVALID: [500, "router+gateway+ledger+classifier", ""],
       INTERNAL_ERROR: [500, "router+gateway+ledger+classifier", ""],

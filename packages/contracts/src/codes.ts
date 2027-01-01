@@ -103,6 +103,20 @@ export const REASONS = {
     emittedBy: ["router", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
+  // The request's hostname is not one of this region, or not the token's tenant's (ADR 0031).
+  MISDIRECTED_REQUEST: {
+    status: 421,
+    message: "This hostname does not belong to this region or to the token's tenant.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
+  // A proxy in front sent the request as TLS early data, which can be replayed (ADR 0009).
+  EARLY_DATA_REFUSED: {
+    status: 425,
+    message: "Requests are not accepted as TLS early data. Send it again on the open connection.",
+    emittedBy: ["router"],
+    passedThroughBy: [],
+  },
   BODY_TOO_LARGE: {
     status: 413,
     message: "The request body exceeds the size limit.",

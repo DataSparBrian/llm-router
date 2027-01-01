@@ -4,6 +4,15 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Changed
+
+- **Needed when you upgrade (M9, ADR 0031):** the config source has a new section, `regions`, and `gen:config` refuses it without these: every issuer client's tenant is listed in `router.tenants` with a random `host_label` (`node scripts/gen-host-label.ts` prints one) and its `regions`, and every gateway tier and the classifier's `model` name the `regions` their provider runs in.
+
+### Added
+
+- `npm run gen:config -- --region <name>` writes config with only that region's tenants and clients.
+- Reasons 421 `MISDIRECTED_REQUEST` and 425 `EARLY_DATA_REFUSED` in the router's API. The router does not send them yet.
+
 ## [0.8.0] - 2026-12-31
 
 M8, output check: credentials are removed from answers before a client sees them, by a component that no request can go round. The router is also faster than v0.7.0, even with the check.

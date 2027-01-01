@@ -4,6 +4,7 @@ import { parse, stringify } from "yaml";
 import {
   parseClassifierConfig,
   parseGatewayConfig,
+  parseIssuerConfig,
   parseRouterConfig,
 } from "../../packages/contracts/src/config.ts";
 import { checkPatternTimes, splitConfig } from "../gen-config.ts";
@@ -30,7 +31,7 @@ test("an invalid source is refused instead of written", () => {
 });
 
 test("every router tier must exist in the gateway section", () => {
-  const missing = example.replace(/ {4}large: \{ origin_variable: tier_large_origin.*\n/, "");
+  const missing = example.replace(/ {4}large:\n(?: {6}.*\n)+/, "");
   expect(missing).not.toBe(example);
   expect(() => splitConfig(missing)).toThrow("gateway.tiers.large");
 });
@@ -169,4 +170,157 @@ test("an origin the manifest declares but does not allow calls to is refused", (
   expect(() => splitConfig(example, blocked)).toThrow(
     /gateway\.tiers\.large\.origin_variable: .*allowed_outbound_hosts/,
   );
+});
+
+// A source with two regions: tenant-a only in region-a, tenant-b only in region-b, tenant-ab in both.
+type Source = {
+  regions: Record<string, unknown>;
+  router: { tenants: Record<string, Record<string, unknown>> };
+  gateway: { tiers: Record<string, Record<string, unknown>> };
+  classifier: { model: Record<string, unknown> };
+  issuer: { clients: Record<string, Record<string, unknown>> };
+};
+const LABEL_A = "t-00000000000a";
+const LABEL_B = "t-00000000000b";
+const LABEL_AB = "t-0000000000ab";
+
+function twoRegions(change: (source: Source) => void = () => undefined): string {
+  const source = parse(example) as Source;
+  const bothRegions = ["region-a", "region-b"];
+  const client = (tenant: string, region: string) => ({
+    ...source.issuer.clients["example-client"],
+    tenant,
+    region,
+  });
+  source.regions = { "region-a": {}, "region-b": { wrong_region: "forward" } };
+  source.router.tenants = {
+    "tenant-a": { host_label: LABEL_A, regions: ["region-a"] },
+    "tenant-b": {
+      host_label: LABEL_B,
+      regions: ["region-b"],
+      detectors: [{ name: "secret_b", keywords: ["project borealis"], data_class: "restricted" }],
+    },
+    "tenant-ab": { host_label: LABEL_AB, regions: bothRegions },
+  };
+  for (const tier of Object.values(source.gateway.tiers)) tier.regions = bothRegions;
+  source.classifier.model.regions = bothRegions;
+  source.issuer.clients = {
+    "client-a": client("tenant-a", "region-a"),
+    "client-b": client("tenant-b", "region-b"),
+    "client-ab-a": client("tenant-ab", "region-a"),
+    "client-ab-b": client("tenant-ab", "region-b"),
+  };
+  change(source);
+  return stringify(source);
+}
+
+// One row of a record in the source, which the test knows is there.
+function row(record: Record<string, Record<string, unknown>>, key: string) {
+  const found = record[key];
+  if (found === undefined) throw new Error(`no ${key} in the test source`);
+  return found;
+}
+const tenantB = (source: Source) => row(source.router.tenants, "tenant-b");
+const largeTier = (source: Source) => row(source.gateway.tiers, "large");
+
+const split = (source: string, region?: string) => splitConfig(source, undefined, region);
+
+test("a build for one region holds no tenant, client or detector of another", () => {
+  const { router, issuer } = split(twoRegions(), "region-a");
+  expect(Object.keys(parseRouterConfig(router).tenants)).toEqual(["tenant-a", "tenant-ab"]);
+  expect(Object.keys(parseIssuerConfig(issuer).clients)).toEqual(["client-a", "client-ab-a"]);
+  for (const text of [router, issuer]) {
+    expect(text).not.toMatch(/tenant-b|client-b|client-ab-b|borealis|region-b/);
+    expect(text).not.toContain(LABEL_B);
+  }
+});
+
+test("without a region the build holds every tenant and client", () => {
+  const { router, issuer } = split(twoRegions());
+  expect(Object.keys(parseRouterConfig(router).tenants)).toHaveLength(3);
+  expect(Object.keys(parseIssuerConfig(issuer).clients)).toHaveLength(4);
+});
+
+test.each<[string, (source: Source) => void, string]>([
+  [
+    "a label used twice",
+    (s) => {
+      tenantB(s).host_label = LABEL_A;
+    },
+    "router.tenants.tenant-b.host_label",
+  ],
+  [
+    "a tenant without a label",
+    (s) => {
+      delete tenantB(s).host_label;
+    },
+    "router.tenants.tenant-b.host_label",
+  ],
+  [
+    "a tenant without regions",
+    (s) => {
+      delete tenantB(s).regions;
+    },
+    "router.tenants.tenant-b.regions",
+  ],
+  [
+    "a tenant in an unknown region",
+    (s) => {
+      tenantB(s).regions = ["region-b", "region-x"];
+    },
+    "router.tenants.tenant-b.regions",
+  ],
+  [
+    "a client in a region its tenant does not have",
+    (s) => {
+      row(s.issuer.clients, "client-b").region = "region-a";
+    },
+    "issuer.clients.client-b.region",
+  ],
+  [
+    "a client whose tenant has no settings, so no label",
+    (s) => {
+      delete s.router.tenants["tenant-b"];
+    },
+    "issuer.clients.client-b.tenant",
+  ],
+  [
+    "a tier that declares no region",
+    (s) => {
+      delete largeTier(s).regions;
+    },
+    "gateway.tiers.large.regions",
+  ],
+  [
+    "a tier without a provider in one region",
+    (s) => {
+      largeTier(s).regions = ["region-a"];
+    },
+    "gateway.tiers.large.regions",
+  ],
+  [
+    "a model server that is not in one region",
+    (s) => {
+      s.classifier.model.regions = ["region-a"];
+    },
+    "classifier.model.regions",
+  ],
+])("%s is refused", (_name, change, path) => {
+  expect(() => split(twoRegions(change))).toThrow(path);
+});
+
+test("a tier with a provider only in region-a builds for region-a and not for region-b", () => {
+  const source = twoRegions((s) => {
+    largeTier(s).regions = ["region-a"];
+  });
+  expect(() => split(source, "region-a")).not.toThrow();
+  expect(() => split(source, "region-b")).toThrow("gateway.tiers.large.regions");
+});
+
+test("a build for a region the source does not name is refused", () => {
+  expect(() => split(twoRegions(), "region-x")).toThrow("regions.region-x");
+});
+
+test("the source must have a regions section", () => {
+  expect(() => split(example.replace(/^regions:\n( .*\n)+/m, ""))).toThrow("regions");
 });

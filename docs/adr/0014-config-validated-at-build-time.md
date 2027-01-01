@@ -1,6 +1,6 @@
 # ADR 0014: Config is validated at build time and embedded in each app
 
-Status: Accepted
+Status: Accepted; "never hostnames" superseded by ADR 0031 for the random host labels
 Date: 2026-12-15
 
 ## Context

@@ -1,9 +1,12 @@
 // Splits one config file into a file per app, validating both before writing anything.
-// Usage: node scripts/gen-config.ts [source.yaml]
+// Usage: node scripts/gen-config.ts [--region name] [source.yaml]
+// With --region, the files hold only that region's tenants and clients (ADR 0031). Without it they
+// hold every region's.
 // Default source: config/local.yaml if it exists (untracked, real values), else config/example.yaml.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { parse, stringify } from "yaml";
 import {
   ConfigError,
@@ -15,6 +18,12 @@ import {
   type RouterConfig,
 } from "../packages/contracts/src/config.ts";
 import { adversarialTexts, patternTexts } from "../packages/contracts/src/detectors.ts";
+import {
+  buildRegions,
+  checkRegions,
+  issuerForRegions,
+  routerForRegions,
+} from "./config-regions.ts";
 
 // A pattern may take at most this long on any adversarial text (M5 plan D8). Measured here, in
 // Node, as the best of three runs; the router's runtime differs, so this is a guard against
@@ -139,10 +148,12 @@ function checkGatewayVariables(config: GatewayConfig, manifest: string): void {
 // the router can choose must be one the gateway knows how to reach (ADR 0013), and the router
 // must expect the issuer and audience the issuer actually puts in its tokens, a tenant's settings
 // must name a tenant that exists (a typo would otherwise silently leave the defaults in force),
-// a gateway tier may name only variables its manifest declares, tenant patterns must be fast on adversarial text, and model checks must raise known flags.
+// a gateway tier may name only variables its manifest declares, tenant patterns must be fast on adversarial text, model checks must raise known flags,
+// and tenants, clients and providers must fit the regions (config-regions.ts).
 export function splitConfig(
   yamlText: string,
   gatewayManifest = readFileSync(GATEWAY_MANIFEST, "utf8"),
+  region?: string,
 ): {
   router: string;
   gateway: string;
@@ -173,22 +184,40 @@ export function splitConfig(
   checkPatternTimes(routerConfig);
   const document = parse(yamlText) as Record<string, unknown>;
   const classifier = checkClassifier(yamlText, routerConfig, document);
+  const building = buildRegions(yamlText, region);
+  const configs = {
+    router: routerConfig,
+    gateway: gatewayConfig,
+    issuer: issuerConfig,
+    classifier: classifier === undefined ? undefined : parseClassifierConfig(classifier),
+  };
+  checkRegions(yamlText, configs, building);
+  const router = document.router as Record<string, unknown>;
+  const issuer = document.issuer as Record<string, unknown>;
   return {
-    router: stringify({ router: document.router }),
+    router: stringify({ router: routerForRegions(router, routerConfig, building) }),
     gateway: stringify({ gateway: document.gateway }),
-    issuer: stringify({ issuer: document.issuer }),
+    issuer: stringify({ issuer: issuerForRegions(issuer, issuerConfig, building) }),
     classifier,
   };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { values, positionals } = parseArgs({
+    options: { region: { type: "string" } },
+    allowPositionals: true,
+  });
   const local = new URL("config/local.yaml", root);
   const source =
-    process.argv[2] ??
+    positionals[0] ??
     (existsSync(local)
       ? fileURLToPath(local)
       : fileURLToPath(new URL("config/example.yaml", root)));
-  const { router, gateway, issuer, classifier } = splitConfig(readFileSync(source, "utf8"));
+  const { router, gateway, issuer, classifier } = splitConfig(
+    readFileSync(source, "utf8"),
+    undefined,
+    values.region,
+  );
   const header = `# Generated from ${source.replace(fileURLToPath(root), "")} by scripts/gen-config.ts. Do not edit.\n`;
   for (const [file, text] of [
     ["apps/router/config/router.yaml", router],

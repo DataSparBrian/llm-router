@@ -10,6 +10,7 @@ import {
   worstCaseMicro,
 } from "./ledger.ts";
 import { LANES } from "./quota.ts";
+import { HOST_LABEL, REGION_NAME, WRONG_REGION_ACTIONS } from "./regions.ts";
 import { ADAPTERS, EFFORTS, UNSUPPORTED_FIELD_RULES } from "./provider.ts";
 import { MAX_TIERS, PREFER_RULES, WHEN_FULL_POLICIES } from "./decide.ts";
 import {
@@ -42,6 +43,14 @@ const name = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const has = (record: object, key: string): boolean => Object.hasOwn(record, key);
 
 const identifier = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+// The regions something exists in, each named once (ADR 0031). gen-config checks the names.
+const regionName = z.string().regex(REGION_NAME);
+const regionList = z
+  .array(regionName)
+  .min(1)
+  .refine((regions) => new Set(regions).size === regions.length, {
+    error: "a region is listed twice",
+  });
 const scopeName = z.string().regex(/^[a-z0-9:_-]{1,32}$/);
 
 // Who issues tokens and for whom. Shared by the issuer and the router; gen-config checks they match.
@@ -87,7 +96,15 @@ export function largestInputTokens(overheadTokens: number): number {
 }
 
 // Per-tenant settings: quota overrides (M3) and screening (M5, ADR 0020).
+// host_label and regions say where the tenant is served and under which name (ADR 0031). They are
+// optional here because an app reads only its own part; gen-config refuses a source without them,
+// and the router refuses every request of a tenant without a label.
 const TenantSchema = z.strictObject({
+  host_label: z
+    .string()
+    .regex(HOST_LABEL, { error: 'must be "t-" and 12 random characters from 0-9 and a-f' })
+    .optional(),
+  regions: regionList.optional(),
   requests_per_minute: perMinute.optional(),
   tokens_per_minute: perMinute.optional(),
   // The class for text no detector matches (plan D2). Not set: fallback_data_class.
@@ -360,6 +377,7 @@ function tenantIssues(
 // the model server's address is the Spin variable model_origin.
 export const ClassifierConfigSchema = z.strictObject({
   model: z.strictObject({
+    regions: regionList.optional(), // as for a gateway tier
     timeout_ms: z.int().min(1).max(10_000).default(DEFAULT_MODEL_TIMEOUT_MS),
     max_text_bytes: z
       .int()
@@ -404,6 +422,9 @@ export const GatewayConfigSchema = z.strictObject({
         // The protocol the tier's provider speaks (M7, ADR 0027).
         adapter: z.enum(ADAPTERS).default("openai"),
         effort: z.enum(EFFORTS).optional(),
+        // Where the tier's provider runs, as the operator declares it (ADR 0031): the regions whose
+        // origin variable points to a provider in that same region. Required by gen-config.
+        regions: regionList.optional(),
       })
       .refine((tier) => tier.effort === undefined || tier.adapter === "anthropic", {
         error: "only for adapter: anthropic",
@@ -411,6 +432,17 @@ export const GatewayConfigSchema = z.strictObject({
       }),
   ),
 });
+
+// Every region of the deployment, and what its edge does with a connection for another region: close
+// it, or pass it on still encrypted (ADR 0031).
+export const RegionsConfigSchema = z
+  .record(
+    regionName,
+    z.strictObject({ wrong_region: z.enum(WRONG_REGION_ACTIONS).default("close") }),
+  )
+  .refine((regions) => Object.keys(regions).length > 0, {
+    error: "at least one region is required",
+  });
 
 // Clients authenticate with a 256-bit random secret; only its SHA-256 is stored (M2 plan, Task 4).
 // Adding a client changes config, so it needs a rebuild of the issuer (ADR 0014).
@@ -459,6 +491,7 @@ export const IssuerConfigSchema = z
 export type RouterConfig = z.infer<typeof RouterConfigSchema>;
 export type IssuerConfig = z.infer<typeof IssuerConfigSchema>;
 export type GatewayConfig = z.infer<typeof GatewayConfigSchema>;
+export type RegionsConfig = z.infer<typeof RegionsConfigSchema>;
 export type ClassifierConfig = z.infer<typeof ClassifierConfigSchema>;
 
 function formatPath(section: string, path: readonly PropertyKey[]): string {
@@ -519,6 +552,10 @@ export function parseGatewayConfig(yamlText: string): GatewayConfig {
 
 export function parseClassifierConfig(yamlText: string): ClassifierConfig {
   return parseSection(yamlText, "classifier", ClassifierConfigSchema);
+}
+
+export function parseRegionsConfig(yamlText: string): RegionsConfig {
+  return parseSection(yamlText, "regions", RegionsConfigSchema);
 }
 
 export function parseIssuerConfig(yamlText: string): IssuerConfig {
