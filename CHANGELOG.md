@@ -4,12 +4,17 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
+M9, residency: a tenant's prompts and answers are decrypted only in the tenant's own region, because the keys that open them exist only there. A connection that reaches the wrong region is closed, or passed on still encrypted. Where it ends: the provider, which gets the prompt in plain text; the router only makes sure a region uses providers declared for it.
+
+Measured with 64 detectors per tenant and 1 KiB prompts at 50 requests a second (`docs/results/m9-baseline.md`): through the region's edge the router adds 27.1 to 27.3 ms at p95 on a priced tier and 16.5 to 16.6 ms on a free tier (targets 40 and 25 ms). The edge itself costs about 0.4 ms.
+
 ### Changed
 
 - **Worth knowing when you upgrade (M9, ADR 0032):** `scripts/with-secrets.sh` starts a service with its secrets read from files, one per Spin variable marked `secret`, and refuses a file that is missing, empty or readable by everyone. The local stack uses it, so no secret is in a process's arguments or in `.stack/run` any more. The variables themselves are unchanged.
 - **Needed when you upgrade (M9, ADR 0031):** the config source has a new section, `regions`, and `gen:config` refuses it without these: every issuer client's tenant is listed in `router.tenants` with a random `host_label` (`node scripts/gen-host-label.ts` prints one) and its `regions`, and every gateway tier and the classifier's `model` name the `regions` their provider runs in.
 - **Needed when you upgrade (M9, ADR 0031):** the router needs the new Spin variable `host_domain`, and clients must call `<host_label>.<region>.<host_domain>` with the label of their own tenant. Any other name, an IP address included, is 421 `MISDIRECTED_REQUEST`; there is no setting to turn this off. `/healthz` answers on any name.
-
 - **Needed when you upgrade (M9, ADR 0031):** every region has an issuer and keys of its own. In the global ledger's `caller_keys`, each entry now starts with the region that holds the key (`region/kid:key`), and a grant for any other region is 401 `ASSERTION_INVALID`, logged with `assertionFailure` `wrong_region`. In the config, each of `issuer.previous_public_keys` needs the `region` whose issuer signed with it.
 
 ### Added
@@ -25,6 +30,14 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 - With a provider refusing connections, about 1 in 50 overlapping gateway calls ended in a bare 500 without an error code, and the router then did not try another tier. The gateway now always answers 502 `UPSTREAM_ERROR`. The ledger and the classifier make their calls the same way.
 - The collector configuration (`deploy/local/otel-collector.yaml`) dropped a counter after 5 minutes without a new event, and the first events after such a gap could go uncounted. It now keeps counters for 24 hours; change your own collector likewise (`max_stale`, `metric_expiration`).
 - `npm run gen:config` times tenant patterns by processor time instead of time on the clock, so a busy machine no longer makes it refuse a fast pattern.
+
+### Known limits
+
+- Moving a tenant to another region changes its address, and clients have to be told.
+- The server name of a connection can be read on the network: it shows a random label and the region, not the tenant (ADR 0031).
+- A provider whose region is declared wrongly breaks residency, and nothing notices.
+- The issuer reads its signing key from a file; a key management service is not supported yet (ADR 0032).
+- Regions were simulated on one machine. Real DNS, public certificates and cloud deployments were not tried.
 
 ## [0.8.0] - 2026-12-31
 

@@ -148,22 +148,22 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
   **As built:** `tests/integration/residency.test.ts` proves (b): `tests/support/capture.py` records all traffic between the stack's processes, and what is recorded is assigned to a region by port. What a region's Redis is sent is in that recording. Metrics hold no such names in either region, so for them the search has no counterpart in region A. The local stack's region A closes and B passes on, so (a)'s refusal is tested from A's edge. (c) is in `regions.test.ts`; (d) is in `ledger.test.ts`, with the new drill `scripts/region-b.sh`.
 
-- [ ] **Step 2:** Load on the test machine (needs the owner's go-ahead): with and without the edge, and passed on by the wrong edge. Results in `docs/results/m9-baseline.md`.
-- [ ] **Step 3:** Gate table; changelog; README; the owner releases `v0.9.0`.
+- [x] **Step 2:** Load on the test machine (needs the owner's go-ahead): with and without the edge, and passed on by the wrong edge. Results in `docs/results/m9-baseline.md`.
+- [x] **Step 3:** Gate table; changelog; README; the owner releases `v0.9.0`.
 
 If D6 is (b), a task for the key service comes before Task 7. The issuer's access must then allow signing and reading the public key only: OpenBao lets whoever may change a key's settings [make it exportable](https://openbao.org/docs/api/secret/transit/).
 
 ## Gate check for M9
 
-| Gate | Evidence planned |
-|---|---|
-| Contract | The new codes in the OpenAPI file, with contract tests; ADRs 0031 and 0032 |
-| SLO under load | Task 7, against ADR 0029's targets, through the edge |
-| Failure mode proven | Tasks 3 and 7: other region down, global ledger down, slow clients |
-| Observability | Metrics per edge: connections decrypted, passed on and closed; 421 and 425 by reason; one collector and trace store per region |
-| Tests in CI | Tasks 1 to 7 |
-| Least privilege | Tasks 4 to 6: secrets from files, no key shared between regions |
-| Versioned deploy, runbook | Runbooks for certificates, secrets and a region that is down; breaking config changes in the changelog |
+| Gate | Status | Evidence |
+|---|---|---|
+| Contract | Met | ADRs 0031 and 0032. 421 `MISDIRECTED_REQUEST` and 425 `EARLY_DATA_REFUSED` are in the router's OpenAPI file, and contract tests check the codes |
+| SLO | Met | Added p95 at 1 KiB with 64 detectors per tenant, four rounds, through the region's edge: priced 27.13 to 27.25 ms (target 40), free 16.52 to 16.58 (target 25); passed on by the other region's edge, at most 27.32 and 16.88 (`docs/results/m9-baseline.md`). Not measured: opening a connection, real distance between regions, and a key or a tier down through the edge |
+| Failure mode | Met | End to end in CI: region B stopped, the global ledger stopped, a connection for the wrong region closed or passed on; on the edge alone, slow clients and connections that never start properly. Under load, passed-on connections |
+| Observability | Met | A collector and a trace store per region. The edge logs `wrong_region` and `edge_failure` without the hostname; refusals by reason are in `llm_router_log_events_total`. The edge's own counters are on its admin port only, not in the collector |
+| Tests in CI | Met | All eight CI jobs green on #114 and on main after it (`99ca409`): 1,139 unit tests, 45 Spin smoke tests, 41 SQL tests, 70 Redis tests, 18 edge tests and 116 end-to-end tests, including the exit proof. After #113 main was red once: a check in the test scripts asked region B's ledger about a region A tenant (fixed in #114) |
+| Least privilege, no secrets | Met | No key shared between regions, each region's builds hold only its own tenants, and the containers of the three places share no network; end-to-end tests check all three. Secrets come from files, one per secret. No new dependency or image; gitleaks clean |
+| Versioned deploys | Met once released | Changelog with the breaking config changes, runbook for the edges, certificates, secrets and a stopped region, READMEs and ADRs are up to date; the owner releases `v0.9.0` |
 
 ## Not in this milestone
 
