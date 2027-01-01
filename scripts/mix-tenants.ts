@@ -1,6 +1,7 @@
 // Writes the load mix's tenants for tests/load/mix.k6.js, with the secrets and hostnames of the local
 // stack, and gives each a budget (M10 plan, Task 3).
 //   node scripts/mix-tenants.ts <file> <requests expected in the run>
+// ONLY_TENANT=<tenant> leaves out all others.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -36,7 +37,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         encoding: "utf8",
       }),
     ) as { grantedMicro: number };
-  const tenants = MIX_TENANTS.map(({ tenant, region, use }) => {
+  const only = process.env.ONLY_TENANT ?? "";
+  const chosen = MIX_TENANTS.filter(({ tenant }) => only === "" || tenant === only);
+  if (chosen.length === 0) throw new Error(`ONLY_TENANT ${only} is no tenant of the mix`);
+  const tenants = chosen.map(({ tenant, region, use }) => {
     // On top of what earlier runs on this stack were granted.
     const granted = admin("spend", tenant).grantedMicro;
     const allowance =

@@ -3,7 +3,7 @@
 # (M10 plan, Task 3).
 #   RATE=10 DURATION=30s scripts/mix.sh [--no-audit]
 # Start the stack with STACK_MIX=1 (scripts/stack-env.sh), and keep it set for this script.
-# SEED (default 1) decides the requests. Results: .stack/mix/requests.jsonl, the client's record, and
+# SEED (default 1) decides the requests; ONLY_TENANT=<tenant> sends them all as one tenant. Results: .stack/mix/requests.jsonl, the client's record, and
 # .stack/mix/since, when the run began.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,7 +24,7 @@ rm -f "$dir/requests.jsonl"
 export NO_PROXY=".$HOST_DOMAIN,127.0.0.1" no_proxy=".$HOST_DOMAIN,127.0.0.1"
 k6 run --quiet --no-usage-report --log-format raw --console-output "$dir/requests.jsonl" \
   -e TENANTS="$PWD/$dir/tenants.json" -e RUN="$(date +%s | tail -c 7)" -e SEED="${SEED:-1}" \
-  -e RATE="$RATE" -e DURATION="$DURATION" \
+  -e RATE="$RATE" -e DURATION="$DURATION" -e AFTER_RATE="${AFTER_RATE:-0}" \
   -e EDGE_A="127.0.0.1:$EDGE_A_PORT" -e EDGE_B="127.0.0.1:$EDGE_B_PORT" tests/load/mix.k6.js
 node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").split("\n")[0]).since' \
   "$PWD/$dir/requests.jsonl" >"$dir/since"

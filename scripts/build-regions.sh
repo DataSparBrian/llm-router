@@ -2,18 +2,20 @@
 # Builds the router, gateway, issuer and classifier once for each region of the config, with only
 # that region's tenants and clients in the build (M9 plan D11). The ledger has no config file, so
 # its one build (npm run build --workspace apps/ledger) serves every region.
-#   scripts/build-regions.sh [config source]       default .stack/config.yaml, from npm run gen:dev
-# Writes .stack/build/<region>/apps/<app>, which `spin up --from` takes. Each region is built in a
+#   scripts/build-regions.sh [config source] [directory]
+#       default .stack/config.yaml, from npm run gen:dev, and .stack/build
+# Writes <directory>/<region>/apps/<app>, which `spin up --from` takes. Each region is built in a
 # copy of the apps, so the regions can build at the same time and apps/*/config stays as it was.
 # Logs: .stack/logs/build-<region>.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
 config="${1:-$STACK_DIR/config.yaml}"
+builds="${2:-$STACK_DIR/build}"
 apps=(router gateway issuer classifier)
 
 build_region() { # region
-  local out="$PWD/$STACK_DIR/build/$1" app
+  local out="$PWD/$builds/$1" app
   rm -rf "${out:?}"
   mkdir -p "$out/apps"
   ln -s "$PWD/packages" "$PWD/tsconfig.base.json" "$out/"

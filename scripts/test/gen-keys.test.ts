@@ -69,6 +69,7 @@ test("the stack config lists the current key as previous, so it outlives a rotat
   expect(issuer.previous_public_keys.map((jwk) => jwk.kid)).toEqual(["kid-1"]);
 });
 
+// Parsing the whole config takes 2 s here and took more than vitest's 5 s on a slow CI runner.
 test("dev clients hold the lane scopes the quota tests need, and the burst tenant has a low limit", () => {
   const text = stackConfig(example, {});
   const issuer = parseIssuerConfig(text);
@@ -108,7 +109,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
     "dev-tenant-load": { requests_per_minute: 1_000_000, tokens_per_minute: 1_000_000_000 },
   });
   expect(() => splitConfig(text)).not.toThrow();
-});
+}, 20_000);
 
 test("the Redis ACL stores password hashes only and limits the router user to its keys", () => {
   const acl = redisAcl({ router: "router-pass", admin: "admin-pass" });

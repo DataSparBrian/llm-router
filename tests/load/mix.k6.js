@@ -9,7 +9,7 @@
 //
 // -e TENANTS=<file>  from scripts/mix-tenants.ts
 // -e RUN=<id>        letters and digits, different for every run
-// -e SEED, -e RATE (requests per second), -e DURATION
+// -e SEED, -e RATE (requests per second), -e DURATION, -e AFTER_RATE (20 s more at this rate)
 // -e EDGE_A, -e EDGE_B  address:port of the edges, whose test certificates are not checked
 import http from "k6/http";
 import encoding from "k6/encoding";
@@ -22,16 +22,21 @@ const seed = Number(__ENV.SEED ?? "1");
 const rate = Number(__ENV.RATE ?? "10");
 const TOKEN_MS = 10 * 60 * 1000; // tokens last 15 minutes
 
+const duration = __ENV.DURATION ?? "30s";
+const afterRate = Number(__ENV.AFTER_RATE ?? "0"); // a second part of 20 s, to see a recovery
+const atRate = (perSecond, lasting) => ({
+  executor: "constant-arrival-rate",
+  rate: perSecond,
+  timeUnit: "1s",
+  duration: lasting,
+  preAllocatedVUs: Math.max(40, perSecond * 2),
+  maxVUs: Math.max(200, perSecond * 12),
+});
+
 export const options = {
   scenarios: {
-    mix: {
-      executor: "constant-arrival-rate",
-      rate,
-      timeUnit: "1s",
-      duration: __ENV.DURATION ?? "30s",
-      preAllocatedVUs: Math.max(40, rate * 2),
-      maxVUs: Math.max(200, rate * 12),
-    },
+    mix: atRate(rate, duration),
+    ...(afterRate > 0 ? { after: { ...atRate(afterRate, "20s"), startTime: duration } } : {}),
   },
   hosts: {
     [`*.region-a.${domain}`]: __ENV.EDGE_A,
@@ -90,11 +95,12 @@ function plan(n) {
     credential: random() < 0.01,
   };
   const wanted = n < 5 * RARE.length ? RARE[n % RARE.length] : {};
-  const candidates = tenants.filter(
+  const fitting = tenants.filter(
     (t) =>
       (wanted.use === undefined || t.use === wanted.use) &&
       (wanted.region === undefined || t.region === wanted.region),
   );
+  const candidates = fitting.length > 0 ? fitting : tenants; // with one tenant alone, none may fit
   const tenant = candidates[Math.floor(random() * candidates.length)];
   const request = { ...drawn, ...wanted, tenant, number: n };
   // One large reservation would bring these tenants a slice that lasts for minutes, and they are
@@ -225,7 +231,9 @@ export function setup() {
 }
 
 export default function (fromSetup) {
-  const request = plan(exec.scenario.iterationInTest);
+  // Each part counts from 0; the second one's numbers must not repeat the first one's.
+  const offset = exec.scenario.name === "after" ? 1_000_000 : 0;
+  const request = plan(offset + exec.scenario.iterationInTest);
   const id = `MIX-${run}-${String(request.number)}`;
   const token = tokenOf(request.tenant, fromSetup);
   if (token === undefined) {

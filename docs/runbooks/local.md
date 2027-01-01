@@ -223,6 +223,8 @@ In this stack the routers reach the proxy through a port Docker publishes, which
 
 `scripts/bench-m9.sh` compares three ways into region A on one stack: straight to its router, through its own edge, and through region B's edge, which passes the connection on. The third has no target.
 
+For M10, with `STACK_MIX=1`: `scripts/limits.sh rise` raises the rate of the load mix until it is no longer held, and `scripts/limits.sh overload` then sends two and four times as much. `scripts/endurance.sh` runs the mix for an hour and compares the time per request and the memory of every part at its start and end. `scripts/startup-time.sh` times a router's start with up to four tenants that have the largest detector set, and `scripts/bench-m10-rest.sh` measures new connections, 256 KiB prompts, and an idempotency key while the first tier is down. Each header says which stack settings it needs.
+
 If the first byte is about 40 ms later than the calls in the log explain, check that the router's runtime config has `connection_pooling = false` under `[outbound_http]` (`apps/router/runtime-config.toml` says why).
 
 The compiled detectors are part of the router's Wasm file, and each of these two tenants adds about 46 MB: in the control builds on the test machine the file was 114.6 MB, against 22.8 MB with both tenants cut to one detector (an earlier local check gave 20 to 25 MB per tenant). The build used for the load runs was 111.2 MB. The larger file added about 1 ms to p95 time to first byte, and the router held 759 MiB idle (`docs/results/m5-baseline.md`). Start-up time with many such tenants has not been measured.
