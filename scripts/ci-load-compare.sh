@@ -27,8 +27,9 @@ write_base_config() {
     const [base, stack] = process.argv.slice(1);
     const read = (file) => JSON.parse(readFileSync(`${stack}/keys/${file}.json`, "utf8"));
     const { stackConfig } = await import(`${base}/scripts/gen-keys.ts`);
+    const retired = { region: "region-a", ...read("region-a/signing").publicJwk };
     const example = readFileSync(`${base}/config/example.yaml`, "utf8");
-    const config = stackConfig(example, read("clients"), [read("signing").publicJwk]);
+    const config = stackConfig(example, read("clients"), [retired]);
     writeFileSync(`${stack}/base-config.yaml`, config);
   ' "$PWD" "$stack"
 }
@@ -40,6 +41,7 @@ stack="$PWD/$STACK_DIR"
   exit 1
 }
 
+router_build="$BUILD_DIR/region-a/apps/router"
 pids=()
 stop_routers() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -51,7 +53,7 @@ start_copy() { # name, app directory, port
   local config="$STACK_DIR/$1-runtime-config.toml" command
   rm -f "$STACK_DIR/$1-breaker.db"
   sed "s#router-breaker.db#$1-breaker.db#" "$STACK_DIR/router-runtime-config.toml" >"$config"
-  command="$(sed -e "s#--from apps/router #--from $2 #" -e "s#127.0.0.1:$ROUTER_PORT #127.0.0.1:$3 #" \
+  command="$(sed -e "s#--from $router_build #--from $2 #" -e "s#127.0.0.1:$ROUTER_PORT #127.0.0.1:$3 #" \
     -e "s#$STACK_DIR/router-runtime-config.toml#$config#" "$STACK_DIR/run/router.cmd")"
   (eval "exec $command") >"$STACK_DIR/logs/$1.log" 2>&1 &
   pids+=($!)
@@ -62,7 +64,7 @@ start_copy() { # name, app directory, port
   echo "$1 did not start (see $STACK_DIR/logs/$1.log)" >&2
   exit 1
 }
-start_copy load-changed apps/router "$CHANGED_PORT"
+start_copy load-changed "$router_build" "$CHANGED_PORT"
 start_copy load-base "$base_dir/apps/router" "$BASE_PORT"
 
 load() { # name, port, run

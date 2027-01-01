@@ -56,6 +56,7 @@ type Scope = { requestId: string; traceId?: string; startedAt: number };
 
 type Call = {
   settings: Settings;
+  kid: string; // the id of the key that signed the call
   params: string[]; // path captures, already checked
   query: URLSearchParams;
   body: unknown; // parsed by the route's schema
@@ -122,7 +123,7 @@ const ROUTES: Route[] = [
     path: /^\/v1\/leases\/grant$/,
     audience: "caller",
     schema: GrantRequestSchema,
-    run: (call) => global.grant(call.body as GrantRequest, globalDeps(call)),
+    run: (call) => global.grant(call.body as GrantRequest, callerRegion(call), globalDeps(call)),
   },
   {
     role: "global",
@@ -158,6 +159,11 @@ function regionalDeps(call: Call): regional.RegionalDeps {
     grant: (request) => callGlobal(request, settings, call.scope, call.deps),
     note: call.note,
   };
+}
+
+function callerRegion(call: Call): string | undefined {
+  const settings = call.settings;
+  return settings.role === "global" ? settings.callerRegions.get(call.kid) : undefined;
 }
 
 function globalDeps(call: Call): global.GlobalDeps {
@@ -309,6 +315,7 @@ async function handle(
   try {
     outcome = await route.run({
       settings,
+      kid: header.parsed.kid,
       params,
       query: url.searchParams,
       body: body.value,
@@ -332,9 +339,8 @@ async function handle(
   }
   if ("error" in outcome) {
     const retry = outcome.error === "LEDGER_UNAVAILABLE" ? { retryAfterS: 2 } : {};
-    const fields =
-      outcome.ledgerFailure === undefined ? {} : { ledgerFailure: outcome.ledgerFailure };
-    return reject(scope, deps, outcome.error, retry, fields);
+    const { error, ...fields } = outcome;
+    return reject(scope, deps, error, retry, fields);
   }
   deps.log.info({
     ...logBase(scope),

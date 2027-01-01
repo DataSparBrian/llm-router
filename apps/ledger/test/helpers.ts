@@ -10,7 +10,8 @@ import type { HandlerDeps } from "../src/handler.ts";
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 export const KEYS = {
   ledger: new Uint8Array(randomBytes(32)),
-  global: new Uint8Array(randomBytes(32)),
+  global: new Uint8Array(randomBytes(32)), // region-a's key at the global ledger
+  globalB: new Uint8Array(randomBytes(32)), // region-b's
   admin: new Uint8Array(randomBytes(32)),
   other: new Uint8Array(randomBytes(32)),
 };
@@ -35,7 +36,7 @@ export const REGIONAL_VARIABLES: Record<string, string> = {
 export const GLOBAL_VARIABLES: Record<string, string> = {
   ledger_role: "global",
   region: "global",
-  caller_keys: `gk1:${b64(KEYS.global)}`,
+  caller_keys: `region-a/gk1:${b64(KEYS.global)},region-b/gk2:${b64(KEYS.globalB)}`,
   admin_keys: `ak1:${b64(KEYS.admin)}`,
   db_host: "127.0.0.1:5433",
   db_name: "ledger_global",
@@ -44,10 +45,11 @@ export const GLOBAL_VARIABLES: Record<string, string> = {
   lease_chunk_share: "0.05",
 };
 
-export type Who = "ledger" | "global" | "admin" | "other";
+export type Who = "ledger" | "global" | "globalB" | "admin" | "other";
 const SIGNERS: Record<Who, { kid: string; audience: string }> = {
   ledger: { kid: "lk1", audience: "ledger" },
   global: { kid: "gk1", audience: "ledger-global" },
+  globalB: { kid: "gk2", audience: "ledger-global" },
   admin: { kid: "ak1", audience: "ledger-admin" },
   other: { kid: "lk1", audience: "ledger" },
 };

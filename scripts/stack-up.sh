@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the mock provider, the token issuer, a gateway per region and eight routers in the
+# Starts the mock provider, a token issuer and a gateway per region and eight routers in the
 # background:
 #   router                (ROUTER_PORT)             normal path, traced, region-a
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
@@ -17,7 +17,8 @@
 # router and router-b,
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
 # ledger-upkeep, which gives every dev tenant a budget and runs the expiry sweep every 30 s.
-# Needs: npm run gen:dev (keys and config), npm run build, spin on PATH, and the containers in
+# Every region has its own builds, keys and secrets (M9 plan D5, D11, D13).
+# Needs: npm run gen:dev (keys and config), npm run build:stack, spin on PATH, and the containers in
 # deploy/local/compose.yaml (Collector, Jaeger, Redis and its proxy, PostgreSQL and its proxy).
 # Without the Redis proxy the routers
 # fail open and log quota_store_unavailable (ADR 0018).
@@ -94,8 +95,9 @@ TOML
 # ROUTER_LEDGER, ROUTER_SITE or ROUTER_TIER_CAPACITY is set for the call.
 start_router() {
   local name="$1" port="$2" gateway="$3" collector="$4"
-  local issuer_origin="${5:-$issuer}" auth_keys="${6:-$PWD/apps/router/.spin/auth-keys.db}"
+  local issuer_origin="${5:-$issuer}" auth_keys="${6:-}"
   local region="${ROUTER_REGION:-$REGION}"
+  : "${auth_keys:=$PWD/$STACK_DIR/$region-auth-keys.db}"
   local ledger="${ROUTER_LEDGER:-http://127.0.0.1:$LEDGER_A_PORT}"
   local classifier="${ROUTER_CLASSIFIER:-http://127.0.0.1:$CLASSIFIER_A_PORT}"
   local config
@@ -106,7 +108,7 @@ start_router() {
     SPIN_VARIABLE_ISSUER_ORIGIN="$issuer_origin" \
     SPIN_VARIABLE_REGION="$region" \
     SPIN_VARIABLE_HOST_DOMAIN="$HOST_DOMAIN" \
-    SPIN_VARIABLE_ASSERTION_KID="$assertion_kid" \
+    SPIN_VARIABLE_ASSERTION_KID="$(first_kid "$region/assertion.json")" \
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
     SPIN_VARIABLE_KEY_CACHE_FRESH_S="$KEY_CACHE_FRESH_S" \
     SPIN_VARIABLE_KEY_CACHE_STALE_S="$KEY_CACHE_STALE_S" \
@@ -115,9 +117,9 @@ start_router() {
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
     SPIN_VARIABLE_TIER_MAX_IN_FLIGHT="${ROUTER_TIER_CAPACITY:-$TIER_MAX_IN_FLIGHT}" \
     SPIN_VARIABLE_LEDGER_ORIGIN="$ledger" \
-    SPIN_VARIABLE_LEDGER_KID="$ledger_kid" \
+    SPIN_VARIABLE_LEDGER_KID="$(first_kid "$region/ledger.json" ledger)" \
     SPIN_VARIABLE_CLASSIFIER_ORIGIN="$classifier" \
-    SPIN_VARIABLE_CLASSIFIER_KID="$classifier_kid" \
+    SPIN_VARIABLE_CLASSIFIER_KID="$(first_kid "$region/classifier.json")" \
     SPIN_VARIABLE_CLASSIFIER_AUDIENCE=classifier \
     OTEL_SERVICE_NAME=llm-router-edge \
     "${otel[@]}" \
@@ -125,13 +127,17 @@ start_router() {
     SPIN_VARIABLE_GATEWAY_HEADERS_TIMEOUT_MS="$ROUTER_HEADERS_MS" \
     SPIN_VARIABLE_GATEWAY_IDLE_TIMEOUT_MS="$ROUTER_IDLE_MS" \
     SPIN_VARIABLE_GATEWAY_TOTAL_TIMEOUT_MS="$ROUTER_TOTAL_MS" \
-    spin up --from apps/router --runtime-config-file "$config" \
+    spin up --from "$BUILD_DIR/$region/apps/router" --runtime-config-file "$config" \
     --listen "127.0.0.1:$port"
 }
 
 keys="$STACK_DIR/keys"
-if [[ ! -f "$keys/signing.json" ]]; then
+if [[ ! -f "$keys/region-a/signing.json" ]]; then
   echo "no dev keys in $keys: run npm run gen:dev first" >&2
+  exit 1
+fi
+if [[ ! -d "$BUILD_DIR/region-a" ]]; then
+  echo "no builds in $BUILD_DIR: run npm run build:stack first" >&2
   exit 1
 fi
 
@@ -139,26 +145,25 @@ fi
 # keys themselves are read by scripts/with-secrets.sh.
 first_kid() { # file, [audience]
   node -e 'const all = require(process.argv[1]);
-    process.stdout.write(Object.keys(process.argv[2] ? all.keys[process.argv[2]] : all)[0]);' \
+    process.stdout.write(Object.keys(process.argv[2] ? all[process.argv[2]] : all)[0]);' \
     "$PWD/$keys/$1" "${2:-}"
 }
-assertion_kid="$(first_kid assertion.json)"
-classifier_kid="$(first_kid classifier.json)"
-ledger_kid="$(first_kid ledger.json ledger)"
-ledger_global_kid="$(first_kid ledger.json ledger-global)"
 secrets="$STACK_DIR/secrets"
 
 mock="http://127.0.0.1:$MOCK_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
 issuer="http://127.0.0.1:$ISSUER_PORT"
+issuer_b="http://127.0.0.1:$ISSUER_B_PORT"
 # Every run starts with empty key caches and closed breakers, so tests see a known state. The
 # no-issuer router has its own key cache, which stays empty because its issuer never answers (the
 # negative control).
-rm -f apps/router/.spin/auth-keys.db "$STACK_DIR/no-issuer-auth-keys.db" "$STACK_DIR"/*-breaker.db
+rm -f "$STACK_DIR"/*-auth-keys.db "$STACK_DIR"/*-breaker.db
 
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
 : >"$STACK_DIR/logs/issuer.log"
+: >"$STACK_DIR/logs/issuer-b.log"
 scripts/issuer.sh start current
+ISSUER_REGION=region-b scripts/issuer.sh start current
 start_gateway() {
   local name="$1" port="$2" region="$3"
   local small="${4:-$mock}" large="${5:-$mock}" frontier="${6:-$mock}" economy="${7:-$mock}"
@@ -176,11 +181,12 @@ start_gateway() {
     SPIN_VARIABLE_UPSTREAM_TOTAL_TIMEOUT_MS="$GATEWAY_TOTAL_MS" \
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
     SPIN_VARIABLE_REGION="$region" \
-    spin up --from apps/gateway --listen "127.0.0.1:$port"
+    spin up --from "$BUILD_DIR/$region/apps/gateway" --listen "127.0.0.1:$port"
 }
 start_gateway gateway "$GATEWAY_PORT" "$REGION"
 wait_healthy gateway "$GATEWAY_PORT"
 start_gateway gateway-b "$GATEWAY_B_PORT" region-b
+wait_healthy gateway-b "$GATEWAY_B_PORT"
 start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" \
   "http://127.0.0.1:$PROVIDER_SMALL_PORT" "http://127.0.0.1:$PROVIDER_LARGE_PORT" \
   "http://127.0.0.1:$PROVIDER_FRONTIER_PORT" "http://127.0.0.1:$PROVIDER_ECONOMY_PORT"
@@ -188,7 +194,11 @@ start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" \
 start_ledger() {
   local name="$1" port="$2" role="$3" region="$4" database="$5"
   local names=(caller_keys admin_keys db_password)
-  [[ "$role" == "global" ]] || names+=(global_key)
+  local global_kid=""
+  if [[ "$role" == "regional" ]]; then
+    names+=(global_key)
+    global_kid="$(first_kid "$region/ledger.json" ledger-global)"
+  fi
   otel_env "$otlp"
   start "$name" scripts/with-secrets.sh "$secrets/$region/ledger" "${names[@]}" -- env \
     OTEL_SERVICE_NAME=llm-router-ledger \
@@ -199,7 +209,7 @@ start_ledger() {
     SPIN_VARIABLE_DB_NAME="$database" \
     SPIN_VARIABLE_DB_USER="${database}_app" \
     SPIN_VARIABLE_GLOBAL_ORIGIN="http://127.0.0.1:$LEDGER_GLOBAL_PORT" \
-    SPIN_VARIABLE_GLOBAL_KID="$ledger_global_kid" \
+    SPIN_VARIABLE_GLOBAL_KID="$global_kid" \
     SPIN_VARIABLE_LEASE_CHUNK_SHARE="$LEASE_CHUNK_SHARE" \
     spin up --from apps/ledger --listen "127.0.0.1:$port"
 }
@@ -220,11 +230,12 @@ start_classifier() {
     SPIN_VARIABLE_MODEL_ORIGIN="$mock" \
     SPIN_VARIABLE_MODEL_PATH=/v1/decide \
     SPIN_VARIABLE_REGION="$region" \
-    spin up --from apps/classifier --listen "127.0.0.1:$port"
+    spin up --from "$BUILD_DIR/$region/apps/classifier" --listen "127.0.0.1:$port"
 }
 start_classifier classifier-a "$CLASSIFIER_A_PORT" "$REGION"
 wait_healthy classifier-a "$CLASSIFIER_A_PORT"
 start_classifier classifier-b "$CLASSIFIER_B_PORT" region-b
+wait_healthy classifier-b "$CLASSIFIER_B_PORT"
 
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
 wait_healthy router "$ROUTER_PORT"
@@ -236,20 +247,22 @@ ROUTER_LEDGER="http://127.0.0.1:$UNUSED_PORT" \
   start_router router-no-ledger "$ROUTER_NO_LEDGER_PORT" "$gateway" "$otlp"
 ROUTER_REGION=region-b ROUTER_LEDGER="http://127.0.0.1:$LEDGER_B_PORT" \
   ROUTER_CLASSIFIER="http://127.0.0.1:$CLASSIFIER_B_PORT" \
-  start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp"
+  start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp" "$issuer_b"
+wait_healthy router-b "$ROUTER_B_PORT"
 ROUTER_SITE="$DECIDE_SITE_ID" ROUTER_TIER_CAPACITY="$DECIDE_TIER_MAX_IN_FLIGHT" \
   start_router router-decide "$ROUTER_DECIDE_PORT" "$gateway" "$otlp"
 ROUTER_SITE=local-provider \
   start_router router-provider "$ROUTER_PROVIDER_PORT" "http://127.0.0.1:$GATEWAY_PROVIDER_PORT" "$otlp"
 
 # The edges: region A's closes connections for region B, region B's passes them on to A.
-start_edge() { # letter, port, port for passed-on connections, admin port, router port, more options
+start_edge() { # letter, port, port for passed-on connections, admin, router and issuer port, options
   node scripts/gen-edge.ts --config "$STACK_DIR/config.yaml" --region "region-$1" \
     --domain "$HOST_DOMAIN" --listen "127.0.0.1:$2" --peer-listen "127.0.0.1:$3" \
-    --admin "127.0.0.1:$4" --router "127.0.0.1:$5" --issuer "127.0.0.1:$ISSUER_PORT" \
-    --certificates /etc/envoy/edge --out "$STACK_DIR/edge/region-$1/envoy.json" "${@:6}"
+    --admin "127.0.0.1:$4" --router "127.0.0.1:$5" --issuer "127.0.0.1:$6" \
+    --certificates /etc/envoy/edge --out "$STACK_DIR/edge/region-$1/envoy.json" "${@:7}"
   docker compose -f deploy/local/compose.yaml up -d --force-recreate "edge-$1"
 }
-start_edge a "$EDGE_A_PORT" "$EDGE_A_PEER_PORT" "$EDGE_A_ADMIN_PORT" "$ROUTER_PORT"
+start_edge a "$EDGE_A_PORT" "$EDGE_A_PEER_PORT" "$EDGE_A_ADMIN_PORT" "$ROUTER_PORT" \
+  "$ISSUER_PORT"
 start_edge b "$EDGE_B_PORT" "$EDGE_B_PEER_PORT" "$EDGE_B_ADMIN_PORT" "$ROUTER_B_PORT" \
-  --peer "region-a=127.0.0.1:$EDGE_A_PEER_PORT"
+  "$ISSUER_B_PORT" --peer "region-a=127.0.0.1:$EDGE_A_PEER_PORT"

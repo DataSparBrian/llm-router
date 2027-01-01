@@ -116,6 +116,7 @@ export const ASSERTION_FAILURES = [
   "clock_skew",
   "unknown_kid",
   "bad_signature",
+  "wrong_region", // the global ledger: a grant for a region other than the signer's
 ] as const;
 export type AssertionFailure = (typeof ASSERTION_FAILURES)[number];
 

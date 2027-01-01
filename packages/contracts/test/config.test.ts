@@ -265,9 +265,17 @@ describe("issuer config", () => {
   test("a previous public key with private members is rejected", () => {
     const bad = example.replace(
       "previous_public_keys: []",
-      'previous_public_keys: [{ kty: OKP, crv: Ed25519, x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", kid: old, use: sig, alg: EdDSA, d: "AAAA" }]',
+      'previous_public_keys: [{ region: region-a, kty: OKP, crv: Ed25519, x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", kid: old, use: sig, alg: EdDSA, d: "AAAA" }]',
     );
     expect(errorPath(() => parseIssuerConfig(bad))).toBe("issuer.previous_public_keys[0]");
+  });
+
+  test("a previous public key without the region that signed with it is rejected", () => {
+    const bad = example.replace(
+      "previous_public_keys: []",
+      'previous_public_keys: [{ kty: OKP, crv: Ed25519, x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", kid: old, use: sig, alg: EdDSA }]',
+    );
+    expect(errorPath(() => parseIssuerConfig(bad))).toBe("issuer.previous_public_keys[0].region");
   });
 });
 

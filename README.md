@@ -58,7 +58,7 @@ npm run -w @llm-router/mock-provider start -- --port 8090   # fake model server 
 Running the apps needs Spin 4.3.1 on `PATH` (`scripts/install-spin.sh <dir>` installs the pinned, checksum-verified release on Linux x86-64):
 
 ```sh
-npm run build                   # both Wasm components
+npm run build                   # every app, with every region's tenants
 npm run test:spin               # each app under Spin, with the mock behind it
 ```
 

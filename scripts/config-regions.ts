@@ -31,6 +31,7 @@ export function checkRegions(yamlText: string, configs: SourceConfigs, building:
   const known = Object.keys(parseRegionsConfig(yamlText));
   checkTenants(configs.router, known);
   checkClients(configs.issuer, configs.router);
+  checkRetiredKeys(configs.issuer, known);
   for (const tier of Object.keys(configs.router.tiers)) {
     checkProvider(`gateway.tiers.${tier}.regions`, configs.gateway.tiers[tier]?.regions, building);
   }
@@ -81,6 +82,14 @@ function checkClients(issuer: IssuerConfig, router: RouterConfig): void {
   }
 }
 
+function checkRetiredKeys(issuer: IssuerConfig, known: string[]): void {
+  issuer.previous_public_keys.forEach(({ region }, index) => {
+    if (known.includes(region)) return;
+    const path = `issuer.previous_public_keys[${String(index)}].region`;
+    throw new ConfigError(path, `unknown region "${region}"`);
+  });
+}
+
 function checkProvider(path: string, declared: string[] | undefined, building: string[]): void {
   const missing = building.find((region) => !declared?.includes(region));
   if (missing !== undefined) {
@@ -102,12 +111,13 @@ export function routerForRegions(section: Section, router: RouterConfig, buildin
   return { ...section, tenants };
 }
 
-// An issuer section with only the clients of the regions.
+// An issuer section with only the clients and retired signing keys of the regions.
 export function issuerForRegions(section: Section, issuer: IssuerConfig, building: string[]) {
   const source = section.clients as Record<string, unknown>;
   const clients: Record<string, unknown> = {};
   for (const [id, client] of Object.entries(issuer.clients)) {
     if (building.includes(client.region)) clients[id] = source[id];
   }
-  return { ...section, clients };
+  const keys = issuer.previous_public_keys.filter(({ region }) => building.includes(region));
+  return { ...section, previous_public_keys: keys, clients };
 }

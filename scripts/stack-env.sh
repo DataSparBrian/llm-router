@@ -6,6 +6,7 @@
 : "${ROUTER_NO_GATEWAY_PORT:=3002}"   # router whose gateway_origin points at nothing
 : "${ROUTER_NO_COLLECTOR_PORT:=3003}" # router whose trace collector points at nothing
 : "${ISSUER_PORT:=3004}"
+: "${ISSUER_B_PORT:=3017}"             # region-b's issuer (M9 plan D5); ISSUER_PORT is region-a's
 : "${ROUTER_NO_ISSUER_PORT:=3005}"    # router whose issuer_origin points at nothing
 : "${REGION:=region-a}"
 : "${HOST_DOMAIN:=example.com}" # hostnames are <host_label>.<region>.<domain> (ADR 0031)
@@ -57,6 +58,7 @@ else
   : "${ROUTER_HEADERS_MS:=2000}" "${ROUTER_IDLE_MS:=3000}" "${ROUTER_TOTAL_MS:=6000}"
 fi
 STACK_DIR=".stack"
+BUILD_DIR="$STACK_DIR/build" # a build per region (scripts/build-regions.sh)
 # Key-cache ages in seconds (ADR 0017); short in the test profile so stale-cache tests finish.
 # Usable must stay well above the 30 s between refreshes, or a burst can meet expired keys.
 if [[ "${STACK_TIMEOUTS:-test}" == "production" ]]; then
@@ -69,7 +71,7 @@ fi
 : "${SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT:=10485760}"
 export SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \
-  ISSUER_PORT ROUTER_NO_ISSUER_PORT REGION HOST_DOMAIN GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR \
+  ISSUER_PORT ISSUER_B_PORT ROUTER_NO_ISSUER_PORT REGION HOST_DOMAIN GATEWAY_AUDIENCE KEY_CACHE_FRESH_S KEY_CACHE_STALE_S JAEGER_QUERY_PORT STACK_DIR \
   QUOTA_PROXY_PORT QUOTA_PROXY_ADMIN_PORT SITE_ID SITE_MAX_IN_FLIGHT TIER_MAX_IN_FLIGHT OTLP_PORT METRICS_PORT \
   LEDGER_DB_PROXY_PORT LEDGER_DB_PROXY_ADMIN_PORT LEDGER_A_PORT LEDGER_B_PORT LEDGER_GLOBAL_PORT \
   ROUTER_NO_LEDGER_PORT ROUTER_B_PORT ROUTER_DECIDE_PORT DECIDE_SITE_ID DECIDE_TIER_MAX_IN_FLIGHT GATEWAY_B_PORT LEASE_CHUNK_SHARE CLASSIFIER_A_PORT CLASSIFIER_B_PORT \

@@ -22,6 +22,7 @@
     "test:redis": "vitest run --config vitest.redis.config.ts",
     "test:postgres": "vitest run --config vitest.postgres.config.ts",
     "build": "npm run build --workspaces --if-present",
+    "build:stack": "npm run build --workspace apps/ledger && scripts/build-regions.sh",
     "gen:openapi": "node scripts/gen-openapi.ts",
     "gen:config": "node scripts/gen-config.ts",
     "gen:keys": "node scripts/gen-keys.ts",

@@ -1,10 +1,11 @@
 // Splits one config file into a file per app, validating both before writing anything.
-// Usage: node scripts/gen-config.ts [--region name] [source.yaml]
+// Usage: node scripts/gen-config.ts [--region name] [--out directory] [source.yaml]
 // With --region, the files hold only that region's tenants and clients (ADR 0031). Without it they
-// hold every region's.
+// hold every region's. With --out, they go to apps/<app>/config/ under that directory
+// (scripts/build-regions.sh) instead of this repository's.
 // Default source: config/local.yaml if it exists (untracked, real values), else config/example.yaml.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse, stringify } from "yaml";
@@ -207,7 +208,7 @@ export function splitConfig(
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values, positionals } = parseArgs({
-    options: { region: { type: "string" } },
+    options: { region: { type: "string" }, out: { type: "string" } },
     allowPositionals: true,
   });
   const local = new URL("config/local.yaml", root);
@@ -229,7 +230,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ["apps/classifier/config/classifier.yaml", classifier],
   ] as const) {
     if (text === undefined) continue;
-    const target = fileURLToPath(new URL(file, root));
+    const target = join(values.out ?? fileURLToPath(root), file);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, header + text);
     console.log(`wrote ${file}`);

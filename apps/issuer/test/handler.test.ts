@@ -237,7 +237,7 @@ describe("JWKS endpoint", () => {
   test("lists the current, next and previous public keys and no private members", async () => {
     const previous = keyPair("key-0").publicJwk;
     const { deps } = setup({ next_public_key: JSON.stringify(next.publicJwk) });
-    deps.config = { ...deps.config, previous_public_keys: [previous] };
+    deps.config = { ...deps.config, previous_public_keys: [{ ...previous, region: "region-a" }] };
     const response = await handleRequest(
       new Request("http://issuer.test/.well-known/jwks.json"),
       deps,
@@ -249,6 +249,7 @@ describe("JWKS endpoint", () => {
     expect(body.keys.map((k) => k.kid)).toEqual(["key-1", "key-2", "key-0"]);
     expect(body.keys[0]).toEqual(current.publicJwk);
     expect(text).not.toContain('"d"');
+    expect(text).not.toContain("region");
   });
 });
 

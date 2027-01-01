@@ -106,7 +106,7 @@ export function devKeys(file: string): Record<string, unknown> {
 }
 
 export async function startIssuer(): Promise<SpinApp> {
-  const signing = devKeys("signing.json") as { kid: string; privateJwk: object };
+  const signing = devKeys("region-a/signing.json") as { kid: string; privateJwk: object };
   return startSpinApp("issuer", {
     signing_key: JSON.stringify(signing.privateJwk),
     signing_kid: signing.kid,
@@ -131,10 +131,10 @@ export async function devToken(issuerUrl: string, client = "dev-client-a"): Prom
 export const GATEWAY_AUDIENCE = "llm-router-gateway";
 export const REGION = "region-a";
 
-// Router-to-gateway assertion settings from .stack/keys/assertion.json (ADR 0016): the gateway
+// Router-to-gateway assertion settings from .stack/keys/region-a/assertion.json (ADR 0016): the gateway
 // accepts every key there; the router signs with the first.
 export function assertionVariables(app: "gateway" | "router"): Record<string, string> {
-  const keys = Object.entries(devKeys("assertion.json") as Record<string, string>);
+  const keys = Object.entries(devKeys("region-a/assertion.json") as Record<string, string>);
   const [kid, key] = keys[0] ?? ["", ""];
   const shared = { gateway_audience: GATEWAY_AUDIENCE, region: REGION };
   return app === "gateway"
@@ -198,9 +198,9 @@ export async function startFakeLedger(): Promise<{
   };
 }
 
-// The router's ledger settings: its signing key for audience `ledger`, from .stack/keys.
+// The router's ledger settings: its signing key for audience `ledger`, from .stack/keys/region-a.
 export function ledgerVariables(origin: string): Record<string, string> {
-  const keys = (devKeys("ledger.json") as { keys: Record<string, Record<string, string>> }).keys;
+  const keys = devKeys("region-a/ledger.json") as Record<string, Record<string, string>>;
   const [kid, key] = Object.entries(keys.ledger ?? {})[0] ?? ["", ""];
   return { ledger_origin: origin, ledger_kid: kid, ledger_key: key };
 }
@@ -259,7 +259,7 @@ export async function startFakeClassifier(): Promise<{
 export const CLASSIFIER_TIMEOUT_MS = 500;
 
 export function classifierVariables(origin: string): Record<string, string> {
-  const keys = devKeys("classifier.json") as Record<string, string>;
+  const keys = devKeys("region-a/classifier.json") as Record<string, string>;
   const [kid, key] = Object.entries(keys)[0] ?? ["", ""];
   return {
     classifier_origin: origin,

@@ -8,8 +8,9 @@ import { ROOT, startSpinApp, type SpinApp } from "./spin.ts";
 // Needs `npm run gen:dev` (keys and a config with the dev clients) before the build.
 const keys = (file: string) =>
   JSON.parse(readFileSync(join(ROOT, ".stack", "keys", file), "utf8")) as Record<string, unknown>;
-const signing = keys("signing.json") as { kid: string; privateJwk: object };
-const next = keys("next.json") as { publicJwk: object };
+const signing = keys("region-a/signing.json") as { kid: string; privateJwk: object };
+const next = keys("region-a/next.json") as { kid: string; publicJwk: object };
+const signingB = keys("region-b/signing.json") as { kid: string };
 const secrets = keys("clients.json") as Record<string, string>;
 let issuer: SpinApp;
 
@@ -40,8 +41,10 @@ describe("issuer under Spin", () => {
     const jwksResponse = await fetch(`${issuer.url}/.well-known/jwks.json`);
     expect(jwksResponse.headers.get("cache-control")).toBe("max-age=300");
     const jwks = JwksSchema.parse(await jwksResponse.json());
-    expect(jwks.keys.map((k) => k.kid)).toContain(signing.kid);
-    expect(jwks.keys).toHaveLength(2);
+    // `npm run build` makes one build for every region, so its config names region-b's key too.
+    // scripts/build-regions.sh leaves it out (tests/integration/regions.test.ts).
+    const expected = [signing.kid, next.kid, signingB.kid];
+    expect(jwks.keys.map((k) => k.kid).sort()).toEqual(expected.sort());
 
     const response = await token("dev-client-a", secrets["dev-client-a"] ?? "");
     expect(response.status).toBe(200);

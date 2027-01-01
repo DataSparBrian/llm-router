@@ -60,8 +60,8 @@ k6 run --quiet "${issuer[@]}" "${burst[@]}" -e TARGET_MS="$TARGET_MS" \
 if [[ "${SKIP_LEDGER:-0}" != "1" ]]; then
   echo "== regional ledger: reserve + settle (threshold reserve p95 < $LEDGER_TARGET_MS ms)"
   ledger_key() { # kid or key of the routers' ledger key
-    node -e 'const k = Object.entries(require(process.argv[1]).keys.ledger)[0];
-      process.stdout.write(process.argv[2] === "kid" ? k[0] : k[1]);' "$PWD/$STACK_DIR/keys/ledger.json" "$1"
+    node -e 'const k = Object.entries(require(process.argv[1]).ledger)[0];
+      process.stdout.write(process.argv[2] === "kid" ? k[0] : k[1]);' "$PWD/$STACK_DIR/keys/region-a/ledger.json" "$1"
   }
   k6 run --quiet "${shape[@]}" -e LEDGER_URL="http://127.0.0.1:$LEDGER_A_PORT" \
     -e LEDGER_KID="$(ledger_key kid)" -e LEDGER_KEY="$(ledger_key key)" \

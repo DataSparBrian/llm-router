@@ -444,6 +444,10 @@ export const RegionsConfigSchema = z
     error: "at least one region is required",
   });
 
+// The public half of a retired signing key, and the region whose issuer signed with it. Another
+// region's issuer must never publish it, or that region's routers would trust it (M9 plan D5).
+const RetiredKeySchema = z.intersection(z.looseObject({ region: regionName }), JwkSchema);
+
 // Clients authenticate with a 256-bit random secret; only its SHA-256 is stored (M2 plan, Task 4).
 // Adding a client changes config, so it needs a rebuild of the issuer (ADR 0014).
 export const IssuerConfigSchema = z
@@ -454,7 +458,7 @@ export const IssuerConfigSchema = z
     max_lifetime_s: z.number().int().min(60).max(MAX_TOKEN_LIFETIME_S),
     scopes: z.array(scopeName).min(1).max(16),
     previous_public_keys: z
-      .array(JwkSchema)
+      .array(RetiredKeySchema)
       .max(MAX_JWKS_KEYS - 2)
       .default([]),
     clients: z.record(

@@ -14,7 +14,7 @@ const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 const REQUEST_ID = "classifier-smoke-0001";
 let mock: MockProvider;
 let classifier: SpinApp;
-const keys = () => Object.entries(devKeys("classifier.json") as Record<string, string>);
+const keys = () => Object.entries(devKeys("region-a/classifier.json") as Record<string, string>);
 
 beforeAll(async () => {
   mock = await startMockProvider({ port: 0, host: "127.0.0.1" });

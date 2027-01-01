@@ -144,7 +144,7 @@ jobs:
       - run: npm run gen:dev
       - run: scripts/ci-registry-mirror.sh
       - run: docker compose -f deploy/local/compose.yaml up -d
-      - run: npm run build
+      - run: npm run build:stack
       - run: scripts/stack-up.sh
       - run: scripts/wait-ready.sh
       - run: npm run test:e2e

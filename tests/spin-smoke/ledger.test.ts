@@ -30,7 +30,7 @@ beforeAll(async () => {
       ...shared,
       ledger_role: "global",
       region: "global",
-      caller_keys: `gk1:${b64(KEYS.global)}`,
+      caller_keys: `region-a/gk1:${b64(KEYS.global)}`,
       db_name: "ledger_global",
     },
     "ledger-global",

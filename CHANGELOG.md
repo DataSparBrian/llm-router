@@ -10,8 +10,11 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 - **Needed when you upgrade (M9, ADR 0031):** the config source has a new section, `regions`, and `gen:config` refuses it without these: every issuer client's tenant is listed in `router.tenants` with a random `host_label` (`node scripts/gen-host-label.ts` prints one) and its `regions`, and every gateway tier and the classifier's `model` name the `regions` their provider runs in.
 - **Needed when you upgrade (M9, ADR 0031):** the router needs the new Spin variable `host_domain`, and clients must call `<host_label>.<region>.<host_domain>` with the label of their own tenant. Any other name, an IP address included, is 421 `MISDIRECTED_REQUEST`; there is no setting to turn this off. `/healthz` answers on any name.
 
+- **Needed when you upgrade (M9, ADR 0031):** every region has an issuer and keys of its own. In the global ledger's `caller_keys`, each entry now starts with the region that holds the key (`region/kid:key`), and a grant for any other region is 401 `ASSERTION_INVALID`, logged with `assertionFailure` `wrong_region`. In the config, each of `issuer.previous_public_keys` needs the `region` whose issuer signed with it.
+
 ### Added
 
+- `scripts/build-regions.sh` builds the router, gateway, issuer and classifier once per region, each with only its region's tenants and clients. The local stack runs those builds (`npm run build:stack`), an issuer per region, and different keys in each region.
 - An edge per region (ADR 0031): `scripts/gen-edge.ts` writes an Envoy configuration that decrypts only the region's own hostnames and closes a connection for another region, or passes it on, still encrypted, with `wrong_region: forward`. The local stack starts one per region, with test certificates made by `npm run gen:dev`.
 - `npm run gen:config -- --region <name>` writes config with only that region's tenants and clients.
 - Reasons 421 `MISDIRECTED_REQUEST` and 425 `EARLY_DATA_REFUSED` in the router's API. The router sends 425 for a request with an `Early-Data` header, which a proxy adds when it passes on TLS early data.

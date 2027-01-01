@@ -19,7 +19,8 @@ export const ROUTER = local(env("ROUTER_PORT", "3000"));
 export const ROUTER_NO_GATEWAY = local(env("ROUTER_NO_GATEWAY_PORT", "3002"));
 export const ROUTER_NO_COLLECTOR = local(env("ROUTER_NO_COLLECTOR_PORT", "3003"));
 export const JAEGER = local(env("JAEGER_QUERY_PORT", "16686"));
-export const ISSUER = local(env("ISSUER_PORT", "3004"));
+export const ISSUER = local(env("ISSUER_PORT", "3004")); // region-a's
+export const ISSUER_B = local(env("ISSUER_B_PORT", "3017"));
 export const ROUTER_NO_ISSUER = local(env("ROUTER_NO_ISSUER_PORT", "3005"));
 export const METRICS = local(env("METRICS_PORT", "8889"));
 export const ROUTER_NO_LEDGER = local(env("ROUTER_NO_LEDGER_PORT", "3009"));
@@ -54,17 +55,18 @@ export async function armFault(mode: string): Promise<void> {
   if (!response.ok) throw new Error(`could not arm ${mode}: ${String(response.status)}`);
 }
 
-// Dev key material from `npm run gen:dev`.
+// Dev key material from `npm run gen:dev`, for example "region-a/signing.json".
 export function devKeys(file: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(join(ROOT, env("STACK_DIR", ".stack"), "keys", file), "utf8"),
   ) as Record<string, unknown>;
 }
 
-// A new token from the stack's issuer for one of the dev clients.
+// A new token for one of the dev clients, from the issuer of its region.
 export async function requestToken(client = "dev-client-a"): Promise<string> {
   const secrets = devKeys("clients.json") as Record<string, string>;
-  const response = await fetch(`${ISSUER}/oauth/token`, {
+  const issuer = client === "dev-client-b" ? ISSUER_B : ISSUER;
+  const response = await fetch(`${issuer}/oauth/token`, {
     method: "POST",
     headers: {
       authorization: `Basic ${btoa(`${client}:${secrets[client] ?? ""}`)}`,
@@ -119,8 +121,8 @@ export async function signedToken(
   );
 }
 
-export const signingKeyFile = (file: "signing.json" | "next.json") =>
-  devKeys(file) as SigningKeyFile;
+export const signingKeyFile = (file: "signing.json" | "next.json", region = "region-a") =>
+  devKeys(`${region}/${file}`) as SigningKeyFile;
 
 export function kidOf(token: string): string {
   const header = token.split(".")[0] ?? "";
@@ -176,10 +178,11 @@ export async function chat(
 
 // Call before a burst of requests. The test profile lets the signing keys expire after 45 s; when
 // they do, one request fetches them again and any others at that moment get 503 (ADR 0017). Keys
-// older than 30 s are refreshed by this request, so the burst has at least 15 s.
+// older than 30 s are refreshed by this request, so the burst has at least 15 s. Each region has keys of its own.
 export async function warmKeys(): Promise<void> {
-  const response = await chat(ROUTER, {});
-  await response.text();
+  const regionB = { authorization: `Bearer ${await requestToken("dev-client-b")}` };
+  const responses = await Promise.all([chat(ROUTER, {}), chat(ROUTER_B, {}, regionB)]);
+  for (const response of responses) await response.text();
 }
 
 type JaegerTrace = {

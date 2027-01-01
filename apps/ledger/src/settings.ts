@@ -17,7 +17,11 @@ export type RegionalSettings = Common & {
   global: { origin: string; kid: string; key: Uint8Array<ArrayBuffer>; timeoutMs: number };
 };
 
-export type GlobalSettings = Common & { role: "global"; leaseChunkSharePpm: number };
+export type GlobalSettings = Common & {
+  role: "global";
+  leaseChunkSharePpm: number;
+  callerRegions: Map<string, string>; // the region each caller key belongs to, by key id
+};
 
 export type Settings = RegionalSettings | GlobalSettings;
 
@@ -33,6 +37,25 @@ export function sharePpm(value: string): number | undefined {
   return Number(whole) * 1_000_000 + Number(fraction.padEnd(6, "0"));
 }
 
+// The global ledger's caller_keys: `region/kid:key,region/kid:key`. Each region signs with a key of
+// its own, so the key says which region is calling (M9 plan D13).
+function parseRegionalCallers(
+  value: string,
+): { callerKeys: Keys; callerRegions: Map<string, string> } | undefined {
+  const callerRegions = new Map<string, string>();
+  const keyEntries: string[] = [];
+  for (const entry of value.split(",")) {
+    const slash = entry.indexOf("/");
+    const region = entry.slice(0, Math.max(slash, 0));
+    if (!NAME.test(region)) return undefined;
+    const keyEntry = entry.slice(slash + 1);
+    keyEntries.push(keyEntry);
+    callerRegions.set(keyEntry.split(":")[0] ?? "", region);
+  }
+  const callerKeys = parseAssertionKeys(keyEntries.join(",")); // refuses a key id used twice
+  return callerKeys === undefined ? undefined : { callerKeys, callerRegions };
+}
+
 // Returns undefined when a variable is missing or invalid (CONFIG_INVALID). The values are never
 // logged: some are secrets.
 export function loadSettings(getVariable: (name: string) => string | null): Settings | undefined {
@@ -40,7 +63,6 @@ export function loadSettings(getVariable: (name: string) => string | null): Sett
     const get = (name: string) => getVariable(name) ?? "";
     const role = get("ledger_role");
     const region = get("region");
-    const callerKeys = parseAssertionKeys(getVariable("caller_keys"));
     const adminKeys = parseAssertionKeys(getVariable("admin_keys"));
     const db = {
       host: get("db_host"),
@@ -50,7 +72,6 @@ export function loadSettings(getVariable: (name: string) => string | null): Sett
     };
     if (
       !NAME.test(region) ||
-      callerKeys === undefined ||
       adminKeys === undefined ||
       !HOST.test(db.host) ||
       !NAME.test(db.name) ||
@@ -59,17 +80,26 @@ export function loadSettings(getVariable: (name: string) => string | null): Sett
     ) {
       return undefined;
     }
-    const common = { region, callerKeys, adminKeys, dbAddress: dbAddress(db) };
+    const common = { region, adminKeys, dbAddress: dbAddress(db) };
     if (role === "global") {
       const share = sharePpm(get("lease_chunk_share"));
-      return share === undefined ? undefined : { ...common, role, leaseChunkSharePpm: share };
+      const callers = parseRegionalCallers(get("caller_keys"));
+      if (share === undefined || callers === undefined) return undefined;
+      return { ...common, ...callers, role, leaseChunkSharePpm: share };
     }
     if (role !== "regional") return undefined;
+    const callerKeys = parseAssertionKeys(getVariable("caller_keys"));
+    if (callerKeys === undefined) return undefined;
     const origin = get("global_origin");
     const key = parseAssertionKey(getVariable("global_kid"), getVariable("global_key"));
     if (!ORIGIN.test(origin) || key === undefined) return undefined;
     const timeoutMs = readMilliseconds(getVariable, "global_timeout_ms", 150);
-    return { ...common, role, global: { origin, kid: key.kid, key: key.raw, timeoutMs } };
+    return {
+      ...common,
+      callerKeys,
+      role,
+      global: { origin, kid: key.kid, key: key.raw, timeoutMs },
+    };
   } catch (error) {
     if (error instanceof InvalidSetting) return undefined;
     throw error;

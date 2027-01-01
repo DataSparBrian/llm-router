@@ -1,14 +1,16 @@
 // Generates development and CI key material. Nothing it writes is committed (.stack is ignored).
-//   .stack/keys/signing.json    current signing key: { kid, privateJwk, publicJwk }
-//   .stack/keys/next.json       next signing key, same shape (for rotation tests)
-//   .stack/keys/assertion.json  two router-to-gateway HMAC keys: { kid: base64url }
 //   .stack/keys/clients.json    the dev clients (CLIENTS below) and their secrets
 //   .stack/keys/quota.json      quota store passwords: { proxy, redisRouter, redisAdmin }
-//   .stack/keys/ledger.json     budget ledger (ADR 0019): two HMAC keys per assertion audience
-//                               { keys: { ledger, ledger-global, ledger-admin: { kid: base64url } },
-//                                 db: { <role>: password } } for the ledger databases' login roles
-//   .stack/keys/classifier.json router-to-classifier HMAC keys (ADR 0021), audience classifier:
-//                               { kid: base64url }, two so a rotation can be drilled
+//   .stack/keys/ledger-db.json  the ledger databases' passwords: { <role>: password }
+//   .stack/keys/<region>/       what only that region has (regionKeys below), keys as { kid: base64url }:
+//     signing.json              its issuer's signing key: { kid, privateJwk, publicJwk }
+//     next.json                 the next one, same shape (for rotation tests)
+//     assertion.json            two router-to-gateway HMAC keys
+//     classifier.json           two router-to-classifier HMAC keys (ADR 0021)
+//     ledger.json               budget ledger (ADR 0019): two HMAC keys for each assertion audience,
+//                               { ledger, ledger-global, ledger-admin }
+//   .stack/keys/global/ledger.json
+//                               the global ledger's own: { ledger-admin }
 //   .stack/secrets/<region>/<service>/<Spin variable>
 //                               what each service reads at start (scripts/with-secrets.sh), from the
 //                               values above; global/ledger is the global ledger's, and issuer-next
@@ -22,7 +24,7 @@
 //   .stack/edge/ca.pem, <region>/tls.pem, tls.key
 //                               test certificates for the edges (scripts/gen-certs.ts)
 //   .stack/config.yaml          config/example.yaml with those clients' secret hashes, the dev
-//                               tenant limits, and the current key's public JWK under
+//                               tenant limits, and each region's signing key's public JWK under
 //                               previous_public_keys, so it stays published after a rotation drill
 //                               switches signing to next.json (the issuer publishes each kid once)
 // Usage: node scripts/gen-keys.ts && node scripts/gen-config.ts .stack/config.yaml
@@ -176,6 +178,9 @@ export function redisAcl(passwords: { router: string; admin: string }): string {
   ].join("\n");
 }
 
+// The regions of the local stack.
+const REGIONS = ["region-a", "region-b"];
+
 // The ledger databases' login roles (deploy/local/postgres-reset.sh), one per ledger.
 export const LEDGER_DB_ROLES = [
   "ledger_global_app",
@@ -185,76 +190,81 @@ export const LEDGER_DB_ROLES = [
 
 const secret = () => randomBytes(32).toString("base64url");
 
-// Two keys per audience, so a rotation can be drilled; kids carry the audience for readability.
-export function ledgerKeys(stamp: string) {
-  const pair = (prefix: string) => ({
-    [`${prefix}-${stamp}-1`]: secret(),
-    [`${prefix}-${stamp}-2`]: secret(),
-  });
+type KeySet = Record<string, string>; // kid to key
+
+// Two keys per audience, so a rotation can be drilled. Kids name the audience and the region, for
+// readability.
+const keyPair = (audience: string, stamp: string): KeySet => ({
+  [`${audience}-${stamp}-1`]: secret(),
+  [`${audience}-${stamp}-2`]: secret(),
+});
+
+// Everything one region signs with or checks calls against. No other region has any of it, so a
+// key stolen in one region is worth nothing in another (M9 plan D5 and D13).
+export function regionKeys(region: string, stamp: string) {
+  const pair = (audience: string) => keyPair(`${audience}-${region}`, stamp);
   return {
-    keys: {
+    signing: signingKey(`dev-${region}-${stamp}-1`),
+    next: signingKey(`dev-${region}-${stamp}-2`),
+    assertion: pair("hmac"),
+    classifier: pair("classifier"),
+    ledger: {
       ledger: pair("ledger"),
       "ledger-global": pair("ledger-global"),
       "ledger-admin": pair("ledger-admin"),
     },
-    db: Object.fromEntries(LEDGER_DB_ROLES.map((role) => [role, secret()])),
   };
 }
+export type RegionKeys = ReturnType<typeof regionKeys>;
 
-// The classifier service's assertion keys (ADR 0021): two, so a rotation can be drilled.
-export function classifierKeys(stamp: string): Record<string, string> {
-  return {
-    [`classifier-${stamp}-1`]: secret(),
-    [`classifier-${stamp}-2`]: secret(),
-  };
-}
-
-type KeySet = Record<string, string>; // kid to key
 const accepted = (keys: KeySet) =>
   Object.entries(keys)
     .map(([kid, key]) => `${kid}:${key}`)
     .join(",");
 const signing = (keys: KeySet) => Object.values(keys)[0] ?? ""; // callers sign with the first
 
+// What the global ledger accepts: every region's keys, each marked with its region.
+const acceptedFromRegions = (regions: Record<string, RegionKeys>) =>
+  Object.entries(regions)
+    .flatMap(([region, { ledger }]) =>
+      Object.entries(ledger["ledger-global"]).map(([kid, key]) => `${region}/${kid}:${key}`),
+    )
+    .join(",");
+
 // The secret files of each service (ADR 0032): a directory per region and service, a file per Spin
 // variable marked secret in the service's spin.toml.
 export function secretFiles(material: {
-  signing: object;
-  next: object;
-  assertion: KeySet;
-  classifier: KeySet;
-  ledger: ReturnType<typeof ledgerKeys>;
+  regions: Record<string, RegionKeys>;
+  globalAdmin: KeySet;
+  databases: Record<string, string>; // role to password
   quotaProxy: string;
-  providerKey: string;
 }): Record<string, Record<string, string>> {
-  const { assertion, classifier, ledger } = material;
-  const admin = accepted(ledger.keys["ledger-admin"]);
   const files: Record<string, Record<string, string>> = {
     "global/ledger": {
-      caller_keys: accepted(ledger.keys["ledger-global"]),
-      admin_keys: admin,
-      db_password: ledger.db.ledger_global_app ?? "",
+      caller_keys: acceptedFromRegions(material.regions),
+      admin_keys: accepted(material.globalAdmin),
+      db_password: material.databases.ledger_global_app ?? "",
     },
   };
-  for (const region of ["region-a", "region-b"]) {
-    files[`${region}/issuer`] = { signing_key: JSON.stringify(material.signing) };
-    files[`${region}/issuer-next`] = { signing_key: JSON.stringify(material.next) };
+  for (const [region, keys] of Object.entries(material.regions)) {
+    files[`${region}/issuer`] = { signing_key: JSON.stringify(keys.signing.privateJwk) };
+    files[`${region}/issuer-next`] = { signing_key: JSON.stringify(keys.next.privateJwk) };
     files[`${region}/router`] = {
-      assertion_key: signing(assertion),
-      classifier_key: signing(classifier),
-      ledger_key: signing(ledger.keys.ledger),
+      assertion_key: signing(keys.assertion),
+      classifier_key: signing(keys.classifier),
+      ledger_key: signing(keys.ledger.ledger),
       quota_store_password: material.quotaProxy,
     };
     files[`${region}/gateway`] = {
-      assertion_keys: accepted(assertion),
-      tier_frontier_key: material.providerKey,
+      assertion_keys: accepted(keys.assertion),
+      tier_frontier_key: secret(), // the mock provider accepts any
     };
-    files[`${region}/classifier`] = { assertion_keys: accepted(classifier) };
+    files[`${region}/classifier`] = { assertion_keys: accepted(keys.classifier) };
     files[`${region}/ledger`] = {
-      caller_keys: accepted(ledger.keys.ledger),
-      admin_keys: admin,
-      db_password: ledger.db[`ledger_${region.replace("-", "_")}_app`] ?? "",
-      global_key: signing(ledger.keys["ledger-global"]),
+      caller_keys: accepted(keys.ledger.ledger),
+      admin_keys: accepted(keys.ledger["ledger-admin"]),
+      db_password: material.databases[`ledger_${region.replace("-", "_")}_app`] ?? "",
+      global_key: signing(keys.ledger["ledger-global"]),
     };
   }
   return files;
@@ -409,20 +419,19 @@ export function stackConfig(
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  mkdirSync(path(".stack/keys"), { recursive: true, mode: 0o700 });
   const write = (file: string, value: unknown) => {
+    mkdirSync(dirname(path(file)), { recursive: true, mode: 0o700 });
     writeFileSync(path(file), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   };
   const stamp = Date.now().toString(36);
-  const current = signingKey(`dev-${stamp}-1`);
-  const next = signingKey(`dev-${stamp}-2`);
-  write(".stack/keys/signing.json", current);
-  write(".stack/keys/next.json", next);
-  const assertion = {
-    [`hmac-${stamp}-1`]: randomBytes(32).toString("base64url"),
-    [`hmac-${stamp}-2`]: randomBytes(32).toString("base64url"),
-  };
-  write(".stack/keys/assertion.json", assertion);
+  const regions = Object.fromEntries(REGIONS.map((name) => [name, regionKeys(name, stamp)]));
+  for (const [region, keys] of Object.entries(regions)) {
+    for (const [name, value] of Object.entries(keys)) {
+      write(`.stack/keys/${region}/${name}.json`, value);
+    }
+  }
+  const globalAdmin = keyPair("ledger-admin-global", stamp);
+  write(".stack/keys/global/ledger.json", { "ledger-admin": globalAdmin });
   const secrets = Object.fromEntries(
     Object.keys(CLIENTS).map((id) => [id, randomBytes(32).toString("base64url")]),
   );
@@ -449,17 +458,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ".stack/redis/users.acl",
     redisAcl({ router: quota.redisRouter, admin: quota.redisAdmin }),
   );
-  const ledger = ledgerKeys(stamp);
-  write(".stack/keys/ledger.json", ledger);
-  const classifier = classifierKeys(stamp);
-  write(".stack/keys/classifier.json", classifier);
-  const files = secretFiles({
-    signing: current.privateJwk,
-    next: next.privateJwk,
-    ...{ assertion, classifier, ledger },
-    quotaProxy: quota.proxy,
-    providerKey: secret(), // the mock provider accepts any
-  });
+  const databases = Object.fromEntries(LEDGER_DB_ROLES.map((role) => [role, secret()]));
+  write(".stack/keys/ledger-db.json", databases);
+  const files = secretFiles({ regions, globalAdmin, databases, quotaProxy: quota.proxy });
   for (const [service, values] of Object.entries(files)) {
     const dir = path(`.stack/secrets/${service}`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -468,14 +469,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   }
   shared(".stack/postgres/superuser", secret());
-  for (const [role, password] of Object.entries(ledger.db)) {
+  for (const [role, password] of Object.entries(databases)) {
     shared(`.stack/postgres/${role}`, password);
   }
   const domain = process.env.HOST_DOMAIN ?? "example.com";
-  writeEdgeCertificates(path(".stack/edge"), ["region-a", "region-b"], domain);
+  writeEdgeCertificates(path(".stack/edge"), REGIONS, domain);
+  const retired = Object.entries(regions).map(([region, { signing: key }]) => ({
+    region,
+    ...key.publicJwk,
+  }));
   writeFileSync(
     path(".stack/config.yaml"),
-    stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, [current.publicJwk]),
+    stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, retired),
   );
   console.log("wrote .stack/keys/*, .stack/secrets/*, .stack/edge/* and .stack/config.yaml");
 }

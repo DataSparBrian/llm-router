@@ -6,9 +6,18 @@ import type { Notes, Outcome } from "./outcome.ts";
 
 export type GlobalDeps = { db: GlobalDb; sharePpm: number; note: Notes };
 
-export async function grant(request: GrantRequest, deps: GlobalDeps): Promise<Outcome> {
+// callerRegion is the region whose key signed the call: a region cannot take a grant for another.
+
+export async function grant(
+  request: GrantRequest,
+  callerRegion: string | undefined,
+  deps: GlobalDeps,
+): Promise<Outcome> {
+  if (callerRegion === undefined || request.region !== callerRegion) {
+    return { error: "ASSERTION_INVALID", assertionFailure: "wrong_region" };
+  }
   const row = await deps.db.grant(
-    request.region,
+    callerRegion,
     request.tenant,
     request.month,
     request.shortfallMicro,
