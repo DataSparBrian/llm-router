@@ -36,5 +36,6 @@
 | [0032](0032-secrets-from-files-key-service-later.md) | Secrets are read from files at start; the key service comes later | Accepted |
 | [0033](0033-a-failed-grant-is-not-the-regional-ledgers-failure.md) | A failed grant is not the regional ledger's failure | Accepted |
 | [0034](0034-the-edge-limits-open-requests.md) | The edge limits open requests, and refuses in the API's format | Accepted |
+| [0035](0035-several-routers-behind-one-edge.md) | Several routers behind one edge: readiness, draining, what stays single | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

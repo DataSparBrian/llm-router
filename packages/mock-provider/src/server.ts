@@ -118,6 +118,9 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   // The next answer instead of CHUNKS (M8: a model that repeats a credential).
   let nextAnswer: CustomAnswer | undefined;
 
+  // The pause between two pieces of a streamed answer (M10: answers that are still open).
+  let gapMs = CHUNK_GAP_MS;
+
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -147,6 +150,14 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       byModel = {};
       modelFaults = new Map();
       nextAnswer = undefined;
+      gapMs = CHUNK_GAP_MS;
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === "POST" && path === "/__control/pace") {
+      // { gapMs }: for every streamed answer from now on; without it, the usual pause.
+      const value = JSON.parse(await readBody(request)) as { gapMs?: unknown };
+      gapMs = typeof value.gapMs === "number" ? value.gapMs : CHUNK_GAP_MS;
       response.writeHead(204).end();
       return;
     }
@@ -291,7 +302,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       claudeError(response, status, "api_error");
     });
     if (admitted === false) return;
-    await answerMessages(response, body, admitted.fault, wait, takeNextAnswer());
+    await answerMessages(response, body, admitted.fault, wait, gapMs, takeNextAnswer());
   }
 
   async function handleChat(request: IncomingMessage, response: ServerResponse) {
@@ -345,7 +356,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
         response.destroy();
         return;
       }
-      if (custom === undefined) await wait(CHUNK_GAP_MS);
+      if (custom === undefined) await wait(gapMs);
     }
     response.write(sseEvent({}, "stop"));
     if (includeUsage && fault !== "no-usage") response.write(usageEvent(usage));

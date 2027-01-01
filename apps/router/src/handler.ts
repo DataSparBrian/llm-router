@@ -303,6 +303,19 @@ async function readChatRequest(request: Request) {
 type Authenticated =
   { ok: true; claims: TokenClaims; kid: string } | { ok: false; response: Response };
 
+function keyCache(scope: RequestScope, deps: HandlerDeps, auth: AuthSettings) {
+  return createKeyCache(auth, {
+    openStore: deps.openStore,
+    fetch: deps.fetch,
+    nowMs: deps.now,
+    log: (fields) => {
+      const line = { ...logBase(scope), ...fields };
+      if (fields.event === "key_cache_refreshed") deps.log.info(line);
+      else deps.log.error(line);
+    },
+  });
+}
+
 // The token is checked before the body is read, so an unauthenticated caller never causes a
 // body read (M2 plan, global constraints).
 async function authenticate(
@@ -320,16 +333,7 @@ async function authenticate(
     };
   }
   const keys = { unavailable: false };
-  const getKey = createKeyCache(auth, {
-    openStore: deps.openStore,
-    fetch: deps.fetch,
-    nowMs: deps.now,
-    log: (fields) => {
-      const line = { ...logBase(scope), ...fields };
-      if (fields.event === "key_cache_refreshed") deps.log.info(line);
-      else deps.log.error(line);
-    },
-  });
+  const { getKey } = keyCache(scope, deps, auth);
   const result = await verifyToken(
     match[1],
     async (kid) => {
@@ -790,12 +794,28 @@ function decisionFields(ctx: RequestContext): Partial<LogFields> {
   };
 }
 
+// For the edge, which asks every second whether to send this router requests (ADR 0035). Not logged as
+// a refusal: nobody was refused.
+async function ready(scope: RequestScope, deps: HandlerDeps): Promise<Response> {
+  const settings = await loadSettings(deps);
+  if (settings === undefined) return Response.json({ status: "misconfigured" }, { status: 503 });
+  const hasKeys = await keyCache(scope, deps, settings.auth).ready();
+  return hasKeys
+    ? Response.json({ status: "ok" })
+    : Response.json({ status: "no signing keys" }, { status: 503 });
+}
+
 async function route(request: Request, scope: RequestScope, deps: HandlerDeps): Promise<Response> {
   const path = new URL(request.url).pathname;
   if (path === "/healthz") {
     if (request.method !== "GET")
       return reject(scope, deps, "METHOD_NOT_ALLOWED", { allow: "GET" });
     return Response.json({ status: "ok" });
+  }
+  if (path === "/readyz") {
+    if (request.method !== "GET")
+      return reject(scope, deps, "METHOD_NOT_ALLOWED", { allow: "GET" });
+    return ready(scope, deps);
   }
   if (path !== CHAT_PATH) return reject(scope, deps, "NOT_FOUND");
   if (request.method !== "POST")

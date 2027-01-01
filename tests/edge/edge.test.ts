@@ -9,6 +9,7 @@ import { errorBody, type ErrorReason } from "../../packages/contracts/src/codes.
 import {
   DOMAIN,
   MAX_REQUESTS,
+  at,
   get,
   nameIn,
   openTls,
@@ -205,6 +206,87 @@ describe("limits", () => {
   });
 });
 
+describe("two routers", () => {
+  // Region B, whose own names its edge decrypts; region A's routers are stopped further down.
+  const ask = (path: string, body?: string) =>
+    get(ca, portB, inB, { path, ...(body === undefined ? {} : { body }) });
+  const many = (path: string, count = 20) =>
+    Promise.all(Array.from({ length: count }, () => ask(path)));
+  const asked = (path: string) =>
+    stack.routers["region-b"].map(({ seen }) => seen.filter((one) => one === path).length);
+  const settle = () => new Promise((done) => setTimeout(done, 2_500)); // two readiness checks
+
+  it("both get requests", async () => {
+    await many("/shared");
+    for (const count of asked("/shared")) expect(count).toBeGreaterThan(0);
+  });
+
+  it("a router that refuses on purpose stays in use", async () => {
+    await many("/refused");
+    await many("/after-refusals");
+    for (const count of asked("/after-refusals")) expect(count).toBeGreaterThan(0);
+  });
+
+  it("a request that reached a router which then died is not sent to the other", async () => {
+    expect((await ask("/broken")).status).toBe(502);
+    expect(asked("/broken").reduce((a, b) => a + b)).toBe(1);
+  });
+
+  it("a router that is not ready gets no new requests, and comes back", async () => {
+    const [first] = stack.routers["region-b"];
+    first.ready = false;
+    await settle();
+    await many("/not-ready");
+    expect(asked("/not-ready")).toEqual([0, 20]);
+    first.ready = true;
+    await settle();
+    await many("/ready-again");
+    expect(asked("/ready-again")[0]).toBeGreaterThan(0);
+  });
+
+  it("none ready: requests are sent anyway", async () => {
+    for (const router of stack.routers["region-b"]) router.ready = false;
+    await settle();
+    expect((await ask("/")).status).toBe(200);
+    for (const router of stack.routers["region-b"]) router.ready = true;
+    await settle();
+  });
+
+  it("draining: open answers finish, new requests go to the other, then it leaves the list", async () => {
+    const [first, second] = stack.routers["region-b"];
+    const open = many("/held");
+    await new Promise((done) => setTimeout(done, 500));
+    stack.list("region-b", [`${at(first)}=draining`, at(second)]);
+    await new Promise((done) => setTimeout(done, 500));
+    const before = first.seen.length;
+    await many("/draining");
+    expect(first.seen.length).toBe(before);
+    expect((await open).every(({ status }) => status === 200)).toBe(true);
+    expect(asked("/held")[0]).toBeGreaterThan(0); // it did have open requests
+    stack.list("region-b", [at(second)]);
+    await new Promise((done) => setTimeout(done, 500));
+    expect((await ask("/")).status).toBe(200);
+    stack.list("region-b", [at(first), at(second)]);
+    await settle();
+  });
+
+  it("the readiness path is not for clients", async () => {
+    const answer = await ask("/readyz");
+    expect(answer).toMatchObject({ status: 404, refusal: { reason: "NOT_FOUND" } });
+  });
+
+  // Last here: the router stays stopped. Sent at once, before a readiness check can notice.
+  it("one router stopped: new requests are served by the other, large ones too", async () => {
+    await stack.stopRouter(stack.routers["region-b"][0]);
+    const large = "x".repeat(1_000_000);
+    const answers = await Promise.all([
+      ...Array.from({ length: 10 }, () => ask("/")),
+      ...Array.from({ length: 6 }, () => ask("/", large)),
+    ]);
+    expect(answers.map(({ status }) => status)).toEqual(answers.map(() => 200));
+  });
+});
+
 // M10 plan D5: what the edge answers itself looks like the router's own refusals.
 describe("the edge's own refusals", () => {
   const refusal = (reason: ErrorReason, requestId: string, retryAfter?: string) => ({
@@ -263,7 +345,7 @@ describe("the edge's own refusals", () => {
   });
 
   it("no router: SITE_UNAVAILABLE", async () => {
-    await stack.stopRouter("region-a");
+    for (const router of stack.routers["region-a"]) await stack.stopRouter(router);
     const { id, headers } = withId();
     const answer = await get(ca, portA, inA, { headers });
     expect(answer.status).toBe(503);

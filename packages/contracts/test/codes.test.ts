@@ -84,7 +84,7 @@ describe("reason codes", () => {
     expect(table).toEqual({
       FORWARDED: [200, "gateway", ""],
       INVALID_REQUEST: [400, "router+edge+gateway+ledger+classifier", ""],
-      NOT_FOUND: [404, "router+gateway+ledger+classifier", ""],
+      NOT_FOUND: [404, "router+edge+gateway+ledger+classifier", ""],
       UNKNOWN_TIER: [404, "gateway", ""],
       METHOD_NOT_ALLOWED: [405, "router+gateway+ledger+classifier", ""],
       MISDIRECTED_REQUEST: [421, "router", ""],

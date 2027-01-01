@@ -80,7 +80,8 @@ function world(store = new MemoryStore(), issuer: Issuer = { keys: [K1], up: tru
     at: (ms: number) => {
       now = ms;
     },
-    cache: () => createKeyCache(SETTINGS, deps),
+    cache: () => createKeyCache(SETTINGS, deps).getKey,
+    ready: () => createKeyCache(SETTINGS, deps).ready(),
   };
 }
 
@@ -105,6 +106,25 @@ describe("key cache", () => {
     w.store.seed([K1], T0 - SETTINGS.freshMs - 1);
     expect(await w.cache()("key-1")).toBeInstanceOf(CryptoKey);
     expect(w.events).toEqual(["key_cache_refresh_failed", "key_cache_stale"]);
+  });
+
+  test("ready: fetches on a cold start, and then asks the issuer no more", async () => {
+    const w = world();
+    expect(await w.ready()).toBe(true);
+    expect(await w.ready()).toBe(true);
+    expect(w.issuer.calls).toBe(1);
+  });
+
+  test("ready: stale keys that may still be used count; none at all do not", async () => {
+    const down: Issuer = { keys: [K1], up: false, calls: 0 };
+    const stale = world(undefined, down);
+    stale.store.seed([K1], T0 - SETTINGS.freshMs - 1);
+    expect(await stale.ready()).toBe(true);
+    expect(down.calls).toBe(0);
+    const cold = world(undefined, down);
+    expect(await cold.ready()).toBe(false);
+    expect(await cold.ready()).toBe(false);
+    expect(down.calls).toBe(1); // the next attempt waits 2 s (ADR 0017 rule 5)
   });
 
   test("cache older than the stale limit and issuer down: unavailable", async () => {

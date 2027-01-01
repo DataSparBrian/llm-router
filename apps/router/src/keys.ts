@@ -103,7 +103,7 @@ async function fetchJwks(
   return result === TIMED_OUT ? undefined : result;
 }
 
-// One cache view per request. getKey refreshes at most once per request.
+// One cache view per request, which refreshes at most once.
 export function createKeyCache(settings: KeyCacheSettings, deps: KeyCacheDeps) {
   let loaded = false;
   let store: KeyStore | undefined;
@@ -160,7 +160,15 @@ export function createKeyCache(settings: KeyCacheSettings, deps: KeyCacheDeps) {
     deps.log({ event: "key_cache_refreshed" });
   }
 
-  return async function getKey(kid: string): Promise<KeyLookupResult> {
+  // Whether tokens can be verified, for /readyz (ADR 0035): fetches the keys if there are none to use.
+  async function ready(): Promise<boolean> {
+    load();
+    const now = deps.nowMs();
+    if (age(now) > settings.staleMs && now - lastAttemptMs >= COLD_RETRY_GAP_MS) await refresh(now);
+    return age(now) <= settings.staleMs;
+  }
+
+  async function getKey(kid: string): Promise<KeyLookupResult> {
     load();
     const now = deps.nowMs();
     const usable = age(now) <= settings.staleMs;
@@ -183,7 +191,9 @@ export function createKeyCache(settings: KeyCacheSettings, deps: KeyCacheDeps) {
       imported.set(kid, key);
     }
     return key;
-  };
+  }
+
+  return { getKey, ready };
 }
 
 export type KeyCache = ReturnType<typeof createKeyCache>;

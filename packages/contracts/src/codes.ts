@@ -91,7 +91,7 @@ export const REASONS = {
   NOT_FOUND: {
     status: 404,
     message: "No route matches this path.",
-    emittedBy: ["router", "gateway", "ledger", "classifier"],
+    emittedBy: ["router", "edge", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   UNKNOWN_TIER: {
