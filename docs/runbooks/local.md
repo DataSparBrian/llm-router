@@ -451,6 +451,10 @@ Each ledger reaches its database through the Envoy proxy on its machine (`ledger
 
 Regions keep serving from the slices they already hold. A reservation that needs more than its region's slice is refused 503 `BUDGET_UNAVAILABLE`; the regional ledger logs `ledger_unavailable` for its call to the global ledger (bounded by `global_timeout_ms`, 150 ms) and asks again on the next reservation that needs more. Rehearse with `scripts/ledger.sh stop ledger-global` and `start ledger-global`.
 
+### Another region down
+
+Region A needs nothing of region B. While B is down, A serves everything, also a reservation that needs a new slice, because the global ledger is in no region. Connections for B that arrive at A are closed or fail, as its `wrong_region` setting says. Rehearse with `scripts/region-b.sh stop` and `start`, which stop and start B's edge, services, stores and telemetry.
+
 ### Rotate a ledger key
 
 Every ledger accepts two keys per caller audience (`caller_keys`, `admin_keys`, as `kid:key,kid:key`; in the global ledger's `caller_keys` each entry starts with the region that holds the key, `region/kid:key`), so a key is rotated without refusing anyone: add the new key to the ledger's accepted keys and redeploy it, move the callers (the routers' `ledger_kid` and `ledger_key`, the regional ledgers' `global_kid` and `global_key`, the operator's `LEDGER_ADMIN_KID` and `LEDGER_ADMIN_KEY`) to the new key, then remove the old one. A caller signing with a key the ledger does not accept is refused 401: the router logs `ledgerFailure` `auth` on every paid request, which fail closed, and the breaker does not open, so the failure stays loud (`scripts/ledger.sh wrong-key` and `right-key` rehearse it). The global ledger also refuses a grant for a region other than the one its key belongs to, with `assertionFailure` `wrong_region`: look for the key under the wrong region in its `caller_keys`.

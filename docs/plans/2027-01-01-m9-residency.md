@@ -140,11 +140,14 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
 ### Task 7: Exit proof, load, gates, release
 
-- [ ] **Step 1: Exit proof**, end to end:
+- [x] **Step 1: Exit proof**, end to end:
   - (a) A request for region A sent to edge B is refused; with `forward`, A answers it.
   - (b) After (a) and after normal traffic in A, region B's logs, traces, metrics, stores and captured traffic hold neither the markers from the prompt and the answer, nor A's tenant id, client id, label or request id, except what D8 allows. With `forward`, the captured traffic may hold the server name. **The same search in region A finds them**, which shows the search works.
   - (c) A token of region B, and a token signed with B's key that claims region A, are refused in A.
   - (d) Region B stopped entirely: A serves on, also a priced request that needs a new grant. Separately, the global ledger stopped: both regions serve priced requests until their grants run out (ADR 0019).
+
+  **As built:** `tests/integration/residency.test.ts` proves (b): `tests/support/capture.py` records all traffic between the stack's processes, and what is recorded is assigned to a region by port. What a region's Redis is sent is in that recording. Metrics hold no such names in either region, so for them the search has no counterpart in region A. The local stack's region A closes and B passes on, so (a)'s refusal is tested from A's edge. (c) is in `regions.test.ts`; (d) is in `ledger.test.ts`, with the new drill `scripts/region-b.sh`.
+
 - [ ] **Step 2:** Load on the test machine (needs the owner's go-ahead): with and without the edge, and passed on by the wrong edge. Results in `docs/results/m9-baseline.md`.
 - [ ] **Step 3:** Gate table; changelog; README; the owner releases `v0.9.0`.
 

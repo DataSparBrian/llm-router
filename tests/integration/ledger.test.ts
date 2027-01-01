@@ -2,12 +2,15 @@
 // scripts/stack-up.sh and the containers in deploy/local/compose.yaml. Every test gives a tenant of
 // its own a budget (its tokens are signed with the dev key), so runs never share spend. The drills
 // break the ledgers with scripts/ledger.sh; afterAll repairs whatever is left broken.
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { LEDGER_TEST_TENANTS } from "../../scripts/gen-keys.ts";
 import { importHmacKey, parseAssertionKey } from "../../packages/auth/src/assertion.ts";
 import { signedJson } from "../../packages/auth/src/signed-request.ts";
 import {
+  ROOT,
   ROUTER,
   ROUTER_B,
   devKeys,
@@ -274,21 +277,42 @@ describe("ledger failure drills", () => {
     expect((await send(ROUTER, a)).status).toBe(200);
   }, 90_000);
 
-  it("the global ledger stopped: a region serves from its lease until it needs more", async () => {
+  it("the global ledger stopped: both regions serve from their leases until they need more", async () => {
     // 100,000 a month: the first grant is 5% of it, 5,000, enough for about 28 requests.
-    const { a } = await tenantWith(["100000", "stop"]);
-    expect((await send(ROUTER, a)).status).toBe(200);
+    const { a, b } = await tenantWith(["100000", "stop"]);
+    const regions = [
+      [ROUTER, a],
+      [ROUTER_B, b],
+    ] as const;
+    for (const [base, token] of regions) expect((await send(base, token)).status).toBe(200);
     ledgerDrill("stop", "ledger-global");
     try {
-      const sent = await untilRefused(ROUTER, a, 60);
-      expect(sent.filter((s) => s.status === 200).length).toBeGreaterThan(3);
-      expect(sent.at(-1)).toMatchObject({ status: 503, reason: "BUDGET_UNAVAILABLE" });
+      for (const [base, token] of regions) {
+        const sent = await untilRefused(base, token, 60);
+        expect(sent.filter((s) => s.status === 200).length).toBeGreaterThan(3);
+        expect(sent.at(-1)).toMatchObject({ status: 503, reason: "BUDGET_UNAVAILABLE" });
+      }
     } finally {
       ledgerDrill("start", "ledger-global");
     }
     await sleep(BREAKER_OPEN_MS);
-    expect(await servedAgain(ROUTER, a)).toBe(true);
+    for (const [base, token] of regions) expect(await servedAgain(base, token)).toBe(true);
   }, 90_000);
+
+  it("region B stopped entirely: region A serves on, also a request that needs a new grant", async () => {
+    const regionB = (action: "stop" | "start") =>
+      execFileSync(join(ROOT, "scripts/region-b.sh"), [action], { cwd: ROOT, stdio: "pipe" });
+    const { tenant, a, b } = await tenantWith(["100000", "stop"]);
+    regionB("stop");
+    try {
+      await expect(fetch(`${ROUTER_B}/healthz`)).rejects.toThrow();
+      expect((await send(ROUTER, a)).status).toBe(200);
+      expect(spend(tenant, "global").grantedMicro).toBeGreaterThan(0);
+    } finally {
+      regionB("start");
+    }
+    expect(await servedAgain(ROUTER_B, b)).toBe(true);
+  }, 180_000);
 
   it("a settle that never arrives is charged in full by the sweep; a late settle corrects it", async () => {
     const { tenant } = await tenantWith(["100000000", "stop"]);
