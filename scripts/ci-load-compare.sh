@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # For a CI runner too slow for the load check's fixed target: is this commit slower than its base?
-# Builds the base commit's router and starts it beside this one, both fresh, with the same settings
-# and the same stack behind them. Loads them in turn, three times, and compares the medians
-# (scripts/ci-load-median.ts compare). Exits 1 if this commit is slower than allowed, or if the
-# base cannot be built or run with this commit's config and stack.
+# Builds the base commit's router and starts it beside this one, both fresh, with the same stack
+# behind them. The base gets its own dev config, with this stack's keys and clients, so the check
+# also works when a change alters the config format. Loads them in turn, three times, and compares
+# the medians (scripts/ci-load-median.ts compare). Exits 1 if this commit is slower than allowed,
+# or if the base cannot be built or run with this commit's stack.
 #   scripts/ci-load-compare.sh [base commit]   default HEAD^: on a pull request's merge commit, and
 #                                              on a squash merge, that is main before the change
 set -euo pipefail
@@ -19,11 +20,23 @@ UNREACHABLE_MS=600000 # as in ci-load.sh: only errors fail a run
 echo "== building the base router, $(git rev-parse --short "$base_commit")"
 git worktree remove --force "$base_dir" 2>/dev/null || true
 git worktree add --detach "$base_dir" "$base_commit"
-config="$PWD/$STACK_DIR/config.yaml"
-(cd "$base_dir" && npm ci && node scripts/gen-config.ts "$config" &&
-  npm run build --workspace apps/router) >"$STACK_DIR/logs/base-build.log" 2>&1 || {
+# In the base commit's directory: the base's own dev config, for this stack.
+write_base_config() {
+  node --input-type=module -e '
+    import { readFileSync, writeFileSync } from "node:fs";
+    const [base, stack] = process.argv.slice(1);
+    const read = (file) => JSON.parse(readFileSync(`${stack}/keys/${file}.json`, "utf8"));
+    const { stackConfig } = await import(`${base}/scripts/gen-keys.ts`);
+    const example = readFileSync(`${base}/config/example.yaml`, "utf8");
+    const config = stackConfig(example, read("clients"), [read("signing").publicJwk]);
+    writeFileSync(`${stack}/base-config.yaml`, config);
+  ' "$PWD" "$stack"
+}
+stack="$PWD/$STACK_DIR"
+(cd "$base_dir" && npm ci && write_base_config &&
+  node scripts/gen-config.ts "$stack/base-config.yaml" && npm run build --workspace apps/router) >"$STACK_DIR/logs/base-build.log" 2>&1 || {
   tail -20 "$STACK_DIR/logs/base-build.log" >&2
-  echo "the base router does not build with this commit's config; nothing to compare with" >&2
+  echo "the base router does not build; nothing to compare with" >&2
   exit 1
 }
 
