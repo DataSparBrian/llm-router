@@ -1,18 +1,20 @@
 # M9: residency — implementation plan
 
-Status: draft, waiting for the owner's decisions D1 to D6.
+Status: draft, waiting for the owner's decisions D1 to D6. Revised 2027-01-01 after an independent review, which changed the recommendations for D1 and D6.
 
 For implementers: work task by task, in order; each step is a checkbox. Do not start a task until the previous one is merged. The Global constraints below and those of the M1 to M8 plans apply to every task.
 
-**Goal:** a tenant's prompts and answers can be read only in the tenant's own region, because the keys that open them exist only there. A connection that arrives in the wrong region is passed on still encrypted, or refused. (Residency: the rule that data stays in a region.)
+**Goal:** a tenant's prompts and answers can be read only in the tenant's own region, because the keys that open them exist only there. A connection that arrives in the wrong region is refused, or passed on still encrypted. (Residency: the rule that data stays in a region.)
 
-**Architecture:** each region gets an edge in front of its router: Envoy, which the local stack already runs for Redis and PostgreSQL. The edge reads the region from the unencrypted server name at the start of a TLS connection. For its own region it holds the certificate key and decrypts; for another region it has no key and passes the bytes on. Behind the edge every region has its own router, gateway, ledger, quota store, issuer, secrets and logs. Only the global budget ledger is shared, and it sees amounts, not text.
+**Where the goal ends:** at the provider. The gateway has to send the prompt to a model in plain text. M9 makes sure a region only uses providers declared for that region; what the provider does with the text is its contract, not this router.
+
+**Architecture:** each region gets an edge in front of its router: Envoy, which the local stack already runs for Redis and PostgreSQL. The edge reads the region from the unencrypted server name at the start of a TLS connection. For its own region it holds the certificate key and decrypts; for another region it has no key, and closes the connection or passes the bytes on. Behind the edge every region has its own router, gateway, ledger, quota store, issuer, secrets and logs. Only the global budget ledger is shared. It belongs to no region, and it sees tenant ids and amounts, not text.
 
 ```mermaid
 flowchart LR
-  C[client] -->|TLS, name in region A| EB[edge B<br/>no key for A]
-  EB -->|same bytes, still encrypted| EA[edge A<br/>key for A]
-  C -->|TLS, name in region A| EA
+  C[client] -->|TLS, name in region A| EA[edge A<br/>key for A]
+  C -.->|same name, sent to B by mistake| EB[edge B<br/>no key for A]
+  EB -.->|closed, or the same bytes passed on| EA
   subgraph A [region A]
     EA --> RA[router A] --> GA[gateway A]
     IA[issuer A]
@@ -21,17 +23,17 @@ flowchart LR
     EB --> RB[router B] --> GB[gateway B]
     IB[issuer B]
   end
-  RA -.->|amounts only| L[global ledger]
-  RB -.->|amounts only| L
+  RA -.->|amounts| LA[ledger A] -.->|amounts| L[global ledger<br/>in no region]
+  RB -.->|amounts| LB[ledger B] -.->|amounts| L
 ```
 
-**Tech stack:** as M8. One new container image if D6 is (a): OpenBao.
+**Tech stack:** as M8. No new image or package, unless D6 is (b).
 
 **Spec:** `docs/roadmap.md` (M9 row and the seven gates); ADRs 0004, 0005, 0009, 0014, 0015, 0017 and 0019. Task 1 records D1 to D6 in new ADRs.
 
 ## What is there today
 
-Tokens carry a region and a router refuses those of another region. Calls between services are signed for one region. Each region has its own ledger. Missing: TLS and hostnames; the local stack's two regions share the quota store, the issuer, the signing-key cache, the PostgreSQL server and the telemetry collector; every build of the router holds the settings of all tenants; and every secret is an environment variable, also the issuer's signing key, which ADR 0005 wants in a key management service.
+Tokens carry a region and a router refuses those of another region. Calls between services are signed for one region. Each region has its own ledger. Missing: TLS and hostnames; the local stack's two regions share the quota store, the issuer, the signing-key cache, the PostgreSQL server, the collector, the trace store and the mock provider; **they also share every key that signs calls between services**, so a router taken over in region B could sign a call that region A's gateway accepts; the global ledger believes the region named in the request; every build of the router holds the settings of all tenants; and every secret is an environment variable, also the issuer's signing key, which ADR 0005 wants in a key management service.
 
 ## What was checked first
 
@@ -51,24 +53,27 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
 | # | Decision | Rule | Owner |
 |---|---|---|---|
-| D1 | A connection arrives in the wrong region | **Recommended (a): pass it on still encrypted, and send the answer back the same way.** The client works wherever its DNS sends it, and the passing edge sees only the server name, sizes and times. This settles the return path that ADR 0004 left open: an edge that passes bytes on has no other way back. The encrypted bytes do travel through the other region. (b) Close the connection: nothing passes through, but a DNS mistake becomes an outage. Under (a), a region can still be set to close instead. | **owner** |
-| D2 | Hostnames | **Recommended (a): `<label>.<region>.<domain>`, such as `t-7f3a.region-a.example.com`.** One wildcard certificate per region, and an edge needs no list of tenants to know where a name belongs. The label is set per tenant and need not reveal who it is. A tenant that may use two regions has a name in each. Cost: moving a tenant changes its address. (b) `<label>.<domain>` without the region: addresses never change, but every edge needs the full list, and each tenant its own certificate. | **owner** |
+| D1 | A connection arrives in the wrong region | **Recommended (a): close it, and let a region be set to pass connections on instead.** With D2 (a) a name leads only to its own region, so a wrong arrival is always a DNS mistake, and it should be seen, not hidden. Cost: such a mistake is an outage until it is corrected. (b) The other way round: pass it on by default. The client notices nothing, but the other region sees the server name, the client's address, sizes and times, and its edge relays traffic for anyone. In both, both ways are built and tested, and a passed-on answer returns the way it came, still encrypted: the return path ADR 0004 left open. | **owner** |
+| D2 | Hostnames | **Recommended (a): `<label>.<region>.<domain>`, such as `t-7f3a.region-a.example.com`.** One wildcard certificate per region, and an edge needs no list of tenants. The label is random and must not reveal the tenant, because the network can read it. A tenant that may use two regions has a name in each. `auth` is reserved for the region's issuer. Cost: moving a tenant changes its address, and clients have that address in their settings, so this is the hardest choice to undo. (b) `<label>.<domain>`: addresses never change, but every edge needs the full list, and each tenant its own certificate. (c) `<region>.<domain>`, with the tenant known only from its token: the simplest, and nothing about the tenant is visible, but it gives up ADR 0004's hostname per tenant. | **owner** |
 | D3 | Encrypted Client Hello, which hides the server name from the network | **Recommended (a): leave it out and say so in a new ADR**, because ADR 0004 names it. Residency does not depend on it: without it a listener on the network learns the label and the region, not the content. Look again when Envoy supports it. (b) Use NGINX as the edge: a second proxy product to run, for the hidden name. | **owner** |
-| D4 | Where services get their secrets | **Recommended (a): read once, when a service starts, from a directory of files, one file per secret**, which the start script hands to Spin. Every secret store and platform can fill such a directory, so the choice of store stays with the operator. Changing a secret needs a restart; the two-key windows we already have cover that. (b) Spin's own store support: ruled out by the measurement above. | **owner** |
+| D4 | Where services get their secrets | **Recommended (a): read once, when a service starts, from a directory of files, one file per secret**, which the start script hands to Spin. Every secret store and platform can fill such a directory, so the choice of store stays with the operator. Changing a secret needs a restart. Signing keys have a two-key window for that; the database passwords, the quota store's password and the provider keys do not, so changing those refuses some requests for a moment. (b) Spin's own store support: ruled out by the measurement above. | **owner** |
 | D5 | One issuer or one per region | **Recommended (a): one per region, each with its own signing key.** Routers trust only their own region's keys, so a stolen key of region B cannot make a token for region A. Cost: a client that uses two regions fetches a token in each. (b) One central issuer, as today: simpler, but one key opens every region. | **owner** |
-| D6 | Where the issuer's signing key lives | **Recommended (a): in a key management service that signs without giving the key out**, as ADR 0005 decided. The local stack and CI use OpenBao (a **new third-party image**, needs your approval; the current release is 2.7.4); adapters for cloud services can follow. Costs one call per new token, none per request, and no new tokens while the service is down. (b) Keep the key as a secret file from D4, and supersede that part of ADR 0005: nothing new to run, but whoever reads the issuer's memory or files has the key. | **owner** |
+| D6 | Where the issuer's signing key lives | ADR 0005 wants it in a key management service that signs without giving the key out. **Recommended (a): do that in a plan of its own after M9, and until then keep the key as a secret file from D4**, recorded in ADR 0032. A stolen signing key lets someone call as a tenant of that region; it opens no prompt or answer. So it matters, but residency does not depend on it. (b) Do it in M9, with OpenBao in the local stack and CI: a **new third-party image**, a service that must be up to issue tokens, and its own access token to protect. | **owner** |
 | D7 | Requests are never tried again in another region | A tier's provider belongs to the region's own config. If a region is down, its tenants are down there; a tenant that may use two regions can call the other name itself. Anything else would break residency exactly when nobody is looking. | implementer |
-| D8 | What may cross regions | Encrypted connections (D1), and the ledger's grants: region, tenant id, month, amounts. Nothing else. The passing edge logs the target region, sizes and duration, not the server name. | implementer |
-| D9 | Name checks in the router | The `Host` name must belong to this region and to the token's tenant; otherwise 421 `MISDIRECTED_REQUEST`, before the quota is touched. `/healthz` is exempt. | implementer |
+| D8 | What may cross regions | Connections that are passed on (D1), and the ledger's grants: region, tenant id, month, amounts. Nothing else. An edge that closes or passes on a connection logs the target region, sizes and duration, not the server name or the client's address. Each region has its own collector and trace store. | implementer |
+| D9 | Name checks in the router | First the region: a `Host` name outside this region is 421 `MISDIRECTED_REQUEST`. The label is compared only after the token is accepted, so nobody can find out labels by trying; a mismatch is also 421. Both come before the quota. `/healthz` is exempt. | implementer |
 | D10 | Early data (ADR 0009) | The edge does not accept it. The router also refuses a request with an `Early-Data: 1` header with 425, in case another proxy stands in front. | implementer |
-| D11 | Config per region | A build holds only the tenants and clients of its region. Today, every router holds all tenants' detector words, which can be confidential themselves. | implementer |
+| D11 | Config per region | A build holds only the tenants and clients of its region. Today, every router holds all tenants' detector words, which can be confidential themselves. The domain is a Spin variable, as ADR 0014 wants for hostnames; only the random labels are in the config. | implementer |
+| D12 | Providers belong to a region | Each gateway tier and the classifier's model server declare their region, and a build for another region is refused. This is a declaration by the operator; no test can show where a provider really runs. | implementer |
+| D13 | Keys between services | Every key that signs a call between services exists per region. The global ledger takes the region from the key that signed the call, not from the request. | implementer |
 
 ## Global constraints
 
 - Added p95 at 1 KiB stays within ADR 0029's 40 ms priced and 25 ms free, **measured through the edge** on open connections. The time to open a connection is measured and reported without a target.
 - Certificates and keys for tests are made at run time; none is in the repository.
 - No region's process has an address, key or password of another region, except the edge's address of the other edge and the regional ledgers' address and key for the global ledger.
-- No new image or package besides the one in D6.
+- No new image or package, unless D6 is (b).
+- An answer may stream for as long as the router allows (600 s). Envoy's own limit is [15 s for a whole response](https://www.envoyproxy.io/docs/envoy/latest/faq/configuration/timeouts), so the edge has to raise it.
 
 ## Review focus
 
@@ -82,54 +87,60 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
 ### Task 1: Contracts, config, ADRs
 
-**Files:** `packages/contracts/src/{config,codes}.ts`, `packages/contracts/openapi/router.yaml`, `config/example.yaml`, `scripts/gen-config.ts`, `docs/adr/0031-*.md` (edge, hostnames, return path), `0032-*.md` (secrets and signing keys).
-**Produces:** `regions` in the config (name, domain, `wrong_region: forward | close`); `host_label` and `regions` per tenant; codes `MISDIRECTED_REQUEST` (421) and `EARLY_DATA_REFUSED` (425); `npm run gen:config -- --region <name>`.
+**Files:** `packages/contracts/src/{config,codes}.ts`, `packages/contracts/openapi/router.yaml`, `config/example.yaml`, `scripts/gen-config.ts`, `docs/adr/0031-*.md` (edge, hostnames, return path, where the goal ends), `0032-*.md` (secrets and signing keys).
+**Produces:** `regions` in the config (name, `wrong_region: close | forward`); `host_label` and `regions` per tenant; `region` per gateway tier and for the classifier's model; codes `MISDIRECTED_REQUEST` (421) and `EARLY_DATA_REFUSED` (425); `npm run gen:config -- --region <name>`.
 
-- [ ] **Step 1:** Failing tests: a label used twice, a label that is not one DNS label, a tenant in an unknown region and a client in a region its tenant does not have are all refused. A build for region A contains no tenant, client or detector that is only in B.
-- [ ] **Step 2:** Implement; write the ADRs; note in ADRs 0004, 0005 and 0015 what the new ones supersede.
+- [ ] **Step 1:** Failing tests. Refused: a label used twice, a label that is not one DNS label, the label `auth`, a label that contains the tenant's id, a tenant in an unknown region, a client whose tenant has no label in the client's region, a tier or model of another region. A build for region A contains no tenant, client or detector that is only in B.
+- [ ] **Step 2:** Implement; write the ADRs; note in ADRs 0004, 0005, 0014 and 0015 what the new ones supersede.
 
 ### Task 2: Name and early-data checks in the router
 
-**Files:** `apps/router/src/{host,handler}.ts`.
-**Produces:** `checkHost(host: string | null, region: RegionNames): { tenant: string } | undefined`.
+**Files:** `apps/router/src/{host,handler}.ts`, `tests/integration/stack.ts`, the load scripts.
+**Produces:** `regionLabel(host: string | null, regionDomain: string): string | undefined`, the label if the name belongs to this region.
 
-- [ ] **Step 1:** Failing tests: Review focus 1 and 2; another tenant's label with a valid token is 421 and uses no quota; `Early-Data: 1` is 425; the log has the reason and not the name.
-- [ ] **Step 2:** Implement.
+- [ ] **Step 1:** Find out how the router sees the name under Spin, and whether another header can change it. Write the answer into this plan.
+- [ ] **Step 2:** Failing tests: Review focus 1 and 2; an unknown label without a token is 401, not 421; another tenant's label with a valid token is 421 and uses no quota; `Early-Data: 1` is 425; the log has the reason and not the name.
+- [ ] **Step 3:** Implement. Existing tests and load scripts call the router by address; they now send a valid name. The check has no off switch.
 
 ### Task 3: The edge
 
 **Files:** `scripts/gen-edge.ts`, `deploy/local/compose.yaml`, `scripts/gen-keys.ts` (test authority and certificates), `tests/edge/`.
 
-- [ ] **Step 1:** Failing tests against two real edges: own region decrypted; other region passed on, and the client sees the other region's certificate; `wrong_region: close`, an unknown region and plain HTTP closed; no early data offered; Review focus 3 to 5; a streamed answer arrives piece by piece.
-- [ ] **Step 2:** Implement, with limits on connections and on the time a connection may take to start.
+- [ ] **Step 1:** Failing tests against two real edges: own region decrypted; other region closed; with `forward`, passed on, and the client sees the other region's certificate; an unknown region and plain HTTP closed; `auth` reaches the region's issuer; early data refused, tested on the wire because Envoy has no setting for it; the router logs the request id the client sent; Review focus 3 to 5; an answer that streams for more than 15 s arrives whole and piece by piece.
+- [ ] **Step 2:** Implement, with limits on connections and on the time a connection may take to start. Passed-on connections arrive at a separate port that only decrypts or closes, so nothing can circle.
 
-### Task 4: Two separate regions in the local stack
+### Task 4: Secrets from files
 
-**Files:** `scripts/{stack-up,stack-env,ledger}.sh`, `deploy/local/`, `apps/issuer`.
+**Files:** `scripts/with-secrets.sh`, `scripts/{stack-up,stack-env,ledger,issuer}.sh`, `docs/runbooks/local.md`.
+
+- [ ] **Step 1:** Failing tests: a missing, empty or world-readable secret file stops the start and names the file, never the value; no secret appears in a process's arguments or in the restart files under `.stack/run`, where they are today.
+- [ ] **Step 2:** Implement, with one directory per region; runbook: how to fill it from a secret store, and for each secret, whether changing it refuses requests and for how long.
+
+### Task 5: Keys and builds per region
+
+**Files:** `scripts/gen-keys.ts`, `scripts/stack-up.sh`, `apps/*/build.js`, `apps/*/spin.toml`, `apps/ledger/src/{global,handler,settings}.ts`.
+
+- [ ] **Step 1:** Failing tests: gateway A refuses a call signed with region B's keys that names region A, and so do the classifier and the ledger; the global ledger refuses a grant for A signed with B's key; A's and B's secret directories have no value in common.
+- [ ] **Step 2:** Implement, with an issuer per region and a build per region.
+
+### Task 6: Stores and telemetry per region
+
+**Files:** `deploy/local/`, `scripts/{stack-up,stack-env,ledger}.sh`.
 
 - [ ] **Step 1:** Failing test: region B's processes, by their settings and files, hold nothing of region A beyond the Global constraints.
-- [ ] **Step 2:** Give each region its own quota store, PostgreSQL server, issuer and keys, key cache and collector. The load scripts keep using region A.
-
-### Task 5: Secrets from files
-
-**Files:** `scripts/with-secrets.sh`, `scripts/stack-up.sh`, `docs/runbooks/local.md`.
-
-- [ ] **Step 1:** Failing tests: a missing, empty or world-readable secret file stops the start and names the file, never the value; no secret appears in a process's arguments.
-- [ ] **Step 2:** Implement; runbook: how to fill the directory from a secret store, and how to change each secret without refusing requests.
-
-### Task 6: The issuer signs through a key service (only if D6 is (a))
-
-**Files:** `apps/issuer/src/{signer,handler}.ts`, `apps/issuer/spin.toml`, `deploy/local/compose.yaml`.
-**Produces:** `type TokenSigner = { kid: string; sign(bytes: Uint8Array): Promise<Uint8Array> }`, with a local-key and a transit version.
-
-- [ ] **Step 1:** Failing tests: a token signed by the service verifies in the router; service down, slow or refusing gives 503 and no token; the issuer checks each signature against the public key before it sends the token; the key cannot be exported.
-- [ ] **Step 2:** Implement; rotation in the runbook.
+- [ ] **Step 2:** Give each region its own quota store, PostgreSQL server, key cache, collector, trace store and mock provider. The global ledger gets a place and a PostgreSQL server of its own, in no region. The load scripts keep using region A.
 
 ### Task 7: Exit proof, load, gates, release
 
-- [ ] **Step 1: Exit proof**, end to end: (a) a request for region A sent to edge B is answered by A; a marker in the prompt and one in the answer appear in no log, trace, metric, store or captured traffic of region B; (b) with `close` the same request is refused; (c) a token of region B, and a token signed with B's key that claims region A, are refused in A; (d) region B stopped entirely: A serves on.
-- [ ] **Step 2:** Load on the test machine (needs the owner's go-ahead): with and without the edge, and through the wrong edge. Results in `docs/results/m9-baseline.md`.
+- [ ] **Step 1: Exit proof**, end to end:
+  - (a) A request for region A sent to edge B is refused; with `forward`, A answers it.
+  - (b) After (a) and after normal traffic in A, region B's logs, traces, metrics, stores and captured traffic hold neither the markers from the prompt and the answer, nor A's tenant id, client id, label or request id, except what D8 allows. With `forward`, the captured traffic may hold the server name. **The same search in region A finds them**, which shows the search works.
+  - (c) A token of region B, and a token signed with B's key that claims region A, are refused in A.
+  - (d) Region B stopped entirely: A serves on, also a priced request that needs a new grant. Separately, the global ledger stopped: both regions serve priced requests until their grants run out (ADR 0019).
+- [ ] **Step 2:** Load on the test machine (needs the owner's go-ahead): with and without the edge, and passed on by the wrong edge. Results in `docs/results/m9-baseline.md`.
 - [ ] **Step 3:** Gate table; changelog; README; the owner releases `v0.9.0`.
+
+If D6 is (b), a task for the key service comes before Task 7. The issuer's access must then allow signing and reading the public key only: OpenBao lets whoever may change a key's settings [make it exportable](https://openbao.org/docs/api/secret/transit/).
 
 ## Gate check for M9
 
@@ -137,12 +148,12 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 |---|---|
 | Contract | The new codes in the OpenAPI file, with contract tests; ADRs 0031 and 0032 |
 | SLO under load | Task 7, against ADR 0029's targets, through the edge |
-| Failure mode proven | Tasks 3 and 7: other region down, key service down, slow clients |
-| Observability | Metrics per edge: connections decrypted, passed on and closed; 421 and 425 by reason; one collector per region |
+| Failure mode proven | Tasks 3 and 7: other region down, global ledger down, slow clients |
+| Observability | Metrics per edge: connections decrypted, passed on and closed; 421 and 425 by reason; one collector and trace store per region |
 | Tests in CI | Tasks 1 to 7 |
-| Least privilege | Task 4's test; secrets from files; the signing key never leaves its service (D6 (a)) |
+| Least privilege | Tasks 4 to 6: secrets from files, no key shared between regions |
 | Versioned deploy, runbook | Runbooks for certificates, secrets and a region that is down; breaking config changes in the changelog |
 
 ## Not in this milestone
 
-Real DNS and public certificates; cloud deployments; a shared address for all regions; adapters for cloud key services; hiding which region a client talks to; legal questions about what counts as leaving a region.
+The issuer's key in a key management service (D6 (a)); real DNS and public certificates; cloud deployments; a shared address for all regions; hiding which region a client talks to; legal questions about what counts as leaving a region.
