@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { importHmacKey, signAssertion } from "@llm-router/auth/assertion";
 import { signToken } from "@llm-router/auth/jws";
 import { parseRouterConfig } from "@llm-router/contracts";
 import { routerFetch } from "../support/router-fetch.ts";
@@ -15,6 +16,7 @@ const local = (port: string) => `http://127.0.0.1:${port}`;
 export const ROOT = resolve(import.meta.dirname, "../..");
 export const MOCK = local(env("MOCK_PORT", "8090"));
 export const GATEWAY = local(env("GATEWAY_PORT", "3001"));
+export const GATEWAY_PROVIDER = local(env("GATEWAY_PROVIDER_PORT", "3016"));
 export const ROUTER = local(env("ROUTER_PORT", "3000"));
 export const ROUTER_NO_GATEWAY = local(env("ROUTER_NO_GATEWAY_PORT", "3002"));
 export const ROUTER_NO_COLLECTOR = local(env("ROUTER_NO_COLLECTOR_PORT", "3003"));
@@ -265,4 +267,28 @@ export async function requestsByModel(): Promise<Record<string, number>> {
     by_model: Record<string, number>;
   };
   return stats.by_model;
+}
+
+// Headers of a call to region-a's gateway, signed as its routers sign.
+export async function gatewayHeaders(
+  path: string,
+  body: string,
+  requestId: string,
+): Promise<Record<string, string>> {
+  const keys = devKeys("region-a/assertion.json") as Record<string, string>;
+  const [kid, key] = Object.entries(keys)[0] ?? ["", ""];
+  const claims = {
+    method: "POST",
+    pathAndQuery: path,
+    requestId,
+    audience: process.env.GATEWAY_AUDIENCE ?? "llm-router-gateway",
+    region: process.env.REGION ?? "region-a",
+    bodySha256: createHash("sha256").update(body).digest("base64url"),
+  };
+  const hmac = await importHmacKey(new Uint8Array(Buffer.from(key, "base64url")), "sign");
+  return {
+    "content-type": "application/json",
+    "x-request-id": requestId,
+    "x-llm-router-assertion": await signAssertion(claims, kid, hmac, Math.floor(Date.now() / 1000)),
+  };
 }
