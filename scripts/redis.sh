@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Breaks and repairs the local quota store (deploy/local/compose.yaml), for failure drills.
+# Breaks and repairs region-a's quota store (deploy/local/compose.yaml), for failure drills.
 #   scripts/redis.sh stop | start           Redis stopped (the proxy cannot reach it)
 #   scripts/redis.sh pause | resume         Redis frozen: connections open, nothing answers
 #   scripts/redis.sh black-hole | restore   Redis cut off the network: no route, no address
@@ -13,14 +13,15 @@ cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
 
 compose=(docker compose -f deploy/local/compose.yaml)
-proxy_dir="$STACK_DIR/proxy"
+proxy_dir="$STACK_DIR/proxy/region-a"
+passwords="$PWD/$STACK_DIR/keys/region-a/quota.json"
 
 container() { "${compose[@]}" ps -aq "$1"; }
 
 # The router's own path: through the proxy, with the router's proxy password.
 probe() {
   local password
-  password="$(node -p 'require(process.argv[1]).proxy' "$PWD/$STACK_DIR/keys/quota.json")"
+  password="$(node -p 'require(process.argv[1]).proxy' "$passwords")"
   REDISCLI_AUTH="$password" "${compose[@]}" exec -T -e REDISCLI_AUTH redis \
     redis-cli --no-auth-warning -h proxy -p 6380 EVAL "return 1" 1 q:probe 2>/dev/null
 }
@@ -70,7 +71,7 @@ case "${1:-}" in
     done
     ;;
   right-password)
-    set_proxy_password "$(node -p 'require(process.argv[1]).proxy' "$PWD/$STACK_DIR/keys/quota.json")"
+    set_proxy_password "$(node -p 'require(process.argv[1]).proxy' "$passwords")"
     wait_ready
     ;;
   repair)
@@ -85,7 +86,7 @@ case "${1:-}" in
       fi
       rm -f "$STACK_DIR/redis-network"
     fi
-    expected="$(node -p 'require(process.argv[1]).proxy' "$PWD/$STACK_DIR/keys/quota.json")"
+    expected="$(node -p 'require(process.argv[1]).proxy' "$passwords")"
     [[ "$(cat "$proxy_dir/proxy-password")" == "$expected" ]] || set_proxy_password "$expected"
     wait_ready
     ;;

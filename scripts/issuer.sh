@@ -63,12 +63,15 @@ start() {
     echo "usage: $0 start [current|next] [publish-next]" >&2 && exit 2
   fi
   stop
-  mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids"
-  scripts/with-secrets.sh "$secrets" signing_key -- env \
-    SPIN_VARIABLE_SIGNING_KID="$(json_field "$file" kid)" \
-    SPIN_VARIABLE_NEXT_PUBLIC_KEY="$next_public" \
-    spin up --from "$BUILD_DIR/$region/apps/issuer" --listen "127.0.0.1:$port" \
-    >>"$log" 2>&1 &
+  mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids" "$STACK_DIR/run"
+  local command=(
+    scripts/with-secrets.sh "$secrets" signing_key -- env
+    SPIN_VARIABLE_SIGNING_KID="$(json_field "$file" kid)"
+    SPIN_VARIABLE_NEXT_PUBLIC_KEY="$next_public"
+    spin up --from "$BUILD_DIR/$region/apps/issuer" --listen "127.0.0.1:$port"
+  )
+  printf '%q ' "${command[@]}" >"$STACK_DIR/run/$name.cmd" # as stack-up.sh does for the others
+  "${command[@]}" >>"$log" 2>&1 &
   echo $! >"$pidfile"
   for _ in $(seq 1 300); do
     if curl --silent --fail --output /dev/null "$health"; then

@@ -9,15 +9,26 @@ export const ROOT = resolve(import.meta.dirname, "../..");
 const COMPOSE = join(ROOT, "deploy", "local", "compose.yaml");
 
 export const DATABASES = {
-  global: { database: "ledger_global", role: "ledger_global_app" },
-  regionA: { database: "ledger_region_a", role: "ledger_region_a_app" },
-  regionB: { database: "ledger_region_b", role: "ledger_region_b_app" },
+  global: {
+    server: "postgres-global",
+    database: "ledger_global",
+    role: "ledger_global_app",
+  },
+  regionA: { server: "postgres", database: "ledger_region_a", role: "ledger_region_a_app" },
+  regionB: { server: "postgres-b", database: "ledger_region_b", role: "ledger_region_b_app" },
 } as const;
 export type Ledger = keyof typeof DATABASES;
 
 export function ledgerPasswords(): Record<string, string> {
   const file = join(ROOT, process.env.STACK_DIR ?? ".stack", "keys", "ledger-db.json");
   return JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
+}
+
+// The container of a database: each ledger has a PostgreSQL server of its own.
+function serverOf(database: string): string {
+  const ledger = Object.values(DATABASES).find((one) => one.database === database);
+  if (ledger === undefined) throw new Error(`no ledger database ${database}`);
+  return ledger.server;
 }
 
 export type PsqlResult = { output: string; status: number | null };
@@ -32,8 +43,8 @@ function compose(args: readonly string[], input: string, env: Record<string, str
   return { output: `${result.stdout}${result.stderr}`.trim(), status: result.status };
 }
 
-export function acceptsTcp(): boolean {
-  return compose(["exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"], "").status === 0;
+export function acceptsTcp(server: string): boolean {
+  return compose(["exec", "-T", server, "pg_isready", "-h", "127.0.0.1"], "").status === 0;
 }
 
 // Superuser over the container's socket: setup and inspection only.
@@ -42,7 +53,7 @@ export function asSuperuser(database: string, sql: string): PsqlResult {
     [
       "exec",
       "-T",
-      "postgres",
+      serverOf(database),
       "psql",
       "-X",
       "-qAt",
@@ -65,7 +76,7 @@ export function asRole(role: string, database: string, sql: string, password?: s
       "-T",
       "-e",
       "PGPASSWORD",
-      "postgres",
+      serverOf(database),
       "psql",
       "-X",
       "-qAt",
@@ -88,12 +99,9 @@ export function asLedger(ledger: Ledger, sql: string): PsqlResult {
   return asRole(role, database, sql);
 }
 
-// Recreates the three databases from the SQL in the working tree (deploy/local/postgres-reset.sh).
-export function resetDatabases(): PsqlResult {
-  return compose(
-    ["exec", "-T", "postgres", "bash", "/docker-entrypoint-initdb.d/10-ledger.sh"],
-    "",
-  );
+// Recreates a server's ledger database from the SQL in the working tree (deploy/local/postgres-reset.sh).
+export function resetDatabase(server: string): PsqlResult {
+  return compose(["exec", "-T", server, "bash", "/docker-entrypoint-initdb.d/10-ledger.sh"], "");
 }
 
 // Rows of a superuser query, each split on psql's unaligned separator. Throws on an error, so a
@@ -120,7 +128,7 @@ export function pgbench(
     [
       "exec",
       "-T",
-      "postgres",
+      serverOf(database),
       "sh",
       "-c",
       `f=$(mktemp) && cat > "$f" && pgbench -n -U postgres -d "$1" -c "$2" -j "$2" -t "$3" -f "$f"; s=$?; rm -f "$f"; exit $s`,

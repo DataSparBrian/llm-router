@@ -1,4 +1,4 @@
-// Helpers for tests against the local quota store (deploy/local/compose.yaml: redis and proxy).
+// Helpers for tests against region-a's quota store (deploy/local/compose.yaml: redis and proxy).
 // Commands run with redis-cli inside the redis container, so the tests need no Redis client
 // package. Passwords travel in the REDISCLI_AUTH environment variable, never in arguments.
 import { spawnSync } from "node:child_process";
@@ -13,8 +13,10 @@ export const PROXY_ADMIN = `http://127.0.0.1:${env("QUOTA_PROXY_ADMIN_PORT", "99
 
 export type QuotaPasswords = { proxy: string; redisRouter: string; redisAdmin: string };
 
-export function quotaPasswords(): QuotaPasswords {
-  const file = join(ROOT, env("STACK_DIR", ".stack"), "keys", "quota.json");
+export type Region = "region-a" | "region-b";
+
+export function quotaPasswords(region: Region = "region-a"): QuotaPasswords {
+  const file = join(ROOT, env("STACK_DIR", ".stack"), "keys", region, "quota.json");
   return JSON.parse(readFileSync(file, "utf8")) as QuotaPasswords;
 }
 
@@ -49,7 +51,11 @@ export type Target =
   | { via: "redis"; user: string; password: string }
   | { via: "redis-anonymous" };
 
-export function cli(target: Target, args: readonly string[]): CliResult {
+export function cli(
+  target: Target,
+  args: readonly string[],
+  region: Region = "region-a",
+): CliResult {
   const connection =
     target.via === "proxy"
       ? ["-h", "proxy", "-p", "6380"]
@@ -66,7 +72,7 @@ export function cli(target: Target, args: readonly string[]): CliResult {
       "exec",
       "-T",
       ...(password === undefined ? [] : ["-e", "REDISCLI_AUTH"]),
-      "redis",
+      region === "region-b" ? "redis-b" : "redis",
       "redis-cli",
       "--no-auth-warning",
       ...connection,
@@ -86,5 +92,5 @@ export const viaProxy = (args: readonly string[]): CliResult =>
   cli({ via: "proxy", password: quotaPasswords().proxy }, args);
 
 // Operator view: straight to Redis as the admin user (setup and inspection only).
-export const asAdmin = (args: readonly string[]): CliResult =>
-  cli({ via: "redis", user: "admin", password: quotaPasswords().redisAdmin }, args);
+export const asAdmin = (args: readonly string[], region: Region = "region-a"): CliResult =>
+  cli({ via: "redis", user: "admin", password: quotaPasswords(region).redisAdmin }, args, region);

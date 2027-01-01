@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Breaks and repairs the budget ledgers of the local stack, for failure drills (M4 plan, Task 6).
-#   scripts/ledger.sh pg-stop | pg-start      PostgreSQL stopped (its proxy is still up)
+#   scripts/ledger.sh pg-stop | pg-start      region-a's PostgreSQL stopped (its proxy is up)
 #   scripts/ledger.sh pg-pause | pg-resume    PostgreSQL frozen: connections open, nothing answers
 #   scripts/ledger.sh stop <ledger> | start <ledger>
 #                                             one ledger process stopped: ledger-a, ledger-b or

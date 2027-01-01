@@ -133,8 +133,10 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
 **Files:** `deploy/local/`, `scripts/{stack-up,stack-env,ledger}.sh`.
 
-- [ ] **Step 1:** Failing test: region B's processes, by their settings and files, hold nothing of region A beyond the Global constraints.
-- [ ] **Step 2:** Give each region its own quota store, PostgreSQL server, key cache, collector, trace store and mock provider. The global ledger gets a place and a PostgreSQL server of its own, in no region. The load scripts keep using region A.
+- [x] **Step 1:** Failing test: region B's processes, by their settings and files, hold nothing of region A beyond the Global constraints.
+- [x] **Step 2:** Give each region its own quota store, PostgreSQL server, key cache, collector, trace store and mock provider. The global ledger gets a place and a PostgreSQL server of its own, in no region. The load scripts keep using region A.
+
+**As built:** the three places are three Docker networks in one `compose.yaml`. Each container has the plain name in its own network, so the Envoy and Collector configurations did not change. The global ledger also has a collector and a trace store of its own: its part of a request's trace is no longer shown with the region's, but under the same trace id in its own Jaeger. The key cache became per region in Task 5.
 
 ### Task 7: Exit proof, load, gates, release
 
