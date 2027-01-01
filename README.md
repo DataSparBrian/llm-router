@@ -2,7 +2,7 @@
 
 An enterprise LLM routing platform: one endpoint, compatible with a documented subset of the OpenAI chat-completions API, in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
 
-Status: M8 (output check) complete. A client fetches a short-lived token from the issuer; the edge router checks it, admits or refuses the request by the tenant's rate limits and the site's load, in the lane the token entitles it to, and screens the text with the tenant's own detectors. It then picks one tier from those the data class allows, by the tenant's policy, tier health and capacity, keeping a session on its tier; reserves the worst-case cost against the tenant's monthly budget; and streams the request through the provider gateway, which speaks the OpenAI-compatible or the Claude protocol, to the model and back, settling the actual cost before the response ends. On the way back, credentials of known formats are removed from the answer. If a provider fails before the answer starts, the request is tried again there or on another allowed tier; an idempotency key keeps a repeated request from buying a second answer. Every decision is logged with what happened to each tier, and all of it is traced across the apps and counted in Prometheus metrics. Next: residency (M9). See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
+Status: M9 (residency) complete. Each region has its own edge, services, keys and logs, and only the tenant's own region can decrypt its requests; a connection for another region is closed, or passed on still encrypted. A client fetches a short-lived token from its region's issuer; the router checks it, admits or refuses the request by the tenant's rate limits and the site's load, in the lane the token entitles it to, and screens the text with the tenant's own detectors. It then picks one tier from those the data class allows, by the tenant's policy, tier health and capacity, keeping a session on its tier; reserves the worst-case cost against the tenant's monthly budget; and streams the request through the provider gateway, which speaks the OpenAI-compatible or the Claude protocol, to the model and back, settling the actual cost before the response ends. On the way back, credentials of known formats are removed from the answer. If a provider fails before the answer starts, the request is tried again there or on another allowed tier; an idempotency key keeps a repeated request from buying a second answer. Every decision is logged with what happened to each tier, and all of it is traced across the apps and counted in Prometheus metrics. Next: hardening and showcase (M10). See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
 
 ## What it does
 
@@ -21,7 +21,7 @@ Phases before Decide only remove options. Decide ranks what is left and picks on
 ## Design principles
 
 - Residency is a physical fact: traffic is decrypted only in the tenant's authorized region.
-- Tokens are issued centrally and verified locally; signed, short-lived, minimal claims.
+- Tokens are issued by the region's own issuer and verified locally; signed, short-lived, minimal claims.
 - Restricted data fails closed.
 - Budgets reserve the worst case before a call and settle the actual cost after.
 - Retries happen only before the first token reaches the client.
