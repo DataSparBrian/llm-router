@@ -285,6 +285,24 @@ describe("two routers", () => {
     ]);
     expect(answers.map(({ status }) => status)).toEqual(answers.map(() => 200));
   });
+
+  // None is ready, so the edge also picks the stopped one, and prefers it: it has no open requests.
+  it("one router stopped, the other busy and not ready: every request finds it", async () => {
+    stack.routers["region-b"][1].ready = false;
+    await settle();
+    const statuses: number[] = [];
+    for (let round = 0; round < 5; round += 1) {
+      const open = many("/held", 4); // for 2 s
+      await new Promise((done) => setTimeout(done, 300));
+      for (let wave = 0; wave < 10; wave += 1) {
+        for (const { status } of await many("/found", 12)) statuses.push(status);
+      }
+      for (const { status } of await open) statuses.push(status);
+    }
+    expect(statuses.filter((status) => status !== 200)).toEqual([]);
+    stack.routers["region-b"][1].ready = true;
+    await settle();
+  }, 60_000);
 });
 
 // M10 plan D5: what the edge answers itself looks like the router's own refusals.
