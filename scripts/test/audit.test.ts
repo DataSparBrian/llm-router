@@ -49,6 +49,8 @@ function good(): Evidence {
       requestId,
       ...(reason === undefined ? {} : { reason }),
     })),
+    unsettled: [],
+    failedAttempts: [],
     settled: client.map(({ requestId, tenant }) => ({
       requestId,
       tenant,
@@ -235,10 +237,56 @@ test("after a crash: what it cut off is allowed, the same in another request is 
   };
   cutOff(10);
   expect(auditFindings(evidence)).toEqual([]);
+  evidence.finals.push({
+    requestId: "first-mix-t-10",
+    reason: "GATEWAY_UNAVAILABLE",
+    byEdge: true,
+  });
+  expect(auditFindings(evidence)).toEqual([]);
   cutOff(20);
   const found = auditFindings(evidence).join("\n");
   expect(found).toContain("answers: MIX-t-20 was cut off");
   expect(found).toContain("logs: first-mix-t-20 has 0 final lines");
   expect(found).toContain("money: tenant-0 settled");
   expect(found).not.toContain("t-10");
+});
+
+test("a settle that failed may be missing or unlogged; in another request it is a finding", () => {
+  const evidence = good();
+  const lose = (n: number) => {
+    evidence.settled = evidence.settled.filter((l) => l.requestId !== `first-mix-t-${String(n)}`);
+  };
+  evidence.unsettled = ["first-mix-t-10"];
+  lose(10);
+  expect(auditFindings(evidence)).toEqual([]);
+  lose(20);
+  expect(auditFindings(evidence).join("\n")).toContain("money: MIX-t-20 used");
+});
+
+test("a stopped region: only what was sent there meanwhile may have no answer and no line", () => {
+  const evidence = good();
+  evidence.unreachable = { region: "region-b", from: 9_000, to: 20_000 };
+  const loseAnswer = (n: number) => {
+    change(evidence.client, n, { ending: "cut", status: 0 });
+    evidence.finals = evidence.finals.filter((l) => l.requestId !== `first-mix-t-${String(n)}`);
+  };
+  loseAnswer(14); // region B, at second 14
+  expect(auditFindings(evidence)).toEqual([]);
+  loseAnswer(15); // region A
+  loseAnswer(39); // region B, long after
+  const found = auditFindings(evidence).join("\n");
+  expect(found).toContain("logs: first-mix-t-15 has 0 final lines");
+  expect(found).toContain("logs: first-mix-t-39 has 0 final lines");
+  expect(found).not.toContain("t-14");
+});
+
+test("a failed call that the provider finished all the same is no second purchase", () => {
+  const evidence = good();
+  const answer = evidence.provider[10];
+  if (answer === undefined) throw new Error("no record");
+  evidence.provider.push({ ...answer, model: "other-model", outputTokens: 500 });
+  evidence.failedAttempts = ["first-mix-t-10"];
+  expect(auditFindings(evidence)).toEqual([]);
+  evidence.failedAttempts = [];
+  expect(auditFindings(evidence)).toEqual(["answers: MIX-t-10 was bought 2 times"]);
 });

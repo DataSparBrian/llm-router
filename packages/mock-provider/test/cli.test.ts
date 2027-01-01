@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
@@ -29,4 +32,10 @@ test("the CLI rejects a non-numeric time scale", async () => {
   const { code, output } = await run(["--port", "0", "--time-scale", "x"]);
   expect(code).not.toBe(0);
   expect(output).toMatch(/invalid/);
+});
+
+test("the CLI leaves its record in a file when it is stopped", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "mock-")), "record.json");
+  await run(["--port", "0", "--keep-record", file]);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([]);
 });

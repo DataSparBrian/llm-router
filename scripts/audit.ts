@@ -1,9 +1,12 @@
 // Checks the promises of scripts/audit-checks.ts after a run of the load mix on the local stack, and
 // prints one line per broken one. Exits 1 if there is any.
-//   node scripts/audit.ts --record <file> --since <time> [--crashed <app> --at <time>]
+//   node scripts/audit.ts --record <file> --since <time> [--after-fault]
+//     [--crashed <app> --at <time>] [--unreachable <region> --from <time> --to <time>]
 // --record: the client's record, from tests/load/mix.k6.js. Times are ISO 8601.
-// --crashed: an app that was killed on purpose at that time. What it had open may be cut off and
-// unlogged, and the audit first waits until its places and reservations have run out.
+// --after-fault: a part was broken during the run, so the audit first waits until what stayed open has
+// run out. Without it, only for a moment, or it would not see that something stays open.
+// --crashed: an app that was killed on purpose at that time: what it had open may be cut off and
+// unlogged. --unreachable: the same for what was sent to a region while it was stopped.
 // Run it through scripts/mix.sh, which sets the stack's ports and sizes.
 import { execFileSync } from "node:child_process";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
@@ -161,6 +164,8 @@ async function fromLogs(since: string) {
   const leaks = createLeaks();
   const finals: FinalLine[] = [];
   const settled: SettledLine[] = [];
+  const unsettled = new Set<string>();
+  const failedAttempts: string[] = [];
   const granted = new Set<string>();
   for (const region of regions) {
     const { routers, services, containers, ledger, database } = REGIONS[region];
@@ -175,6 +180,8 @@ async function fromLogs(since: string) {
           const { tenant, tier, costMicro } = line as unknown as SettledLine;
           settled.push({ requestId, tenant, tier, costMicro });
         }
+        if (line.event === "attempt_failed") failedAttempts.push(requestId);
+        if (line.event === "ledger_unavailable") unsettled.add(requestId);
         if (line.event === "request_completed" || line.event === "request_failed") {
           finals.push({ requestId, reason: String(line.reason) });
         }
@@ -188,7 +195,11 @@ async function fromLogs(since: string) {
         if (!container.startsWith("edge-")) continue;
         for (const entry of logEntries([line])) {
           if (entry.event !== "edge_failure") continue;
-          finals.push({ requestId: String(entry.request_id), reason: String(entry.reason) });
+          finals.push({
+            requestId: String(entry.request_id),
+            reason: String(entry.reason),
+            byEdge: true,
+          });
         }
       }
     }
@@ -200,13 +211,24 @@ async function fromLogs(since: string) {
     }
     for (const key of redis(region, "--scan")) leaks.check(region, `${region}'s quota store`, key);
   }
-  return { finals, settled, grantedInRun: [...granted], leaks: leaks.all() };
+  return {
+    finals,
+    settled,
+    unsettled: [...unsettled],
+    failedAttempts,
+    grantedInRun: [...granted],
+    leaks: leaks.all(),
+  };
 }
 
 async function providerRecords(): Promise<MockRecord[]> {
   const perTier = ["SMALL", "LARGE", "FRONTIER", "ECONOMY"].map((t) => port(`PROVIDER_${t}_PORT`));
   const ports = process.env.STACK_MIX ? perTier : [port("MOCK_PORT")];
-  const records: MockRecord[] = [];
+  // What a provider kept before a drill stopped it (--keep-record).
+  const records = ["small", "large", "frontier", "economy", "b"].flatMap((name) => {
+    const file = join(STACK_DIR, "mix", `mock-${name}.json`);
+    return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as MockRecord[]) : [];
+  });
   for (const one of [...ports, port("MOCK_B_PORT")]) {
     const response = await fetch(`http://127.0.0.1:${one}/__control/record`);
     records.push(...((await response.json()) as MockRecord[]));
@@ -231,10 +253,14 @@ const { values } = parseArgs({
     since: { type: "string" },
     crashed: { type: "string" },
     at: { type: "string" },
+    unreachable: { type: "string" },
+    from: { type: "string" },
+    to: { type: "string" },
+    "after-fault": { type: "boolean", default: false },
   },
 });
 if (values.record === undefined || values.since === undefined) {
-  console.error("usage: audit.ts --record <file> --since <time> [--crashed <app> --at <time>]");
+  console.error("usage: audit.ts --record <file> --since <time> [...], see the top of this file");
   process.exit(2);
 }
 if ((values.crashed === undefined) !== (values.at === undefined)) {
@@ -243,9 +269,16 @@ if ((values.crashed === undefined) !== (values.at === undefined)) {
 }
 const since = new Date(values.since).toISOString();
 const crashedAt = values.at === undefined ? undefined : Date.parse(values.at);
+const { unreachable: region, from, to } = values;
+const all = [region, from, to];
+if (all.some((value) => value === undefined) && all.some((value) => value !== undefined)) {
+  console.error("--unreachable, --from and --to go together");
+  process.exit(2);
+}
+const disturbed = values["after-fault"] || crashedAt !== undefined || region !== undefined;
 
 const holdMs = Number(port("STREAM_HOLD_MS"));
-await untilSettled(since, crashedAt === undefined ? 15_000 : holdMs + 60_000 + 45_000);
+await untilSettled(since, disturbed ? holdMs + 60_000 + 45_000 : 15_000);
 // Envoy writes its log about every 10 s.
 await new Promise((done) => setTimeout(done, 11_000));
 
@@ -270,6 +303,9 @@ const evidence: Evidence = {
   allowances: allowances(),
   openSlots: openSlots(),
   ...(crashedAt === undefined ? {} : { crashedAt }),
+  ...(region === undefined
+    ? {}
+    : { unreachable: { region, from: Date.parse(from ?? ""), to: Date.parse(to ?? "") } }),
 };
 const noToken = client.filter((c) => c.noToken === true).length;
 const findings = auditFindings(evidence);

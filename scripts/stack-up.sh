@@ -31,7 +31,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
 
-mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids" "$STACK_DIR/run"
+mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids" "$STACK_DIR/run" "$STACK_DIR/mix"
 # Spin sends traces, logs and metrics to the Collector, which forwards traces to Jaeger.
 otlp="http://127.0.0.1:${OTLP_PORT}"
 otlp_b="http://127.0.0.1:${OTLP_B_PORT}"
@@ -172,7 +172,8 @@ issuer_b="http://127.0.0.1:$ISSUER_B_PORT"
 rm -f "$STACK_DIR"/*-auth-keys.db "$STACK_DIR"/*-breaker.db
 
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
-start mock-b node packages/mock-provider/src/cli.ts --port "$MOCK_B_PORT"
+start mock-b node packages/mock-provider/src/cli.ts --port "$MOCK_B_PORT" \
+  --keep-record "$STACK_DIR/mix/mock-b.json"
 : >"$STACK_DIR/logs/issuer.log"
 : >"$STACK_DIR/logs/issuer-b.log"
 scripts/issuer.sh start current
@@ -202,7 +203,8 @@ if [[ -n "$STACK_MIX" ]]; then
   # One per tier, so that one can fail alone and each keeps its own record (M10 plan, Task 3).
   for provider in small:"$PROVIDER_SMALL_PORT" large:"$PROVIDER_LARGE_PORT" \
     frontier:"$PROVIDER_FRONTIER_PORT" economy:"$PROVIDER_ECONOMY_PORT"; do
-    start "mock-${provider%%:*}" node packages/mock-provider/src/cli.ts --port "${provider##*:}"
+    start "mock-${provider%%:*}" node packages/mock-provider/src/cli.ts --port "${provider##*:}" \
+      --keep-record "$STACK_DIR/mix/mock-${provider%%:*}.json"
   done
   start_gateway gateway "$GATEWAY_PORT" "$REGION" "$otlp" "${providers[@]}"
 else
