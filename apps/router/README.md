@@ -24,6 +24,7 @@ flowchart LR
 | `retry_window_ms` | 15000 | A failed call may be followed by another only this long after the request arrived (ADR 0026) |
 | `issuer_origin` | required | `scheme://host:port` of the token issuer (https, or http to the same machine) |
 | `region` | required | This router's region; tokens for another region are refused, and it is signed into each gateway request |
+| `host_domain` | required | Hostnames served here are `<host_label>.<region>.<host_domain>` (ADR 0031), such as `example.com`, lower case. Another region's name, or a label that is not the token's tenant's, is 421 `MISDIRECTED_REQUEST` |
 | `key_cache_fresh_s` | 300 | Use the cached issuer keys without refreshing for this long (ADR 0017) |
 | `key_cache_stale_s` | 86400 | Keep verifying with cached keys this long if the issuer is unreachable; after that, 503 |
 | `assertion_key` | required, secret | HMAC key (base64url, at least 32 bytes) that signs each gateway request (ADR 0016) |

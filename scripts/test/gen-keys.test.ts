@@ -13,6 +13,7 @@ import {
   ledgerKeys,
   redisAcl,
   signingKey,
+  LEDGER_TEST_TENANTS,
   devHostLabel,
   stackConfig,
 } from "../gen-keys.ts";
@@ -25,7 +26,9 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
   const text = stackConfig(example, secrets);
   expect(text).not.toContain("secret-a");
   const issuer = parseIssuerConfig(text);
-  expect(Object.keys(issuer.clients)).toEqual([
+  const ledgerTests = new Set(LEDGER_TEST_TENANTS);
+  const ids = Object.keys(issuer.clients).filter((id) => !ledgerTests.has(id));
+  expect(ids).toEqual([
     "dev-client-a",
     "dev-client-b",
     "dev-client-std",
@@ -43,7 +46,7 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
     "dev-client-load-free",
     "dev-client-load-down",
   ]);
-  expect(Object.keys(issuer.clients)).toEqual(Object.keys(CLIENTS));
+  expect(ids).toEqual(Object.keys(CLIENTS));
   expect(issuer.clients["dev-client-b"]).toMatchObject({
     region: "region-b",
     secret_sha256: createHash("sha256").update("secret-b").digest("hex"),
@@ -67,7 +70,9 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
   const text = stackConfig(example, {});
   const issuer = parseIssuerConfig(text);
   const scopes = Object.fromEntries(
-    Object.entries(issuer.clients).map(([id, client]) => [id, client.scopes.join(" ")]),
+    Object.entries(issuer.clients)
+      .filter(([id]) => Object.hasOwn(CLIENTS, id))
+      .map(([id, client]) => [id, client.scopes.join(" ")]),
   );
   expect(scopes).toEqual({
     "dev-client-a": "chat lane:priority",
@@ -92,6 +97,7 @@ test("dev clients hold the lane scopes the quota tests need, and the burst tenan
   // Every dev tenant is there, because each needs a hostname (ADR 0031).
   const clientTenants = Object.values(issuer.clients).map((client) => client.tenant);
   expect(Object.keys(tenants).sort()).toEqual([...new Set(clientTenants)].sort());
+  expect(tenants["ledger-test-01"]?.regions).toEqual(["region-a", "region-b"]);
   expect(tenants["dev-tenant-b"]?.regions).toEqual(["region-b"]);
   expect(tenants["dev-tenant-b"]?.host_label).toBe(devHostLabel("dev-tenant-b"));
   expect(tenants).toMatchObject({

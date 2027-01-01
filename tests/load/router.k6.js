@@ -22,6 +22,8 @@
 // -e PROMPT_BYTES=<n> sends a prompt of n bytes of ordinary prose instead of "load test" (M5: the
 // router scans it). The summary also prints the time to the end of the answer (http_req_duration),
 // which the model check can delay (ADR 0022).
+// -e TARGET_HOST=<name> is the hostname to ask for, which must be the client's tenant's (ADR 0031);
+// scripts/dev-host.ts prints it. The mock ignores it.
 // -e IDEMPOTENCY=1 gives every request an idempotency key of its own (M7, ADR 0028).
 import http from "k6/http";
 import encoding from "k6/encoding";
@@ -89,6 +91,7 @@ export function setup() {
   const headers = {
     "content-type": "application/json",
     authorization: `Bearer ${response.json("access_token")}`,
+    ...(__ENV.TARGET_HOST ? { Host: __ENV.TARGET_HOST } : {}),
   };
   // One request before the run, so the router has fetched the issuer's keys before load starts,
   // as the runbook says to do after a deploy. Without it, requests that arrive while the first

@@ -77,6 +77,13 @@ export function devHostLabel(tenant: string): string {
   return `t-${createHash("sha256").update(tenant).digest("hex").slice(0, 12)}`;
 }
 
+// Tenants for the budget tests, each used once and served in both regions. The tests sign their own
+// tokens, so each has a client only because gen-config wants one, with a secret nobody has.
+export const LEDGER_TEST_TENANTS = Array.from(
+  { length: 40 },
+  (_, i) => `ledger-test-${String(i + 1).padStart(2, "0")}`,
+);
+
 // Every tenant of CLIENTS with its label and regions, and the settings it has, if any.
 function withHosts(settings: Record<string, TenantSettings>): Record<string, TenantSettings> {
   const tenants: Record<string, TenantSettings> = {};
@@ -86,6 +93,9 @@ function withHosts(settings: Record<string, TenantSettings>): Record<string, Ten
       regions: [region],
       ...settings[tenant],
     };
+  }
+  for (const tenant of LEDGER_TEST_TENANTS) {
+    tenants[tenant] = { host_label: devHostLabel(tenant), regions: ["region-a", "region-b"] };
   }
   return tenants;
 }
@@ -280,6 +290,10 @@ export function stackConfig(
       scopes: [...client.scopes],
       region: client.region,
     };
+  }
+  for (const tenant of LEDGER_TEST_TENANTS) {
+    const secret_sha256 = randomBytes(32).toString("hex");
+    clients[tenant] = { secret_sha256, tenant, scopes: ["chat"], region: "region-a" };
   }
   document.setIn(["issuer", "clients"], clients);
   const tenants: Record<string, TenantSettings> = {

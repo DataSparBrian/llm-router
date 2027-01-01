@@ -21,6 +21,7 @@ import {
   readLog,
   token,
 } from "./stack.ts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 const REMOVED = "[credential removed]";
 // Every sample on its own line, after its format's name.
@@ -69,7 +70,7 @@ const PROVIDERS = [
 
 async function ask(client: string, stream: boolean): Promise<Answer> {
   const content = `${PROMPT_MARKER}\n\`\`\`x\`\`\``;
-  const response = await fetch(`${ROUTER_DECIDE}/v1/chat/completions`, {
+  const response = await routerFetch(`${ROUTER_DECIDE}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

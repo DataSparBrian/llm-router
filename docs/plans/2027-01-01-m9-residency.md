@@ -96,11 +96,11 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 ### Task 2: Name and early-data checks in the router
 
 **Files:** `apps/router/src/{host,handler}.ts`, `tests/integration/stack.ts`, the load scripts.
-**Produces:** `regionLabel(host: string | null, regionDomain: string): string | undefined`, the label if the name belongs to this region.
+**Produces:** `regionLabel(url: string, regionDomain: string): string | undefined`, the label if the name belongs to this region.
 
-- [ ] **Step 1:** Find out how the router sees the name under Spin, and whether another header can change it. Write the answer into this plan.
-- [ ] **Step 2:** Failing tests: Review focus 1 and 2; an unknown label without a token is 401, not 421; another tenant's label with a valid token is 421 and uses no quota; `Early-Data: 1` is 425; the log has the reason and not the name.
-- [ ] **Step 3:** Implement. Existing tests and load scripts call the router by address; they now send a valid name. The check has no off switch.
+- [x] **Step 1:** Find out how the router sees the name under Spin, and whether another header can change it. **Answer (Spin 4.3.1):** only in `request.url`, which holds the `Host` header (HTTP/1.1) or the `:authority` (HTTP/2); `headers.get("host")` is null. `X-Forwarded-Host`, `Forwarded` and a `spin-full-url` sent by the client do not change it, but a client can add to the `spin-full-url` header itself, so the router does not read that. With two `Host` headers, Spin uses the first. A trailing dot stays and is refused.
+- [x] **Step 2:** Failing tests: Review focus 1 and 2; an unknown label without a token is 401, not 421; another tenant's label with a valid token is 421 and uses no quota; `Early-Data: 1` is 425; the log has the reason and not the name.
+- [x] **Step 3:** Implement. Existing tests and load scripts call the router by address; they now send a valid name. The check has no off switch.
 
 ### Task 3: The edge
 

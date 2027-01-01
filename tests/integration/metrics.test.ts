@@ -11,11 +11,12 @@ import {
   metricValue,
   requestToken,
 } from "./stack.ts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 const RATE_LIMITED = { event: "request_failed", reason: "RATE_LIMITED", job: "llm-router-edge" };
 
 async function burstRequest(token: string): Promise<number> {
-  const response = await fetch(`${ROUTER}/v1/chat/completions`, {
+  const response = await routerFetch(`${ROUTER}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }] }),
@@ -61,7 +62,7 @@ describe("M5 metrics", () => {
       event: "model_flagged",
     });
     // The mock's decision endpoint answers yes to every check for text with this marker.
-    const response = await fetch(`${ROUTER}/v1/chat/completions`, {
+    const response = await routerFetch(`${ROUTER}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify({
@@ -105,7 +106,7 @@ describe("M6 metrics", () => {
       await metricValue("llm_router_tier_outcomes_total", outcomes),
     ];
     const before = await counts();
-    const response = await fetch(`${ROUTER_DECIDE}/v1/chat/completions`, {
+    const response = await routerFetch(`${ROUTER_DECIDE}/v1/chat/completions`, {
       method: "POST",
       headers: {
         "content-type": "application/json",

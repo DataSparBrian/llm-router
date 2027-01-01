@@ -24,7 +24,7 @@ issuer=(-e ISSUER_URL="http://127.0.0.1:$ISSUER_PORT")
 credentials() { # client id -> k6 arguments
   local secret
   secret="$(node -p "require('./$STACK_DIR/keys/clients.json')['$1']")"
-  echo "-e CLIENT_ID=$1 -e CLIENT_SECRET=$secret"
+  echo "-e CLIENT_ID=$1 -e CLIENT_SECRET=$secret -e TARGET_HOST=$(node scripts/dev-host.ts "$1")"
 }
 read -r -a load <<<"$(credentials dev-client-load)"
 read -r -a burst <<<"$(credentials dev-client-burst)"

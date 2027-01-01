@@ -101,6 +101,7 @@ start_router() {
   start "$name" env \
     SPIN_VARIABLE_ISSUER_ORIGIN="$issuer_origin" \
     SPIN_VARIABLE_REGION="$region" \
+    SPIN_VARIABLE_HOST_DOMAIN="$HOST_DOMAIN" \
     SPIN_VARIABLE_ASSERTION_KID="$assertion_kid" \
     SPIN_VARIABLE_ASSERTION_KEY="$assertion_key" \
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \

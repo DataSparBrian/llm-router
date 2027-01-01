@@ -4,6 +4,7 @@
 // break the ledgers with scripts/ledger.sh; afterAll repairs whatever is left broken.
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
+import { LEDGER_TEST_TENANTS } from "../../scripts/gen-keys.ts";
 import { importHmacKey, parseAssertionKey } from "../../packages/auth/src/assertion.ts";
 import { signedJson } from "../../packages/auth/src/signed-request.ts";
 import {
@@ -19,6 +20,7 @@ import {
   signingKeyFile,
   warmKeys,
 } from "./stack.ts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 afterAll(() => {
   ledgerDrill("repair");
@@ -46,9 +48,24 @@ type Spend = {
 const spend = (tenant: string, ledger: "global" | "region-a" | "region-b") =>
   ledgerAdmin("spend", tenant, ledger) as unknown as Spend;
 
-// A fresh tenant with a budget, and a token for it in each region.
+// A configured tenant that no test has used: every test that takes one makes its ledger grant money.
+function unusedTenant(): string {
+  const unused = LEDGER_TEST_TENANTS.find(
+    (tenant) => !taken.has(tenant) && spend(tenant, "global").grantedMicro === 0,
+  );
+  if (unused === undefined) {
+    throw new Error(
+      "every ledger test tenant is used: remove the containers (docker compose down) and start again",
+    );
+  }
+  taken.add(unused);
+  return unused;
+}
+const taken = new Set<string>();
+
+// An unused tenant with a budget, and a token for it in each region.
 async function tenantWith(budget: string[]) {
-  const tenant = `m4-${randomUUID().slice(0, 13)}`;
+  const tenant = unusedTenant();
   ledgerAdmin("budget", tenant, ...budget);
   const signer = signingKeyFile("signing.json");
   return {
@@ -62,7 +79,7 @@ type Sent = { status: number; reason: string | null; tier: string | null; ms: nu
 
 async function send(base: string, token: string, stream = true): Promise<Sent> {
   const started = Date.now();
-  const response = await fetch(`${base}/v1/chat/completions`, {
+  const response = await routerFetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({

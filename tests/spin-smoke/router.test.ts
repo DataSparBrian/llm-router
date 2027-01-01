@@ -16,6 +16,7 @@ import {
   startSpinApp,
   type SpinApp,
 } from "./spin.ts";
+import { HOST_DOMAIN, routerFetch, tenantHost } from "../support/router-fetch.ts";
 
 const PROMPT_MARKER = "SECRET-PROMPT-7f3a";
 const REQUEST_ID = "router-smoke-0001";
@@ -43,6 +44,7 @@ beforeAll(async () => {
   ledger = await startFakeLedger();
   classifier = await startFakeClassifier();
   const routerVariables = {
+    host_domain: HOST_DOMAIN,
     ...classifierVariables(classifier.url),
     gateway_origin: gateway.url,
     issuer_origin: issuer.url,
@@ -92,7 +94,7 @@ const chat = (
   url = router.url,
   headers: Record<string, string> = {},
 ) =>
-  fetch(`${url}/v1/chat/completions`, {
+  routerFetch(`${url}/v1/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -187,11 +189,14 @@ describe("router in front of the gateway under Spin", () => {
 
   it("refuses a missing or forged token before calling the gateway", async () => {
     const before = await chatRequests();
-    const none = await fetch(`${router.url}/v1/chat/completions`, { method: "POST", body: "{}" });
+    const none = await routerFetch(`${router.url}/v1/chat/completions`, {
+      method: "POST",
+      body: "{}",
+    });
     expect(none.status).toBe(401);
     expect(none.headers.get("x-llm-router-reason")).toBe("AUTH_REQUIRED");
     const [h, p] = token.split(".");
-    const forged = await fetch(`${router.url}/v1/chat/completions`, {
+    const forged = await routerFetch(`${router.url}/v1/chat/completions`, {
       method: "POST",
       headers: { authorization: `Bearer ${h ?? ""}.${p ?? ""}.${"A".repeat(86)}` },
       body: "{}",
@@ -199,6 +204,32 @@ describe("router in front of the gateway under Spin", () => {
     expect(forged.status).toBe(401);
     expect(forged.headers.get("x-llm-router-reason")).toBe("TOKEN_INVALID");
     expect(await chatRequests()).toBe(before);
+  });
+
+  // ADR 0031, in the real runtime: the name comes from the Host header and nothing else can change it.
+  it("answers only on its own region's hostname and the token's tenant's label", async () => {
+    const before = await chatRequests();
+    const send = async (host: string, headers: Record<string, string> = {}) => {
+      const response = await routerFetch(`${router.url}/v1/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, ...headers },
+        body: JSON.stringify({ messages: [{ role: "user", content: PROMPT_MARKER }] }),
+        host,
+      });
+      await response.text();
+      return `${String(response.status)} ${response.headers.get("x-llm-router-reason") ?? ""}`;
+    };
+    const own = tenantHost("dev-tenant-a");
+    const otherRegion = tenantHost("dev-tenant-a", "region-b");
+    for (const host of [otherRegion, tenantHost("dev-tenant-std"), `${own}.`, "localhost"]) {
+      expect(await send(host), host).toBe("421 MISDIRECTED_REQUEST");
+    }
+    const claims = { "x-forwarded-host": own, forwarded: `host=${own}`, "spin-full-url": own };
+    expect(await send(otherRegion, claims)).toBe("421 MISDIRECTED_REQUEST");
+    expect(await send(own, { "early-data": "1" })).toBe("425 EARLY_DATA_REFUSED");
+    expect(await chatRequests()).toBe(before);
+    expect(await send(`${own.toUpperCase()}:8443`)).toMatch(/^200 /);
+    expect(readFileSync(router.logFile, "utf8")).not.toContain(own.split(".")[0]);
   });
 
   it("fails open with no quota store: answers in Standard, logs the outage, then opens the breaker", async () => {
@@ -273,7 +304,7 @@ describe("router in front of the gateway under Spin", () => {
       };
       if (user !== undefined) body.user = user;
       if (stop.length > 0) body.stop = stop;
-      const response = await fetch(`${router.url}/v1/chat/completions`, {
+      const response = await routerFetch(`${router.url}/v1/chat/completions`, {
         method: "POST",
         headers: {
           "content-type": "application/json",

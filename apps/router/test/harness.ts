@@ -18,7 +18,7 @@ import {
 } from "./helpers.ts";
 
 export const PROMPT = "SECRET-PROMPT-7f3a";
-export const CHAT = "http://router.test/v1/chat/completions";
+export const CHAT = "http://t-00000000000a.region-a.example.com/v1/chat/completions";
 export const SSE_OK = [
   'data: {"choices":[{"delta":{"content":"mock-0 "}}]}\n\n',
   "data: [DONE]\n\n",

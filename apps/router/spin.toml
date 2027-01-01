@@ -18,6 +18,8 @@ stream_total_timeout_ms = { default = "600000" }
 retry_window_ms = { default = "15000" }
 issuer_origin = { required = true } # scheme://host:port of the token issuer; https except loopback
 region = { required = true }        # must equal the token's region claim
+# Hostnames served here are <host_label>.<region>.<host_domain> (ADR 0031); any other is 421.
+host_domain = { required = true }   # such as example.com, lower case
 key_cache_fresh_s = { default = "300" }   # ADR 0017
 key_cache_stale_s = { default = "86400" }
 # Router-to-gateway assertion (ADR 0016): the HMAC key (base64url, at least 32 bytes) and its id,
@@ -92,6 +94,7 @@ stream_total_timeout_ms={{ stream_total_timeout_ms }}\u001f\
 retry_window_ms={{ retry_window_ms }}\u001f\
 issuer_origin={{ issuer_origin }}\u001f\
 region={{ region }}\u001f\
+host_domain={{ host_domain }}\u001f\
 key_cache_fresh_s={{ key_cache_fresh_s }}\u001f\
 key_cache_stale_s={{ key_cache_stale_s }}\u001f\
 assertion_key={{ assertion_key }}\u001f\

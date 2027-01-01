@@ -29,6 +29,7 @@ import { InvalidSetting, readMilliseconds } from "@llm-router/spin-support/setti
 import type { KeyStore } from "@llm-router/spin-support/key-store";
 import { createBreaker } from "@llm-router/spin-support/breaker";
 import { createHealth, upstreamCount } from "./health.ts";
+import { isTenantLabel, regionDomain, regionLabel } from "./host.ts";
 import { refundTokens, release, type RedisConn } from "@llm-router/quota/admit";
 import { createKeyCache, parseIssuerOrigin } from "./keys.ts";
 import { ledgerClient } from "./ledger.ts";
@@ -68,6 +69,10 @@ const TIMEOUT_VARIABLES = {
 } as const;
 const RETRY_WINDOW = { name: "retry_window_ms", fallback: 15_000 };
 
+// Set by a proxy that passes on a request it received as TLS early data (RFC 8470). The edge does not
+// accept early data, so this only matters behind another proxy.
+const EARLY_DATA = "early-data";
+
 type AuthSettings = { issuerOrigin: string; region: string; freshMs: number; staleMs: number };
 type AssertionSettings = { kid: string; raw: Uint8Array<ArrayBuffer>; audience: string };
 type QuotaSettings = {
@@ -89,6 +94,7 @@ type LedgerSettings = {
 };
 type Settings = {
   config: RouterConfig;
+  regionDomain: string; // <region>.<host_domain>, the end of every hostname served here (ADR 0031)
   gatewayOrigin: string;
   timeouts: Timeouts;
   retryWindowMs: number; // a new attempt may start only this long after the request arrived
@@ -237,6 +243,8 @@ async function loadSettings(deps: HandlerDeps): Promise<Settings | undefined> {
     const issuerOrigin = parseIssuerOrigin(deps.getVariable("issuer_origin"));
     const region = deps.getVariable("region") ?? "";
     if (issuerOrigin === undefined || !NAME.test(region)) return undefined;
+    const servedDomain = regionDomain(region, deps.getVariable("host_domain") ?? "");
+    if (servedDomain === undefined) return undefined;
     const key = parseAssertionKey(
       deps.getVariable("assertion_kid"),
       deps.getVariable("assertion_key"),
@@ -264,6 +272,7 @@ async function loadSettings(deps: HandlerDeps): Promise<Settings | undefined> {
     return {
       ...(classifier === undefined ? {} : { classifier }),
       config: deps.config,
+      regionDomain: servedDomain,
       gatewayOrigin,
       timeouts,
       retryWindowMs: read(RETRY_WINDOW),
@@ -382,8 +391,16 @@ async function handleChat(
   deps: HandlerDeps,
 ): Promise<Response> {
   deps.log.info({ ...logBase(scope), event: "request_received" });
+  // The body of a refused request is not read.
+  const refuse = async (response: Response): Promise<Response> => {
+    await request.body?.cancel().catch(() => undefined);
+    return response;
+  };
+  if (request.headers.has(EARLY_DATA)) return refuse(reject(scope, deps, "EARLY_DATA_REFUSED"));
   const settings = await loadSettings(deps);
   if (settings === undefined) return reject(scope, deps, "CONFIG_INVALID");
+  const label = regionLabel(request.url, settings.regionDomain);
+  if (label === undefined) return refuse(reject(scope, deps, "MISDIRECTED_REQUEST"));
   const { kid, raw, audience } = settings.assertion;
   const signing: AssertionSigning = {
     kid,
@@ -393,16 +410,17 @@ async function handleChat(
   };
 
   const auth = await authenticate(request, scope, deps, settings.auth);
-  if (!auth.ok) {
-    await request.body?.cancel().catch(() => undefined);
-    return auth.response;
-  }
+  if (!auth.ok) return refuse(auth.response);
   const who = {
     tenant: auth.claims.tenant,
     sub: auth.claims.sub,
     kid: auth.kid,
     jti: auth.claims.jti,
   };
+  // Only now, so that nobody without a token can find out which labels exist.
+  if (!isTenantLabel(deps.config, auth.claims.tenant, label)) {
+    return refuse(reject(scope, deps, "MISDIRECTED_REQUEST", {}, who));
+  }
 
   const received = await readChatRequest(request);
   if (typeof received === "string") return reject(scope, deps, received, {}, who);

@@ -15,6 +15,7 @@ import {
   token,
   warmKeys,
 } from "./stack.ts";
+import { routerFetch } from "../support/router-fetch.ts";
 
 afterAll(() => {
   classifierDrill("repair");
@@ -38,7 +39,7 @@ type Sent = {
 
 async function send(client: string, body: Record<string, unknown>): Promise<Sent> {
   const started = Date.now();
-  const response = await fetch(`${ROUTER}/v1/chat/completions`, {
+  const response = await routerFetch(`${ROUTER}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${await token(client)}` },
     body: JSON.stringify(body),
