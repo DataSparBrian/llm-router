@@ -53,8 +53,11 @@ processors:
           - set(log.attributes["tier_large"], log.attributes["tiers"]["large"]) where log.attributes["tiers"] != nil
           - set(log.attributes["tier_frontier"], log.attributes["tiers"]["frontier"]) where log.attributes["tiers"] != nil
           - set(log.attributes["tier_economy"], log.attributes["tiers"]["economy"]) where log.attributes["tiers"] != nil
-  # The connectors emit per-batch deltas; Prometheus needs running totals.
-  delta_to_cumulative: {}
+  # The connectors emit per-batch deltas; Prometheus needs running totals. A total is dropped after
+  # this long without a new event, here and in the prometheus exporter. Both defaults are 5 minutes,
+  # and the first events after such a gap can go uncounted, so rare refusals would be missed.
+  delta_to_cumulative:
+    max_stale: 24h
 
 connectors:
   count:
@@ -223,6 +226,7 @@ exporters:
     endpoint: http://jaeger:4318
   prometheus:
     endpoint: 0.0.0.0:8889
+    metric_expiration: 24h
 
 service:
   extensions: [health_check]
