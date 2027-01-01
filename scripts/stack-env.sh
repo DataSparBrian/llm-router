@@ -93,7 +93,7 @@ else
   : "${KEY_CACHE_FRESH_S:=2}" "${KEY_CACHE_STALE_S:=45}"
 fi
 # Bytes of memory Spin keeps for each request slot between requests, in every app started by these
-# scripts (docs/runbooks/local.md, "Memory kept between requests").
+# scripts (docs/runbooks/deploy.md, "Memory kept between requests").
 : "${SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT:=10485760}"
 export SPIN_WASMTIME_LINEAR_MEMORY_KEEP_RESIDENT
 export MOCK_PORT GATEWAY_PORT ROUTER_PORT ROUTER_2_PORT ROUTER_NO_GATEWAY_PORT ROUTER_NO_COLLECTOR_PORT \

@@ -84,16 +84,24 @@ function costOf(price: Price, { inputTokens, outputTokens }: MockRecord): number
   return Math.ceil((inputTokens * price.price_in + outputTokens * price.price_out) / 1_000_000);
 }
 
+function openDuring({ at, ms }: ClientRecord, from: number, to: number): boolean {
+  return at <= to + SPARE_MS && at + ms >= from - SPARE_MS;
+}
+
+function sentToStoppedRegion(c: ClientRecord, { unreachable }: Evidence): boolean {
+  if (unreachable?.region !== c.region) return false;
+  return openDuring(c, unreachable.from, unreachable.to);
+}
+
 // Requests that were open when a process was killed, or sent to a stopped region, and that no router
 // finished. Only these may lack a final line, be cut off, or be settled without a line.
 function lostInCrash(evidence: Evidence, finals: Map<string, FinalLine[]>): Set<string> {
-  const { client, crashedAt, unreachable } = evidence;
-  const open = client.filter(({ region, at, ms, requestId }) => {
-    const during = (from: number, to: number) => at <= to + SPARE_MS && at + ms >= from - SPARE_MS;
+  const { client, crashedAt } = evidence;
+  const open = client.filter((c) => {
     // The edge has a line of its own for an answer that stopped with its router.
-    if (finals.get(requestId)?.some(({ byEdge }) => byEdge !== true) === true) return false;
-    if (crashedAt !== undefined && during(crashedAt, crashedAt)) return true;
-    return unreachable?.region === region && during(unreachable.from, unreachable.to);
+    if (finals.get(c.requestId)?.some(({ byEdge }) => byEdge !== true) === true) return false;
+    if (crashedAt !== undefined && openDuring(c, crashedAt, crashedAt)) return true;
+    return sentToStoppedRegion(c, evidence);
   });
   return new Set(open.map(({ requestId }) => requestId));
 }
@@ -166,7 +174,9 @@ function answers(evidence: Evidence, lost: Set<string>): string[] {
     const found: string[] = [];
     const whole = (sent.get(c.id) ?? []).filter((record) => record.whole).length;
     if (c.credentialGot) found.push(`answers: ${c.id} got a credential`);
-    if (c.ending === "cut" && !lost.has(c.requestId)) {
+    // A stopped edge also cuts off an answer that its router has finished.
+    const mayBeCut = lost.has(c.requestId) || sentToStoppedRegion(c, evidence);
+    if (c.ending === "cut" && !mayBeCut) {
       found.push(`answers: ${c.id} was cut off without an error event`);
     }
     if (c.ending === "whole" && !c.repeat && whole === 0) {

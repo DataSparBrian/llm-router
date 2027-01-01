@@ -280,6 +280,15 @@ test("a stopped region: only what was sent there meanwhile may have no answer an
   expect(found).not.toContain("t-14");
 });
 
+test("an edge stopped with its region may cut off an answer that its router finished", () => {
+  const evidence = good();
+  evidence.unreachable = { region: "region-b", from: 9_000, to: 20_000 };
+  change(evidence.client, 14, { ending: "cut", status: 0 }); // region B, logged and charged
+  expect(auditFindings(evidence)).toEqual([]);
+  change(evidence.client, 15, { ending: "cut", status: 0 }); // region A
+  expect(auditFindings(evidence)).toEqual(["answers: MIX-t-15 was cut off without an error event"]);
+});
+
 test("a failed call that the provider finished all the same is no second purchase", () => {
   const evidence = good();
   const answer = evidence.provider[10];
