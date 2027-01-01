@@ -24,6 +24,9 @@
 // which the model check can delay (ADR 0022).
 // -e TARGET_HOST=<name> is the hostname to ask for, which must be the client's tenant's (ADR 0031);
 // scripts/dev-host.ts prints it. The mock ignores it.
+// -e EDGE=<address:port> sends TARGET_URL's https hostname there, a region's edge (M9, ADR 0031). Its
+// test certificate is not checked. Time to first byte leaves out the TLS handshake, which a client
+// makes once per connection; every user of the run keeps one connection.
 // -e IDEMPOTENCY=1 gives every request an idempotency key of its own (M7, ADR 0028).
 import http from "k6/http";
 import encoding from "k6/encoding";
@@ -45,6 +48,11 @@ if (Number.isFinite(base) && Number.isFinite(target)) {
   thresholds.http_req_waiting = [`p(95)<${String(base + target)}`];
 }
 
+// k6 has no URL class.
+function hostOf(text) {
+  return text.replace(/^https?:\/\//, "").replace(/[:/].*$/, "");
+}
+
 export const options = {
   scenarios: {
     streaming: {
@@ -59,6 +67,7 @@ export const options = {
     },
   },
   thresholds,
+  ...(__ENV.EDGE ? { hosts: { [hostOf(url)]: __ENV.EDGE }, insecureSkipTLSVerify: true } : {}),
   summaryTrendStats: ["med", "p(90)", "p(95)", "p(99)", "max"],
 };
 

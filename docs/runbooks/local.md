@@ -514,6 +514,8 @@ In this stack the routers reach the proxy through a port Docker publishes, which
 
 `scripts/bench-m7.sh` compares this checkout with an earlier release in turn on one stack (`OLD_DIR`, a checkout of that release): priced, free, first tier down, and with idempotency keys. Then it kills a provider under load, and freezes one, and prints how long clients waited by outcome and number of provider calls (`scripts/attempt-times.ts`). Time to first byte now ends at the first content, because the router holds the headers until then (ADR 0026).
 
+`scripts/bench-m9.sh` compares three ways into region A on one stack: straight to its router, through its own edge, and through region B's edge, which passes the connection on. The third has no target.
+
 If the first byte is about 40 ms later than the calls in the log explain, check that the router's runtime config has `connection_pooling = false` under `[outbound_http]` (`apps/router/runtime-config.toml` says why).
 
 The compiled detectors are part of the router's Wasm file, and each of these two tenants adds about 46 MB: in the control builds on the test machine the file was 114.6 MB, against 22.8 MB with both tenants cut to one detector (an earlier local check gave 20 to 25 MB per tenant). The build used for the load runs was 111.2 MB. The larger file added about 1 ms to p95 time to first byte, and the router held 759 MiB idle (`docs/results/m5-baseline.md`). Start-up time with many such tenants has not been measured.
