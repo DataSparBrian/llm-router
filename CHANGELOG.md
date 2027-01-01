@@ -23,6 +23,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 ### Fixed
 
 - With a provider refusing connections, about 1 in 50 overlapping gateway calls ended in a bare 500 without an error code, and the router then did not try another tier. The gateway now always answers 502 `UPSTREAM_ERROR`. The ledger and the classifier make their calls the same way.
+- The collector configuration (`deploy/local/otel-collector.yaml`) dropped a counter after 5 minutes without a new event, and the first events after such a gap could go uncounted. It now keeps counters for 24 hours; change your own collector likewise (`max_stale`, `metric_expiration`).
 - `npm run gen:config` times tenant patterns by processor time instead of time on the clock, so a busy machine no longer makes it refuse a fast pattern.
 
 ## [0.8.0] - 2026-12-31
