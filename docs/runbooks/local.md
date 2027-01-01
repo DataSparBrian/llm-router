@@ -451,6 +451,8 @@ Each ledger reaches its database through the Envoy proxy on its machine (`ledger
 
 Regions keep serving from the slices they already hold. A reservation that needs more than its region's slice is refused 503 `BUDGET_UNAVAILABLE`; the regional ledger logs `ledger_unavailable` for its call to the global ledger (bounded by `global_timeout_ms`, 400 ms) and asks again on the next reservation that needs more. The router logs `ledgerFailure` `grant`, and no breaker opens, so other tenants are not affected (ADR 0033). Rehearse with `scripts/ledger.sh stop ledger-global` and `start ledger-global`, or `frozen` and `near` for one that accepts connections and never answers.
 
+A short run of these refusals in the first seconds of a month, with the global ledger up, is many tenants asking for their first slice at once; clients that honour `Retry-After` are served. If it lasts, look at the processors of the ledgers' machines.
+
 If the global ledger is far from a region, check both limits: `global_timeout_ms` at least four round trips plus 50 ms, and the router's `ledger_timeout_ms` 400 ms more than that. `scripts/ledger.sh far 100` adds a round trip of 100 ms between region A's ledger and the global one; `near` removes it.
 
 ### Another region down

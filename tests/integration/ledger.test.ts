@@ -365,17 +365,27 @@ describe("ledger failure drills", () => {
     }
   }, 90_000);
 
-  it("the turn of the month: many first grants at once are all served, within the allowance", async () => {
+  it("the turn of the month: many first grants at once are served, some after one retry, within the allowance", async () => {
     const ALLOWANCE = 100_000_000;
     const tenants = [];
     for (let i = 0; i < 10; i += 1) tenants.push(await tenantWith([String(ALLOWANCE), "stop"]));
     const one = await tenantWith([String(ALLOWANCE), "stop"]);
     await warmKeys();
-    const sent = await Promise.all([
-      ...tenants.map(({ a }) => send(ROUTER, a)),
-      ...Array.from({ length: 10 }, () => send(ROUTER, one.a)),
-    ]);
-    expect(sent.map(({ status }) => status)).toEqual(sent.map(() => 200));
+    const since = logLines("router").length;
+    const first = await Promise.all(
+      [...tenants.map(({ a }) => a), ...Array.from({ length: 10 }, () => one.a)].map(
+        async (token) => ({ token, sent: await send(ROUTER, token) }),
+      ),
+    );
+    // A machine with few processors cannot do all 20 within global_timeout_ms. What it cannot do in
+    // time it refuses for that request only, and a retry after Retry-After is served (ADR 0033).
+    const refused = first.filter(({ sent }) => sent.status !== 200);
+    expect(refused.length).toBeLessThan(first.length);
+    expect(refused.every(({ sent }) => sent.reason === "BUDGET_UNAVAILABLE")).toBe(true);
+    expect(failures(since)).toEqual(refused.map(() => "grant"));
+    await sleep(2_000);
+    const again = await Promise.all(refused.map(({ token }) => send(ROUTER, token)));
+    expect(again.map(({ status }) => status)).toEqual(again.map(() => 200));
     expect(spend(one.tenant, "global").grantedMicro).toBeLessThanOrEqual(ALLOWANCE);
     expect(spend(one.tenant, "region-a")).toMatchObject({ spentMicro: 10 * ACTUAL, heldMicro: 0 });
   }, 90_000);

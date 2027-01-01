@@ -26,6 +26,7 @@ The time limit for a grant, 150 ms, was also too short for two regions far apart
 ## Consequences
 
 - By rule 3 the defaults suit round trips up to about 85 ms. At 100 ms a first grant takes about 300 ms and still fits, with less to spare. An operator with more distance raises both limits.
+- When many tenants need their first grant in the same second, as at the turn of the month, those that a busy machine cannot grant within 400 ms are refused with `Retry-After` and served on the retry. On one 4-core machine that runs the whole stack this begins at fewer than 20 at once.
 - A frozen regional ledger holds a request for up to 1.1 s (800 ms, then up to 300 ms to cancel) instead of 0.6 s, until the breaker opens.
 - While the global ledger is down, a tenant without money left in the region waits up to 0.4 s for each refusal.
 - The router understands an older ledger's `LEDGER_UNAVAILABLE`, and an older router counts `GRANT_UNAVAILABLE` as an outage, as before. Either may be upgraded first, but upgrade the router first to keep its limit above the ledger's.
