@@ -6,7 +6,8 @@ The local stack is the mock provider, the token issuer, the provider gateway and
 
 - Node.js 22.18 or later, `npm ci`.
 - Spin 4.3.1 on `PATH`. On Linux x86-64: `scripts/install-spin.sh <dir>` (checks the release's SHA-256). Elsewhere, install Spin 4.3.1 from the Spin project's releases.
-- Docker, for Jaeger.
+- Docker, for the containers. The edges use the host's network; Docker Desktop needs "Enable host networking" in its settings for that.
+- `openssl`, for the test certificates.
 
 ## Start
 
@@ -33,6 +34,7 @@ scripts/wait-ready.sh                               # waits up to 120 s, exits 1
 | region-b router, with its own gateway (3011) and ledger-b | 3010 | `.stack/logs/router-b.log`, `gateway-b.log` |
 | router at its own site (`local-decide`) with tier capacities, economy 20 and large 10 | 3014 | `.stack/logs/router-decide.log` |
 | router at its own site (`local-provider`), whose gateway (3016) has one provider per tier on 8091 to 8094; they run only during `tests/integration/provider.test.ts` | 3015 | `.stack/logs/router-provider.log` |
+| edges of region-a and region-b (HTTPS, started by `stack-up.sh`) | 8443, 8444 | `docker compose -f deploy/local/compose.yaml logs edge-a edge-b` |
 
 Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `ROUTER_DECIDE_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 45 s (production: 300 s and 86,400 s).
 
@@ -74,6 +76,32 @@ curl -sN localhost:3000/v1/chat/completions -H "Host: $ROUTER_HOST" \
 ```
 
 Expect five `data:` chunks and `data: [DONE]`, with headers `x-request-id`, `x-llm-router-tier: small` and `x-llm-router-reason: POLICY_CHEAPEST` (add `-i` to see them).
+
+## The edges
+
+Each region's edge (Envoy, ADR 0031) decrypts only names of its own region: `auth.<region>.<domain>` goes to the issuer, every other name to the router. Through region A's edge, with the `$SECRET`, `$TOKEN` and `$ROUTER_HOST` from above:
+
+```sh
+AT_EDGE_A="--cacert .stack/edge/ca.pem --connect-to ::127.0.0.1:8443"
+curl -s $AT_EDGE_A https://auth.region-a.example.com/oauth/token -u "dev-client-a:$SECRET" \
+  -d grant_type=client_credentials
+curl -sN $AT_EDGE_A https://$ROUTER_HOST/v1/chat/completions -H "authorization: Bearer $TOKEN" \
+  -d '{"messages":[{"role":"user","content":"hello"}],"stream":true}'
+```
+
+With port 8444 the same requests reach region B's edge, which is set to `wrong_region: forward` in the local stack and passes them on to region A, still encrypted. Region A's edge has the default, `close`.
+
+**A connection for the wrong region** is a DNS mistake. The client sees its connection closed during the TLS handshake. The edge logs `wrong_region` with the other region's name (`target`), what it did (`action`), sizes and duration, never the hostname or the client's address. Correct the DNS entry; `forward` keeps clients working until then, but the region that passes the connection on sees the server name, the client's address, sizes and times.
+
+**A name of no configured region**, or a connection that is not TLS, is closed without a log line. To count them, ask the edge's admin port: `curl -s localhost:9903/stats | grep no_filter_chain_match`.
+
+**`edge_failure` in the edge's log** is a request that got no answer from the router or the issuer. `flags` holds [Envoy's reason](https://www.envoyproxy.io/docs/envoy/latest/configuration/observability/access_log/usage), such as `UF` (could not connect) or `UT` (answer took over 630 s). The client sees a 503 or 504 with a plain text body and no `x-llm-router-reason`.
+
+In a deployment:
+
+- `node scripts/gen-edge.ts` (see its header) writes one region's Envoy configuration. Give the edge its own region's certificate and key only.
+- Only other regions' edges should reach the `--peer-listen` port.
+- Envoy reads the certificate at start, so a renewed one needs a new edge: start it beside the old one, move traffic, and let the old one finish its streams (at most 630 s).
 
 ## View a trace by id
 

@@ -63,6 +63,21 @@ jobs:
       - if: always()
         run: docker compose -f deploy/local/compose.yaml down
 
+  # Starts two edges (Envoy) and runs the tests against them (ADR 0031).
+  edge:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: scripts/ci-registry-mirror.sh
+      - run: npm run test:edge
+
   # Starts the ledger databases (PostgreSQL) and runs the tests against them.
   ledger-db:
     needs: checks

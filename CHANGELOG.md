@@ -11,6 +11,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Added
 
+- An edge per region (ADR 0031): `scripts/gen-edge.ts` writes an Envoy configuration that decrypts only the region's own hostnames and closes a connection for another region, or passes it on, still encrypted, with `wrong_region: forward`. The local stack starts one per region, with test certificates made by `npm run gen:dev`.
 - `npm run gen:config -- --region <name>` writes config with only that region's tenants and clients.
 - Reasons 421 `MISDIRECTED_REQUEST` and 425 `EARLY_DATA_REFUSED` in the router's API. The router sends 425 for a request with an `Early-Data` header, which a proxy adds when it passes on TLS early data.
 

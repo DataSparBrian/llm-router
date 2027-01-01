@@ -104,10 +104,12 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
 ### Task 3: The edge
 
-**Files:** `scripts/gen-edge.ts`, `deploy/local/compose.yaml`, `scripts/gen-keys.ts` (test authority and certificates), `tests/edge/`.
+**Files:** `scripts/{gen-edge,gen-certs}.ts`, `deploy/local/compose.yaml`, `scripts/gen-keys.ts` (test authority and certificates), `tests/edge/`.
 
-- [ ] **Step 1:** Failing tests against two real edges: own region decrypted; other region closed; with `forward`, passed on, and the client sees the other region's certificate; an unknown region and plain HTTP closed; `auth` reaches the region's issuer; early data refused, tested on the wire because Envoy has no setting for it; the router logs the request id the client sent; Review focus 3 to 5; an answer that streams for more than 15 s arrives whole and piece by piece.
-- [ ] **Step 2:** Implement, with limits on connections and on the time a connection may take to start. Passed-on connections arrive at a separate port that only decrypts or closes, so nothing can circle.
+- [x] **Step 1:** Failing tests against two real edges: own region decrypted; other region closed; with `forward`, passed on, and the client sees the other region's certificate; an unknown region and plain HTTP closed; `auth` reaches the region's issuer; early data refused, tested on the wire because Envoy has no setting for it; the router logs the request id the client sent; Review focus 3 to 5; an answer that streams for more than 15 s arrives whole and piece by piece.
+- [x] **Step 2:** Implement, with limits on connections and on the time a connection may take to start. Passed-on connections arrive at a separate port that only decrypts or closes, so nothing can circle.
+
+**As built:** the edge's behaviour is tested against stand-in apps (`npm run test:edge`, its own CI job), and with the router and issuer in `tests/integration/edge.test.ts`. In the local stack region A closes and region B forwards, so both are always running. Both edges use the host's network there, because Spin listens on loopback. Each request gets a new connection to the router, for the reason in `apps/router/runtime-config.toml`. Early data is checked from the session tickets, which allow 0 bytes of it.
 
 ### Task 4: Secrets from files
 

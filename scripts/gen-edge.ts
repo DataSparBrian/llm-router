@@ -1,0 +1,322 @@
+// Writes the Envoy configuration of one region's edge (ADR 0031). The edge decrypts names of its own
+// region, and closes or passes on, still encrypted, a connection for another one.
+//   node scripts/gen-edge.ts --config config/local.yaml --region region-a --domain example.com \
+//     --listen 0.0.0.0:443 --admin 127.0.0.1:9903 --router 127.0.0.1:3000 --issuer 127.0.0.1:3004 \
+//     --certificates /etc/envoy/edge --out envoy.json \
+//     [--peer-listen 0.0.0.0:8445] [--peer region-b=edge-b.internal.example.com:8445]...
+// --certificates: the directory with tls.pem and tls.key, as Envoy sees it.
+// --peer-listen: where other regions' edges pass connections on to. Only they should reach it.
+// --peer: another region's --peer-listen address; needed for every other region when this region's
+// wrong_region is forward, and refused when it is close.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { parseRegionsConfig, type RegionsConfig } from "../packages/contracts/src/config.ts";
+import { REGION_NAME } from "../packages/contracts/src/regions.ts";
+
+export type EdgeOptions = {
+  region: string;
+  domain: string;
+  regions: RegionsConfig;
+  listen: string;
+  peerListen?: string;
+  admin: string;
+  router: string;
+  issuer: string;
+  peers: Record<string, string>;
+  certificates: string;
+};
+
+// Time limits. The router's own limits are shorter wherever both apply (ADR 0012).
+const START_TIMEOUT = "5s"; // to send the TLS name, and again to finish the TLS handshake
+const HEADERS_TIMEOUT = "10s";
+const REQUEST_TIMEOUT = "60s"; // to send a whole request (at most 1 MiB)
+const ANSWER_TIMEOUT = "630s"; // above stream_total_timeout_ms; Envoy's default is 15 s
+const IDLE_TIMEOUT = "300s"; // a connection without traffic
+const MAX_CONNECTIONS = 10_000; // of the whole edge
+const MAX_PASSED_ON = 1_000; // to each other region, so they cannot use up the edge
+const BUFFER_BYTES = 32_768; // per connection
+
+const typed = (type: string, fields: object = {}) => ({
+  "@type": `type.googleapis.com/envoy.${type}`,
+  ...fields,
+});
+
+function address(text: string) {
+  const match = /^([A-Za-z0-9.-]+):([0-9]{1,5})$/.exec(text);
+  const port = Number(match?.[2]);
+  if (match === null || port < 1 || port > 65_535) throw new Error(`not a host:port: ${text}`);
+  return { socket_address: { address: match[1], port_value: port } };
+}
+
+function cluster(name: string, target: string, settings: object = {}) {
+  return {
+    name,
+    type: "STRICT_DNS",
+    connect_timeout: "2s",
+    load_assignment: {
+      cluster_name: name,
+      endpoints: [{ lb_endpoints: [{ endpoint: { address: address(target) } }] }],
+    },
+    ...settings,
+  };
+}
+
+// Our own apps run under Spin, which makes the second small write on a reused connection wait about
+// 40 ms (apps/router/runtime-config.toml), so each request gets a connection of its own.
+const ONE_REQUEST_PER_CONNECTION = {
+  typed_extension_protocol_options: {
+    "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": typed(
+      "extensions.upstreams.http.v3.HttpProtocolOptions",
+      {
+        common_http_protocol_options: { max_requests_per_connection: 1 },
+        explicit_http_config: { http_protocol_options: {} },
+      },
+    ),
+  },
+};
+
+function jsonLog(fields: Record<string, string>, filter?: object) {
+  return {
+    name: "stdout",
+    ...(filter === undefined ? {} : { filter }),
+    typed_config: typed("extensions.access_loggers.stream.v3.StdoutAccessLog", {
+      log_format: { json_format: fields },
+    }),
+  };
+}
+
+// Router answers are logged by the router; this is for requests that never got one. No hostname and
+// no client address, here or in the other log (plan D8).
+function failureLog(region: string) {
+  const fields = {
+    event: "edge_failure",
+    region,
+    status: "%RESPONSE_CODE%",
+    flags: "%RESPONSE_FLAGS%",
+    duration_ms: "%DURATION%",
+    request_id: "%REQ(X-REQUEST-ID)%",
+  };
+  return jsonLog(fields, { response_flag_filter: {} });
+}
+
+function httpFilter({ region, domain }: EdgeOptions) {
+  const to = (name: string) => ({
+    routes: [{ match: { prefix: "/" }, route: { cluster: name, timeout: ANSWER_TIMEOUT } }],
+  });
+  return {
+    name: "http",
+    typed_config: typed(
+      "extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+      {
+        stat_prefix: "edge",
+        access_log: [failureLog(region)],
+        // Clients are outside: their x-envoy-* headers are instructions we do not take.
+        use_remote_address: true,
+        skip_xff_append: true,
+        // The router makes an id when the client sent none, and logs it either way.
+        generate_request_id: false,
+        preserve_external_request_id: true,
+        request_headers_timeout: HEADERS_TIMEOUT,
+        request_timeout: REQUEST_TIMEOUT,
+        stream_idle_timeout: IDLE_TIMEOUT,
+        common_http_protocol_options: { idle_timeout: IDLE_TIMEOUT },
+        http2_protocol_options: {
+          max_concurrent_streams: 100,
+          initial_stream_window_size: 65_536,
+          initial_connection_window_size: 1_048_576,
+        },
+        route_config: {
+          ignore_port_in_host_matching: true,
+          request_headers_to_remove: ["x-envoy-external-address", "x-forwarded-for"],
+          virtual_hosts: [
+            { name: "issuer", domains: [`auth.${region}.${domain}`], ...to("issuer") },
+            // Every other name, also a wrong one: the router compares it (421).
+            { name: "router", domains: ["*"], ...to("router") },
+          ],
+        },
+        http_filters: [
+          {
+            name: "router",
+            typed_config: typed("extensions.filters.http.router.v3.Router", {
+              suppress_envoy_headers: true,
+            }),
+          },
+        ],
+      },
+    ),
+  };
+}
+
+// Decrypts the region's own names.
+function ownChain(options: EdgeOptions) {
+  const file = (name: string) => ({ filename: `${options.certificates}/${name}` });
+  return {
+    name: "own",
+    filter_chain_match: { server_names: [`*.${options.region}.${options.domain}`] },
+    transport_socket_connect_timeout: START_TIMEOUT,
+    transport_socket: {
+      name: "tls",
+      typed_config: typed("extensions.transport_sockets.tls.v3.DownstreamTlsContext", {
+        common_tls_context: {
+          tls_params: { tls_minimum_protocol_version: "TLSv1_2" },
+          alpn_protocols: ["h2", "http/1.1"],
+          tls_certificates: [{ certificate_chain: file("tls.pem"), private_key: file("tls.key") }],
+        },
+      }),
+    },
+    filters: [httpFilter(options)],
+  };
+}
+
+// Another region's names: no certificate here, so the bytes cannot be read. To close is to pass on
+// to a cluster without a server, because that way the connection is logged.
+function otherChain(options: EdgeOptions, target: string) {
+  const action = actionOf(options);
+  const fields = {
+    event: "wrong_region",
+    region: options.region,
+    target,
+    action,
+    bytes_in: "%BYTES_RECEIVED%",
+    bytes_out: "%BYTES_SENT%",
+    duration_ms: "%DURATION%",
+  };
+  return {
+    name: `other-${target}`,
+    filter_chain_match: { server_names: [`*.${target}.${options.domain}`] },
+    filters: [
+      {
+        name: "pass-on",
+        typed_config: typed("extensions.filters.network.tcp_proxy.v3.TcpProxy", {
+          stat_prefix: `wrong_region_${target}`,
+          cluster: action === "forward" ? `peer-${target}` : "nowhere",
+          idle_timeout: IDLE_TIMEOUT,
+          access_log: [jsonLog(fields)],
+        }),
+      },
+    ],
+  };
+}
+
+function listener(name: string, at: string, filterChains: object[]) {
+  return {
+    name,
+    address: address(at),
+    per_connection_buffer_limit_bytes: BUFFER_BYTES,
+    listener_filters_timeout: START_TIMEOUT,
+    listener_filters: [
+      {
+        name: "tls_inspector",
+        typed_config: typed("extensions.filters.listener.tls_inspector.v3.TlsInspector"),
+      },
+    ],
+    // A connection that fits no chain is closed: an unknown name, none, or not TLS.
+    filter_chains: filterChains,
+  };
+}
+
+const otherRegions = ({ regions, region }: EdgeOptions) =>
+  Object.keys(regions).filter((name) => name !== region);
+
+const actionOf = ({ regions, region }: EdgeOptions) => regions[region]?.wrong_region ?? "close";
+
+function check(options: EdgeOptions): void {
+  const { region, domain, regions, peers } = options;
+  if (!Object.hasOwn(regions, region)) throw new Error(`region ${region} is not in the config`);
+  if (!domain.split(".").every((label) => REGION_NAME.test(label))) {
+    throw new Error(`not a lower-case domain: ${domain}`);
+  }
+  const needed = actionOf(options) === "forward" ? otherRegions(options) : [];
+  for (const name of needed) {
+    if (!Object.hasOwn(peers, name)) throw new Error(`forward needs --peer ${name}=host:port`);
+  }
+  for (const name of Object.keys(peers)) {
+    if (!needed.includes(name)) throw new Error(`--peer ${name} is not used by region ${region}`);
+  }
+}
+
+export function edgeConfig(options: EdgeOptions) {
+  check(options);
+  const own = ownChain(options);
+  const others = otherRegions(options).map((name) => otherChain(options, name));
+  const listeners = [listener("edge", options.listen, [own, ...others])];
+  // Passed-on connections arrive here. It only decrypts or closes, so nothing can go round in a loop.
+  if (options.peerListen !== undefined) {
+    listeners.push(listener("passed-on", options.peerListen, [own]));
+  }
+  const limit = { circuit_breakers: { thresholds: [{ max_connections: MAX_PASSED_ON }] } };
+  const peers = Object.entries(options.peers).map(([name, target]) =>
+    cluster(`peer-${name}`, target, limit),
+  );
+  return {
+    static_resources: {
+      listeners,
+      clusters: [
+        cluster("router", options.router, ONE_REQUEST_PER_CONNECTION),
+        cluster("issuer", options.issuer, ONE_REQUEST_PER_CONNECTION),
+        { name: "nowhere", type: "STATIC", load_assignment: { cluster_name: "nowhere" } },
+        ...peers,
+      ],
+    },
+    overload_manager: {
+      resource_monitors: [
+        {
+          name: "envoy.resource_monitors.global_downstream_max_connections",
+          typed_config: typed(
+            "extensions.resource_monitors.downstream_connections.v3.DownstreamConnectionsConfig",
+            { max_active_downstream_connections: MAX_CONNECTIONS },
+          ),
+        },
+      ],
+    },
+    // Readiness checks still answer at the limit.
+    admin: { address: address(options.admin), ignore_global_conn_limit: true },
+  };
+}
+
+function parsePeers(entries: string[]): Record<string, string> {
+  return Object.fromEntries(
+    entries.map((entry) => {
+      const at = entry.indexOf("=");
+      if (at < 1) throw new Error(`--peer must be <region>=host:port, not ${entry}`);
+      return [entry.slice(0, at), entry.slice(at + 1)];
+    }),
+  );
+}
+
+function main(): void {
+  const text = { type: "string" } as const;
+  const { values } = parseArgs({
+    options: {
+      ...{ config: text, region: text, domain: text, listen: text, admin: text, router: text },
+      ...{ issuer: text, certificates: text, out: text, "peer-listen": text },
+      peer: { type: "string", multiple: true },
+    },
+  });
+  const need = (name: keyof typeof values): string => {
+    const value = values[name];
+    if (typeof value !== "string") throw new Error(`--${name} is missing (see this file's header)`);
+    return value;
+  };
+  const peerListen = values["peer-listen"];
+  const config = edgeConfig({
+    region: need("region"),
+    domain: need("domain"),
+    regions: parseRegionsConfig(readFileSync(need("config"), "utf8")),
+    listen: need("listen"),
+    ...(peerListen === undefined ? {} : { peerListen }),
+    admin: need("admin"),
+    router: need("router"),
+    issuer: need("issuer"),
+    peers: parsePeers(values.peer ?? []),
+    certificates: need("certificates"),
+  });
+  const out = need("out");
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o644 });
+  console.log(`wrote ${out}`);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();

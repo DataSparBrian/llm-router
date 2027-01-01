@@ -14,6 +14,7 @@ export default defineConfig({
       "tests/spin-smoke/**",
       "tests/integration/**",
       "tests/redis/**",
+      "tests/edge/**",
       "packages/*/test/redis/**",
       "tests/postgres/**",
       "apps/ledger/test/sql/**",

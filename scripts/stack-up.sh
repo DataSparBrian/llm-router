@@ -13,6 +13,8 @@
 #                         there until tests/integration/provider.test.ts starts them (M7)
 # a classifier service per region (ADR 0021): classifier-a and classifier-b (CLASSIFIER_*_PORT),
 # whose model server is the mock provider's decision endpoint,
+# an edge per region (ADR 0031): edge-a and edge-b (EDGE_*_PORT), Envoy containers in front of
+# router and router-b,
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
 # ledger-upkeep, which gives every dev tenant a budget and runs the expiry sweep every 30 s.
 # Needs: npm run gen:dev (keys and config), npm run build, spin on PATH, and the containers in
@@ -265,3 +267,15 @@ ROUTER_SITE="$DECIDE_SITE_ID" ROUTER_TIER_CAPACITY="$DECIDE_TIER_MAX_IN_FLIGHT" 
   start_router router-decide "$ROUTER_DECIDE_PORT" "$gateway" "$otlp"
 ROUTER_SITE=local-provider \
   start_router router-provider "$ROUTER_PROVIDER_PORT" "http://127.0.0.1:$GATEWAY_PROVIDER_PORT" "$otlp"
+
+# The edges: region A's closes connections for region B, region B's passes them on to A.
+start_edge() { # letter, port, port for passed-on connections, admin port, router port, more options
+  node scripts/gen-edge.ts --config "$STACK_DIR/config.yaml" --region "region-$1" \
+    --domain "$HOST_DOMAIN" --listen "127.0.0.1:$2" --peer-listen "127.0.0.1:$3" \
+    --admin "127.0.0.1:$4" --router "127.0.0.1:$5" --issuer "127.0.0.1:$ISSUER_PORT" \
+    --certificates /etc/envoy/edge --out "$STACK_DIR/edge/region-$1/envoy.json" "${@:6}"
+  docker compose -f deploy/local/compose.yaml up -d --force-recreate "edge-$1"
+}
+start_edge a "$EDGE_A_PORT" "$EDGE_A_PEER_PORT" "$EDGE_A_ADMIN_PORT" "$ROUTER_PORT"
+start_edge b "$EDGE_B_PORT" "$EDGE_B_PEER_PORT" "$EDGE_B_ADMIN_PORT" "$ROUTER_B_PORT" \
+  --peer "region-a=127.0.0.1:$EDGE_A_PEER_PORT"
