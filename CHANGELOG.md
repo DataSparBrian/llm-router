@@ -14,6 +14,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Added
 
+- `scripts/demo.sh` shows on the local stack, in eight checked steps, what the router decides and why; [the architecture page](docs/architecture.md) explains it in ten minutes, and the README starts with both (M10).
 - Runbooks for operators: [deploy](docs/runbooks/deploy.md), [operations](docs/runbooks/operations.md) and [incidents](docs/runbooks/incidents.md), split off from the one for the local stack. A test checks every name and link in them. Upgrading from v0.9.0 and going back were rehearsed under load (M10).
 - Several routers per region behind one edge (ADR 0035). A router can be replaced without cutting off an answer, and one that stops costs only the answers it had open. `GET /readyz` says whether a router can serve; the local stack runs two in region A, and `scripts/router-node.sh` stops, starts and drains them.
 - `scripts/mix.sh` sends a mix of every kind of request through both edges and then audits the ledgers, the quota store, the providers' records and every log for broken promises: money, slots, data classes, whole answers, regions and logs. CI runs it.
