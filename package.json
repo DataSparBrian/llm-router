@@ -40,6 +40,8 @@
   },
   "overrides": {
     "acron": "1.0.5",
-    "@bytecodealliance/componentize-js": "0.25.0"
+    "@bytecodealliance/componentize-js": "0.25.0",
+    "minimatch": "11.0.33",
+    "tar": "8.2.4"
   }
 }
