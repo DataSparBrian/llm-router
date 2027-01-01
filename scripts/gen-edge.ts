@@ -2,8 +2,11 @@
 // region, and closes or passes on, still encrypted, a connection for another one.
 //   node scripts/gen-edge.ts --config config/local.yaml --region region-a --domain example.com \
 //     --listen 0.0.0.0:443 --admin 127.0.0.1:9903 --router 127.0.0.1:3000 --issuer 127.0.0.1:3004 \
-//     --certificates /etc/envoy/edge --out envoy.json \
-//     [--peer-listen 0.0.0.0:8445] [--peer region-b=edge-b.internal.example.com:8445]...
+//     --max-requests 400 --certificates /etc/envoy/edge --out envoy.json \
+//     [--collector 127.0.0.1:4318] [--peer-listen 0.0.0.0:8445] [--peer region-b=edge-b.internal.example.com:8445]...
+// --max-requests: how many requests to the router may be open at once (ADR 0034). Set it from the
+// memory of the machines behind this edge, and above the router's site_max_in_flight.
+// --collector: the region's OpenTelemetry Collector (OTLP over HTTP), for the edge's counters.
 // --certificates: the directory with tls.pem and tls.key, as Envoy sees it.
 // --peer-listen: where other regions' edges pass connections on to. Only they should reach it.
 // --peer: another region's --peer-listen address; needed for every other region when this region's
@@ -13,6 +16,12 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parseRegionsConfig, type RegionsConfig } from "../packages/contracts/src/config.ts";
+import {
+  HEADER,
+  REASONS,
+  REQUEST_ID_PATTERN,
+  type ErrorReason,
+} from "../packages/contracts/src/codes.ts";
 import { REGION_NAME } from "../packages/contracts/src/regions.ts";
 
 export type EdgeOptions = {
@@ -24,6 +33,8 @@ export type EdgeOptions = {
   admin: string;
   router: string;
   issuer: string;
+  maxRequests: number;
+  collector?: string;
   peers: Record<string, string>;
   certificates: string;
 };
@@ -35,8 +46,14 @@ const REQUEST_TIMEOUT = "60s"; // to send a whole request (at most 1 MiB)
 const ANSWER_TIMEOUT = "630s"; // above stream_total_timeout_ms; Envoy's default is 15 s
 const IDLE_TIMEOUT = "300s"; // a connection without traffic
 const MAX_CONNECTIONS = 10_000; // of the whole edge
+const MAX_ISSUER_REQUESTS = 100; // open at once; kept apart, so token requests cannot use up the router's
+const UNLIMITED = 1_000_000; // for Envoy's other limits, which queue requests or refuse too early
+const RETRY_AFTER_S = "2";
 const MAX_PASSED_ON = 1_000; // to each other region, so they cannot use up the edge
 const BUFFER_BYTES = 32_768; // per connection
+// The edge's counters that go to the collector; Envoy has hundreds.
+const COUNTERS =
+  "(cluster\\.(router|issuer)\\.(upstream_rq_(active|total|active_overflow|retry)|upstream_cx_connect_fail|membership_(healthy|total))|http\\.edge\\.downstream_rq_(active|[1-5]xx)|listener\\..*\\.no_filter_chain_match)";
 
 const typed = (type: string, fields: object = {}) => ({
   "@type": `type.googleapis.com/envoy.${type}`,
@@ -77,6 +94,70 @@ const ONE_REQUEST_PER_CONNECTION = {
   },
 };
 
+// Only max_requests refuses a request at the limit, with 503 and the flag UO. Envoy counts per
+// worker thread without a lock, so a few more than this can get through at the same moment.
+const openRequests = (limit: number) => ({
+  circuit_breakers: {
+    thresholds: [
+      {
+        max_requests: limit,
+        max_connections: UNLIMITED,
+        max_pending_requests: UNLIMITED,
+      },
+    ],
+  },
+});
+
+// The answers Envoy makes itself, in the API's error format (plan M10, D5). The first match wins.
+// A request id is echoed only if it has the allowed shape (REQUEST_ID_PATTERN).
+function ownAnswers() {
+  const flags = (...names: string[]) => ({ response_flag_filter: { flags: names } });
+  const status = (from: number) => ({
+    status_code_filter: {
+      comparison: { op: "GE", value: { default_value: from, runtime_key: "edge.unused" } },
+    },
+  });
+  const cases: { when: object; reason: ErrorReason; retry?: boolean }[] = [
+    { when: flags("UO"), reason: "LOAD_SHED", retry: true },
+    // No router to send to, or none that accepts a connection: the request reached nobody.
+    { when: flags("UH", "UF"), reason: "SITE_UNAVAILABLE", retry: true },
+    // The router got the request and stopped, or took too long. It may have been charged.
+    { when: status(500), reason: "GATEWAY_UNAVAILABLE" },
+    { when: status(400), reason: "INVALID_REQUEST" },
+  ];
+  const validId = {
+    header_filter: {
+      header: {
+        name: HEADER.requestId,
+        string_match: { safe_regex: { regex: REQUEST_ID_PATTERN.source } },
+      },
+    },
+  };
+  const answer = (one: (typeof cases)[number], filter: object, requestId: string) => ({
+    filter,
+    status_code: REASONS[one.reason].status,
+    headers_to_add: Object.entries({
+      [HEADER.requestId]: requestId,
+      [HEADER.reason]: one.reason,
+      ...(one.retry === true ? { "retry-after": RETRY_AFTER_S } : {}),
+    }).map(([key, value]) => ({
+      header: { key, value },
+      append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
+    })),
+    body_format_override: {
+      json_format: {
+        error: { code: one.reason, message: REASONS[one.reason].message, request_id: requestId },
+      },
+    },
+  });
+  return {
+    mappers: cases.flatMap((one) => [
+      answer(one, { and_filter: { filters: [one.when, validId] } }, "%REQ(X-REQUEST-ID)%"),
+      answer(one, one.when, "invalid"),
+    ]),
+  };
+}
+
 function jsonLog(fields: Record<string, string>, filter?: object) {
   return {
     name: "stdout",
@@ -95,6 +176,7 @@ function failureLog(region: string) {
     region,
     status: "%RESPONSE_CODE%",
     flags: "%RESPONSE_FLAGS%",
+    reason: "%RESP(X-LLM-ROUTER-REASON)%",
     duration_ms: "%DURATION%",
     request_id: "%REQ(X-REQUEST-ID)%",
   };
@@ -112,6 +194,7 @@ function httpFilter({ region, domain }: EdgeOptions) {
       {
         stat_prefix: "edge",
         access_log: [failureLog(region)],
+        local_reply_config: ownAnswers(),
         // Clients are outside: their x-envoy-* headers are instructions we do not take.
         use_remote_address: true,
         skip_xff_append: true,
@@ -223,10 +306,13 @@ const otherRegions = ({ regions, region }: EdgeOptions) =>
 const actionOf = ({ regions, region }: EdgeOptions) => regions[region]?.wrong_region ?? "close";
 
 function check(options: EdgeOptions): void {
-  const { region, domain, regions, peers } = options;
+  const { region, domain, regions, peers, maxRequests } = options;
   if (!Object.hasOwn(regions, region)) throw new Error(`region ${region} is not in the config`);
   if (!domain.split(".").every((label) => REGION_NAME.test(label))) {
     throw new Error(`not a lower-case domain: ${domain}`);
+  }
+  if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests >= UNLIMITED) {
+    throw new Error(`--max-requests must be a whole number from 1: ${String(maxRequests)}`);
   }
   const needed = actionOf(options) === "forward" ? otherRegions(options) : [];
   for (const name of needed) {
@@ -235,6 +321,33 @@ function check(options: EdgeOptions): void {
   for (const name of Object.keys(peers)) {
     if (!needed.includes(name)) throw new Error(`--peer ${name} is not used by region ${region}`);
   }
+}
+
+// Sends the counters to the region's collector every 5 s. Without one they stay on the admin port.
+function countersTo({ region, collector }: EdgeOptions) {
+  if (collector === undefined) return {};
+  return {
+    node: { id: `edge-${region}`, cluster: "edge" },
+    stats_config: {
+      stats_matcher: { inclusion_list: { patterns: [{ safe_regex: { regex: COUNTERS } }] } },
+    },
+    stats_flush_interval: "5s",
+    stats_sinks: [
+      {
+        name: "collector",
+        typed_config: typed("extensions.stat_sinks.open_telemetry.v3.SinkConfig", {
+          http_service: {
+            http_uri: {
+              uri: `http://${collector}/v1/metrics`,
+              cluster: "collector",
+              timeout: "2s",
+            },
+          },
+          prefix: "llm_router_edge",
+        }),
+      },
+    ],
+  };
 }
 
 export function edgeConfig(options: EdgeOptions) {
@@ -250,12 +363,26 @@ export function edgeConfig(options: EdgeOptions) {
   const peers = Object.entries(options.peers).map(([name, target]) =>
     cluster(`peer-${name}`, target, limit),
   );
+  const collector =
+    options.collector === undefined ? [] : [cluster("collector", options.collector)];
   return {
+    ...countersTo(options),
+    // Envoy refuses regular expressions that compile to more than 100 steps. Ours are fixed and short.
+    layered_runtime: {
+      layers: [{ name: "fixed", static_layer: { "re2.max_program_size.error_level": 1_000 } }],
+    },
     static_resources: {
       listeners,
       clusters: [
-        cluster("router", options.router, ONE_REQUEST_PER_CONNECTION),
-        cluster("issuer", options.issuer, ONE_REQUEST_PER_CONNECTION),
+        cluster("router", options.router, {
+          ...ONE_REQUEST_PER_CONNECTION,
+          ...openRequests(options.maxRequests),
+        }),
+        cluster("issuer", options.issuer, {
+          ...ONE_REQUEST_PER_CONNECTION,
+          ...openRequests(MAX_ISSUER_REQUESTS),
+        }),
+        ...collector,
         { name: "nowhere", type: "STATIC", load_assignment: { cluster_name: "nowhere" } },
         ...peers,
       ],
@@ -292,6 +419,7 @@ function main(): void {
     options: {
       ...{ config: text, region: text, domain: text, listen: text, admin: text, router: text },
       ...{ issuer: text, certificates: text, out: text, "peer-listen": text },
+      ...{ "max-requests": text, collector: text },
       peer: { type: "string", multiple: true },
     },
   });
@@ -310,6 +438,8 @@ function main(): void {
     admin: need("admin"),
     router: need("router"),
     issuer: need("issuer"),
+    maxRequests: Number(need("max-requests")),
+    ...(values.collector === undefined ? {} : { collector: values.collector }),
     peers: parsePeers(values.peer ?? []),
     certificates: need("certificates"),
   });

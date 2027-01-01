@@ -266,14 +266,15 @@ ROUTER_SITE=local-provider \
   start_router router-provider "$ROUTER_PROVIDER_PORT" "http://127.0.0.1:$GATEWAY_PROVIDER_PORT" "$otlp"
 
 # The edges: region A's closes connections for region B, region B's passes them on to A.
-start_edge() { # letter, port, port for passed-on connections, admin, router and issuer port, options
+start_edge() { # letter, port, port for passed-on connections, admin, router, issuer and collector port, options
   node scripts/gen-edge.ts --config "$STACK_DIR/config.yaml" --region "region-$1" \
     --domain "$HOST_DOMAIN" --listen "127.0.0.1:$2" --peer-listen "127.0.0.1:$3" \
     --admin "127.0.0.1:$4" --router "127.0.0.1:$5" --issuer "127.0.0.1:$6" \
-    --certificates /etc/envoy/edge --out "$STACK_DIR/edge/region-$1/envoy.json" "${@:7}"
+    --max-requests "$EDGE_MAX_REQUESTS" --collector "127.0.0.1:$7" \
+    --certificates /etc/envoy/edge --out "$STACK_DIR/edge/region-$1/envoy.json" "${@:8}"
   docker compose -f deploy/local/compose.yaml up -d --force-recreate "edge-$1"
 }
 start_edge a "$EDGE_A_PORT" "$EDGE_A_PEER_PORT" "$EDGE_A_ADMIN_PORT" "$ROUTER_PORT" \
-  "$ISSUER_PORT"
+  "$ISSUER_PORT" "$OTLP_PORT"
 start_edge b "$EDGE_B_PORT" "$EDGE_B_PEER_PORT" "$EDGE_B_ADMIN_PORT" "$ROUTER_B_PORT" \
-  "$ISSUER_B_PORT" --peer "region-a=127.0.0.1:$EDGE_A_PEER_PORT"
+  "$ISSUER_B_PORT" "$OTLP_B_PORT" --peer "region-a=127.0.0.1:$EDGE_A_PEER_PORT"

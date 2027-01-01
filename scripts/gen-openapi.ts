@@ -16,7 +16,7 @@ import {
   ClassifyRequestSchema,
   ClassifyResponseSchema,
 } from "../packages/contracts/src/classifier.ts";
-import { REASONS } from "../packages/contracts/src/codes.ts";
+import { REASONS, type App, type ReasonCode } from "../packages/contracts/src/codes.ts";
 import {
   BudgetRequestSchema,
   ExpireRequestSchema,
@@ -80,11 +80,21 @@ const APP_SCHEMAS: Record<OpenApiApp, Record<string, z.ZodType>> = {
   classifier: CLASSIFIER_SCHEMAS,
 };
 
-// Error reasons the app emits or passes through, in table order.
+// The reasons an app's file documents, in table order: those the app emits or passes through. The
+// edge answers in the router's place, so its reasons are in the router's file.
+export function documentedReasons(app: OpenApiApp): [ReasonCode, number][] {
+  const answering: App[] = app === "router" ? ["router", "edge"] : [app];
+  return (Object.keys(REASONS) as ReasonCode[])
+    .filter((code) => {
+      const apps: readonly App[] = [...REASONS[code].emittedBy, ...REASONS[code].passedThroughBy];
+      return apps.some((one) => answering.includes(one));
+    })
+    .map((code) => [code, REASONS[code].status]);
+}
+
 export function errorCodes(app: OpenApiApp): string[] {
-  return Object.entries(REASONS)
-    .filter(([, row]) => row.status >= 400)
-    .filter(([, row]) => ([...row.emittedBy, ...row.passedThroughBy] as string[]).includes(app))
+  return documentedReasons(app)
+    .filter(([, status]) => status >= 400)
     .map(([code]) => code);
 }
 
@@ -157,7 +167,7 @@ export function updateOpenApi(text: string, app: OpenApiApp): string {
     },
     RetryAfter: {
       description:
-        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER, IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_UNAVAILABLE and MODEL_UNAVAILABLE.",
+        "Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, SITE_UNAVAILABLE, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER, IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_UNAVAILABLE and MODEL_UNAVAILABLE.",
       schema: { type: "integer", minimum: 1 },
     },
     ...(app === "router" || app === "gateway"

@@ -8,6 +8,14 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 - **Worth knowing when you upgrade (M10, ADR 0033):** the regional ledger waits up to 400 ms for a grant (`global_timeout_ms`, was 150) and the router up to 800 ms for a reserve (`ledger_timeout_ms`, was 300), so a global ledger about 85 ms away fits. If you set either yourself, keep the router's 400 ms above the ledger's, and upgrade the router first.
 
+- **Needed when you upgrade (M10, ADR 0034):** `gen-edge` has a new required option, `--max-requests`: how many requests the edge lets be open at once. Set it from the machine's memory and above the router's `site_max_in_flight`.
+- The edge refuses in the API's error format, with a reason and the client's request id, instead of Envoy's plain text. Two statuses change: a router that stops before its answer begins is 502 `GATEWAY_UNAVAILABLE` (was 503), and malformed requests are 400 `INVALID_REQUEST`.
+
+### Added
+
+- The reason `SITE_UNAVAILABLE` (503): no router of the region can be reached.
+- `gen-edge --collector` sends the edge's counters to the region's OpenTelemetry Collector, as `llm_router_edge_*`.
+
 ### Fixed
 
 - While the global ledger was down, one tenant that needed a new grant made the router refuse every paying tenant in its region. Now only requests that need a grant are refused (503 `BUDGET_UNAVAILABLE`). The regional ledger answers them 503 with the new reason `GRANT_UNAVAILABLE`, and the router logs `ledgerFailure` `grant` and does not open its ledger breaker.

@@ -1,6 +1,6 @@
 # ADR 0018: Quota state lives in one Redis per region, reached through a local proxy
 
-Status: Accepted
+Status: Accepted; the limit per node that amendment 1 left to M10 is in ADR 0034
 Date: 2026-12-16
 Supersedes in part: ADR 0003 (quotas were in-process in the edge router)
 

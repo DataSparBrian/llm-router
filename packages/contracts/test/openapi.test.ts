@@ -1,9 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
-import { REASONS } from "../src/codes.ts";
 import { LANES } from "../src/quota.ts";
-import { OPENAPI_FILES as files, errorCodes, updateOpenApi } from "../../../scripts/gen-openapi.ts";
+import {
+  OPENAPI_FILES as files,
+  documentedReasons,
+  errorCodes,
+  updateOpenApi,
+} from "../../../scripts/gen-openapi.ts";
 
 type ResponseObject = { "x-reasons"?: string[]; headers?: Record<string, unknown> };
 type Parameter = { name: string; in: string; schema?: { enum?: string[] } };
@@ -35,9 +39,8 @@ function responses(doc: OpenApiDocument): [string, ResponseObject][] {
 }
 
 function expectedReasons(app: keyof typeof files): string[] {
-  return Object.entries(REASONS)
-    .filter(([, row]) => ([...row.emittedBy, ...row.passedThroughBy] as string[]).includes(app))
-    .map(([code, row]) => `${String(row.status)} ${code}`)
+  return documentedReasons(app)
+    .map(([code, status]) => `${String(status)} ${code}`)
     .sort();
 }
 

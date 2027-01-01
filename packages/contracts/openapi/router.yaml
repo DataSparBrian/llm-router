@@ -57,7 +57,7 @@ paths:
               schema: { type: object }
         "400":
           description: >-
-            Body is not JSON or fails the schema, or the Idempotency-Key is malformed (INVALID_REQUEST), or the chosen tier's provider cannot take the request (UNSUPPORTED_REQUEST, ADR 0027): it has no user message, ends with an assistant message, or sets a field the provider refuses for a tenant with `unsupported_fields: refuse`. The provider was not called and nothing is charged.
+            Body is not JSON or fails the schema, or the Idempotency-Key is malformed (INVALID_REQUEST, also for a request that is not valid HTTP, has too large headers or arrives too slowly), or the chosen tier's provider cannot take the request (UNSUPPORTED_REQUEST, ADR 0027): it has no user message, ends with an assistant message, or sets a field the provider refuses for a tenant with `unsupported_fields: refuse`. The provider was not called and nothing is charged.
           x-reasons: [ INVALID_REQUEST, UNSUPPORTED_REQUEST ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
@@ -184,7 +184,7 @@ paths:
             x-llm-router-lane:
               $ref: "#/components/headers/Lane"
         "502":
-          description: The gateway or the provider failed.
+          description: The gateway or the provider failed. GATEWAY_UNAVAILABLE also stands for a router that stopped before its answer began; the request may have been charged.
           x-reasons: [ GATEWAY_UNAVAILABLE, GATEWAY_ERROR, UPSTREAM_ERROR ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
@@ -196,8 +196,8 @@ paths:
               $ref: "#/components/headers/Lane"
         "503":
           description: >-
-            The request's data class allows no tier (NO_ALLOWED_TIER), or none at or above the tenant's min_tier (NO_TIER_AT_MIN), or no suitable tier is healthy (NO_HEALTHY_TIER, with `Retry-After: 5`: a down tier's traffic moves only to a healthy tier no costlier, or in the tenant's own `prefer` order), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site, or the chosen tier, is too loaded to admit this lane (LOAD_SHED, with `Retry-After`; for a full tier from 3 to 8 seconds; a request never moves to another tier because one is full unless its tenant set `when_full: cheaper`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`), or, for a tenant whose safety action is `block`, screening did not finish (SCREENING_UNAVAILABLE, with `Retry-After: 2`), or the request has an Idempotency-Key and the quota store cannot check it (IDEMPOTENCY_UNAVAILABLE, with `Retry-After: 2`). A data class that cannot be determined never refuses a request: it gets the fallback class (ADR 0020). When a request would be refused both 429 and LOAD_SHED, it is refused 429.
-          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, NO_TIER_AT_MIN, NO_HEALTHY_TIER, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, IDEMPOTENCY_UNAVAILABLE ]
+            The request's data class allows no tier (NO_ALLOWED_TIER), or none at or above the tenant's min_tier (NO_TIER_AT_MIN), or no suitable tier is healthy (NO_HEALTHY_TIER, with `Retry-After: 5`: a down tier's traffic moves only to a healthy tier no costlier, or in the tenant's own `prefer` order), no signing keys are available to verify the token (AUTH_UNAVAILABLE, with `Retry-After`), or the site, or the chosen tier, is too loaded to admit this lane (LOAD_SHED, with `Retry-After`; for a full tier from 3 to 8 seconds; a request never moves to another tier because one is full unless its tenant set `when_full: cheaper`), or the quota store is unavailable and this lane is configured not to run without limits, by default Flex and Batch (QUOTA_UNAVAILABLE, with `Retry-After: 2`), or the budget ledger is unavailable for a request to a priced tier (BUDGET_UNAVAILABLE, with `Retry-After: 2`), or, for a tenant whose safety action is `block`, screening did not finish (SCREENING_UNAVAILABLE, with `Retry-After: 2`), or the request has an Idempotency-Key and the quota store cannot check it (IDEMPOTENCY_UNAVAILABLE, with `Retry-After: 2`). A data class that cannot be determined never refuses a request: it gets the fallback class (ADR 0020). When a request would be refused both 429 and LOAD_SHED, it is refused 429. Two refusals come from the proxy in front of the routers, before the token is checked and without x-llm-router-lane (ADR 0034): LOAD_SHED when the region has too many open requests, and SITE_UNAVAILABLE when no router can be reached, both with `Retry-After: 2`.
+          x-reasons: [ AUTH_UNAVAILABLE, NO_ALLOWED_TIER, NO_TIER_AT_MIN, NO_HEALTHY_TIER, LOAD_SHED, SITE_UNAVAILABLE, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, IDEMPOTENCY_UNAVAILABLE ]
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
           headers:
             x-request-id:
@@ -267,7 +267,7 @@ components:
           - flex
           - batch
     RetryAfter:
-      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER, IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_UNAVAILABLE and MODEL_UNAVAILABLE.
+      description: Whole seconds to wait before retrying. Sent with RATE_LIMITED, LOAD_SHED, SITE_UNAVAILABLE, QUOTA_UNAVAILABLE, BUDGET_UNAVAILABLE, SCREENING_UNAVAILABLE, AUTH_UNAVAILABLE, NO_HEALTHY_TIER, IDEMPOTENCY_IN_PROGRESS, IDEMPOTENCY_UNAVAILABLE and MODEL_UNAVAILABLE.
       schema:
         type: integer
         minimum: 1
@@ -310,6 +310,7 @@ components:
                 - NO_HEALTHY_TIER
                 - RATE_LIMITED
                 - LOAD_SHED
+                - SITE_UNAVAILABLE
                 - QUOTA_UNAVAILABLE
                 - BUDGET_EXHAUSTED
                 - BUDGET_UNAVAILABLE

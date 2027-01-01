@@ -234,6 +234,15 @@ export async function metricValue(name: string, labels: Record<string, string> =
   return total;
 }
 
+// Every line of region A's metrics that comes from its edge.
+export async function edgeMetrics(): Promise<string> {
+  const text = await (await fetch(`${METRICS}/metrics`)).text();
+  return text
+    .split("\n")
+    .filter((line) => line.startsWith("llm_router_edge_"))
+    .join("\n");
+}
+
 // Drills on region-a's classifier service (scripts/classifier.sh).
 export function classifierDrill(...args: string[]): void {
   execFileSync(join(ROOT, "scripts", "classifier.sh"), args, { cwd: ROOT, stdio: "pipe" });

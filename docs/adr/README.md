@@ -35,5 +35,6 @@
 | [0031](0031-each-region-decrypts-only-its-own-hostnames.md) | Each region decrypts only its own hostnames | Accepted |
 | [0032](0032-secrets-from-files-key-service-later.md) | Secrets are read from files at start; the key service comes later | Accepted |
 | [0033](0033-a-failed-grant-is-not-the-regional-ledgers-failure.md) | A failed grant is not the regional ledger's failure | Accepted |
+| [0034](0034-the-edge-limits-open-requests.md) | The edge limits open requests, and refuses in the API's format | Accepted |
 
 Open decisions (no ADR yet) are listed in `docs/roadmap.md` against the milestone that settles them.

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { EDGE_A, EDGE_B, chatThroughEdge, tokenFromEdge } from "../support/edge-client.ts";
 import { tenantHost } from "../support/router-fetch.ts";
-import { PROMPT_MARKER, eventually, logLines } from "./stack.ts";
+import { PROMPT_MARKER, edgeMetrics, eventually, logLines, metricValue } from "./stack.ts";
 
 const inA = tenantHost("dev-tenant-a");
 const chat = (port: number, name: string, token: string, requestId: string) =>
@@ -44,6 +44,15 @@ describe("through the edge", () => {
     expect(response.status).toBe(200);
     await response.text();
   });
+
+  it("the edge's counters reach its region's collector, without a hostname", async () => {
+    const requests = () =>
+      metricValue("llm_router_edge_cluster_upstream_rq_total", { envoy_cluster_name: "router" });
+    const before = await requests();
+    await (await chat(EDGE_A, inA, await tokenFromEdge(), randomUUID())).text();
+    expect(await eventually(async () => (await requests()) > before, 20_000)).toBe(true);
+    expect(await edgeMetrics()).not.toContain("example.com");
+  }, 30_000);
 
   it("another tenant's hostname is refused by the router", async () => {
     const other = tenantHost("dev-tenant-std");
