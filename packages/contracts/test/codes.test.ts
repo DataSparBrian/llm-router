@@ -83,7 +83,7 @@ describe("reason codes", () => {
     );
     expect(table).toEqual({
       FORWARDED: [200, "gateway", ""],
-      INVALID_REQUEST: [400, "router+gateway+ledger+classifier", ""],
+      INVALID_REQUEST: [400, "router+edge+gateway+ledger+classifier", ""],
       NOT_FOUND: [404, "router+gateway+ledger+classifier", ""],
       UNKNOWN_TIER: [404, "gateway", ""],
       METHOD_NOT_ALLOWED: [405, "router+gateway+ledger+classifier", ""],
@@ -93,7 +93,7 @@ describe("reason codes", () => {
       CONFIG_INVALID: [500, "router+gateway+ledger+classifier", ""],
       INTERNAL_ERROR: [500, "router+gateway+ledger+classifier", ""],
       UPSTREAM_ERROR: [502, "gateway", "router"],
-      GATEWAY_UNAVAILABLE: [502, "router", ""],
+      GATEWAY_UNAVAILABLE: [502, "router+edge", ""],
       GATEWAY_ERROR: [502, "router", ""],
       AUTH_REQUIRED: [401, "router", ""],
       TOKEN_INVALID: [401, "router", ""],
@@ -115,7 +115,8 @@ describe("reason codes", () => {
       IDEMPOTENCY_KEY_REUSED: [422, "router", ""],
       IDEMPOTENCY_UNAVAILABLE: [503, "router", ""],
       RATE_LIMITED: [429, "router", ""],
-      LOAD_SHED: [503, "router", ""],
+      LOAD_SHED: [503, "router+edge", ""],
+      SITE_UNAVAILABLE: [503, "edge", ""],
       QUOTA_UNAVAILABLE: [503, "router", ""],
       BUDGET_DOWNGRADED: [200, "router", ""],
       BUDGET_EXHAUSTED: [402, "router", ""],

@@ -9,6 +9,7 @@ const options: EdgeOptions = {
   admin: "127.0.0.1:9903",
   router: "127.0.0.1:3000",
   issuer: "127.0.0.1:3004",
+  maxRequests: 20,
   peers: {},
   certificates: "/etc/envoy/edge",
 };
@@ -41,6 +42,8 @@ test.each<[string, Partial<EdgeOptions>, string]>([
   ["forward without the other edge's address", { regions: forward }, "needs --peer region-b"],
   ["an address that close never uses", { peers }, "--peer region-b is not used"],
   ["a router address without a port", { router: "127.0.0.1" }, "not a host:port"],
+  ["no room for a single request", { maxRequests: 0 }, "--max-requests must be"],
+  ["a limit that is not a number", { maxRequests: Number("many") }, "--max-requests must be"],
   ["a port out of range", { listen: "127.0.0.1:70000" }, "not a host:port"],
 ])("refuses %s", (_, change, message) => {
   expect(() => edgeConfig({ ...options, ...change })).toThrow(message);

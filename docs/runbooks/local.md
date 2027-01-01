@@ -106,11 +106,21 @@ With port 8444 the same requests reach region B's edge, which is set to `wrong_r
 
 **A name of no configured region**, or a connection that is not TLS, is closed without a log line. To count them, ask the edge's admin port: `curl -s localhost:9903/stats | grep no_filter_chain_match`.
 
-**`edge_failure` in the edge's log** is a request that got no answer from the router or the issuer. `flags` holds [Envoy's reason](https://www.envoyproxy.io/docs/envoy/latest/configuration/observability/access_log/usage), such as `UF` (could not connect) or `UT` (answer took over 630 s). The client sees a 503 or 504 with a plain text body and no `x-llm-router-reason`.
+**`edge_failure` in the edge's log** is a request that got no answer from the router or the issuer. `flags` holds [Envoy's reason](https://www.envoyproxy.io/docs/envoy/latest/configuration/observability/access_log/usage), and `reason` what the client was told (ADR 0034):
+
+| `reason` | Meaning | Look at |
+|---|---|---|
+| `LOAD_SHED` | The edge has as many open requests as `--max-requests` allows | Why the router's own limits did not refuse first: is the quota store down, or `site_max_in_flight` above the edge's limit? |
+| `SITE_UNAVAILABLE` | No router accepts a connection | The router process |
+| `GATEWAY_UNAVAILABLE` | The router got the request and stopped, or took over 630 s | The router's log for the request id |
+| `INVALID_REQUEST` | Not valid HTTP, headers too large, or sent too slowly | The client |
+
+The edge's counters are in its region's metrics as `llm_router_edge_*`. To see the limit work, count `llm_router_edge_cluster_upstream_rq_active_overflow_total{envoy_cluster_name="router"}`, which rises by one for each request refused at the limit.
 
 In a deployment:
 
 - `node scripts/gen-edge.ts` (see its header) writes one region's Envoy configuration. Give the edge its own region's certificate and key only.
+- Choose `--max-requests` from memory: plan 33 MB for each open request if the router and the gateway run on the same machine, and leave room for everything else on it. Set the router's `site_max_in_flight` below it. With 16 GB free, 400 and 300 are a start.
 - Only other regions' edges should reach the `--peer-listen` port.
 - Envoy reads the certificate at start, so a renewed one needs a new edge: start it beside the old one, move traffic, and let the old one finish its streams (at most 630 s).
 

@@ -3,9 +3,12 @@
 import { randomUUID } from "node:crypto";
 import { connect as http2Connect } from "node:http2";
 import { request as httpsRequest } from "node:https";
+import { availableParallelism } from "node:os";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { errorBody, type ErrorReason } from "../../packages/contracts/src/codes.ts";
 import {
   DOMAIN,
+  MAX_REQUESTS,
   get,
   nameIn,
   openTls,
@@ -142,7 +145,7 @@ describe("requests through an edge", () => {
     const id = randomUUID();
     const headers = { "x-request-id": id };
     const answer = await get(ca, portA, inA, { path: "/broken", headers });
-    expect(answer).toMatchObject({ status: 503, app: "edge" });
+    expect(answer).toMatchObject({ status: 502, app: "edge" });
     await expect.poll(() => stack.logs("region-a"), LOG_WAIT).toContain(id);
     const line = stack
       .logs("region-a")
@@ -150,8 +153,9 @@ describe("requests through an edge", () => {
       .find((text) => text.includes(id));
     expect(JSON.parse(line ?? "")).toMatchObject({
       event: "edge_failure",
-      status: 503,
+      status: 502,
       flags: "UC",
+      reason: "GATEWAY_UNAVAILABLE",
     });
     expect(line).not.toContain("t-00000000000a");
   });
@@ -198,6 +202,72 @@ describe("limits", () => {
     );
     expect((await get(ca, portA, inA)).status).toBe(200);
     for (const one of await Promise.all(stuck)) expect(one.ms).toBeLessThan(10_000);
+  });
+});
+
+// M10 plan D5: what the edge answers itself looks like the router's own refusals.
+describe("the edge's own refusals", () => {
+  const refusal = (reason: ErrorReason, requestId: string, retryAfter?: string) => ({
+    reason,
+    retryAfter,
+    requestId,
+    body: errorBody(reason, requestId),
+  });
+  const withId = () => {
+    const id = randomUUID();
+    return { id, headers: { "x-request-id": id } };
+  };
+
+  it("over the limit: LOAD_SHED at once, and the requests under it are served whole", async () => {
+    const sent = Array.from({ length: 3 * MAX_REQUESTS }, async () => {
+      const { id, headers } = withId();
+      return { id, ...(await get(ca, portA, inA, { path: "/held", headers })) };
+    });
+    const answers = await Promise.all(sent);
+    const served = answers.filter(({ status }) => status === 200);
+    // Envoy may let one more through for each of its threads.
+    expect(served.length).toBeGreaterThanOrEqual(MAX_REQUESTS);
+    expect(served.length).toBeLessThanOrEqual(MAX_REQUESTS + availableParallelism());
+    for (const one of answers.filter(({ status }) => status !== 200)) {
+      expect(one.status).toBe(503);
+      expect(one.refusal).toEqual(refusal("LOAD_SHED", one.id, "2"));
+      expect(one.ms).toBeLessThan(1_000);
+    }
+    // The counter that the runbook names, so it must be among those sent to the collector.
+    const refused = await stack.counter("region-a", "cluster.router.upstream_rq_active_overflow");
+    expect(refused).toBe(answers.length - served.length);
+  });
+
+  it("the router stopped before its answer began: GATEWAY_UNAVAILABLE, not to be repeated", async () => {
+    const { id, headers } = withId();
+    const answer = await get(ca, portA, inA, { path: "/broken", headers });
+    expect(answer.status).toBe(502);
+    expect(answer.refusal).toEqual(refusal("GATEWAY_UNAVAILABLE", id));
+  });
+
+  it("headers too large: INVALID_REQUEST", async () => {
+    const { id, headers } = withId();
+    const large = { ...headers, "x-large": "x".repeat(70_000) };
+    const answer = await get(ca, portA, inA, { headers: large });
+    expect(answer.status).toBe(400);
+    expect([refusal("INVALID_REQUEST", id), refusal("INVALID_REQUEST", "invalid")]).toContainEqual(
+      answer.refusal,
+    );
+  });
+
+  it("does not repeat a request id of another shape", async () => {
+    for (const headers of [{}, { "x-request-id": 'a"b <script>' }] as Record<string, string>[]) {
+      const answer = await get(ca, portA, inA, { path: "/broken", headers });
+      expect(answer.refusal).toEqual(refusal("GATEWAY_UNAVAILABLE", "invalid"));
+    }
+  });
+
+  it("no router: SITE_UNAVAILABLE", async () => {
+    await stack.stopRouter("region-a");
+    const { id, headers } = withId();
+    const answer = await get(ca, portA, inA, { headers });
+    expect(answer.status).toBe(503);
+    expect(answer.refusal).toEqual(refusal("SITE_UNAVAILABLE", id, "2"));
   });
 });
 

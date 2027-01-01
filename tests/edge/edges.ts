@@ -19,13 +19,20 @@ export const nameIn = (region: string) => `t-00000000000a.${region}.${DOMAIN}`;
 type App = { server: Server; port: number };
 export type Edge = { container: string; port: number; peerPort: number; adminPort: number };
 
+export const MAX_REQUESTS = 20; // open at once, for each edge
+
 const SLOW_CHUNKS = 17; // one a second: longer than Envoy's default limit of 15 s
 
-// Answers every request with its own name, the path and the headers it received. /slow streams; /broken ends the connection.
+// Answers every request with its own name and the headers it received. /slow streams, /held answers
+// after 2 s, and /broken ends the connection.
 async function startApp(name: string): Promise<App> {
   const server = createServer((request, response) => {
     if (request.url === "/broken") {
       request.socket.destroy();
+      return;
+    }
+    if (request.url === "/held") {
+      setTimeout(() => response.end(JSON.stringify({ app: name, headers: {} })), 2_000);
       return;
     }
     if (request.url !== "/slow") {
@@ -62,6 +69,7 @@ export async function startEdges() {
   writeEdgeCertificates(dir, ["region-a", "region-b"], DOMAIN);
   const ca = readFileSync(join(dir, "ca.pem"), "utf8");
   const apps: App[] = [];
+  const routers: Partial<Record<Region, App>> = {};
   const edges = {
     "region-a": await ports("region-a"),
     "region-b": await ports("region-b"),
@@ -70,6 +78,7 @@ export async function startEdges() {
     const router = await startApp(`router ${region}`);
     const issuer = await startApp(`issuer ${region}`);
     apps.push(router, issuer);
+    routers[region] = router;
     const edge = edges[region];
     const config = edgeConfig({
       region,
@@ -83,6 +92,8 @@ export async function startEdges() {
       admin: `127.0.0.1:${String(edge.adminPort)}`,
       router: `127.0.0.1:${String(router.port)}`,
       issuer: `127.0.0.1:${String(issuer.port)}`,
+      maxRequests: MAX_REQUESTS,
+      collector: `127.0.0.1:${String(issuer.port)}`, // any server: only the choice of counters matters
       peers:
         region === "region-b"
           ? { "region-a": `127.0.0.1:${String(edges["region-a"].peerPort)}` }
@@ -104,6 +115,17 @@ export async function startEdges() {
     edges,
     logs: (region: Region) =>
       execFileSync("docker", ["logs", edges[region].container], { encoding: "utf8" }),
+    stopRouter: async (region: Region) => {
+      const router = routers[region];
+      router?.server.closeAllConnections();
+      await new Promise((done) => router?.server.close(done));
+    },
+    counter: async (region: Region, name: string) => {
+      const admin = `http://127.0.0.1:${String(edges[region].adminPort)}`;
+      const text = await (await fetch(`${admin}/stats`)).text();
+      const line = text.split("\n").find((one) => one.startsWith(`${name}: `));
+      return line === undefined ? undefined : Number(line.slice(name.length + 2));
+    },
     stop: (region: Region) => docker("stop", "--time", "1", edges[region].container),
     close: () => {
       for (const edge of Object.values(edges)) docker("rm", "-f", edge.container);
@@ -142,6 +164,16 @@ export type Answer = {
   app: string;
   received: IncomingHttpHeaders;
   certificateNames: string;
+  refusal?: Refusal; // for any status but 200
+  ms: number;
+};
+
+// What a client sees of a refusal, whoever made it.
+export type Refusal = {
+  reason: unknown;
+  retryAfter: unknown;
+  requestId: unknown;
+  body: unknown;
 };
 
 // One HTTPS request on a new connection. serverName is the TLS name, host the Host header.
@@ -151,6 +183,7 @@ export function get(
   serverName: string,
   options: { host?: string; path?: string; headers?: Record<string, string> } = {},
 ): Promise<Answer> {
+  const started = Date.now();
   return new Promise((done, fail) => {
     const outgoing = httpsRequest(
       {
@@ -176,6 +209,17 @@ export function get(
             app: body.app,
             received: body.headers,
             certificateNames: certificate.subjectaltname ?? "",
+            ms: Date.now() - started,
+            ...(fromApp
+              ? {}
+              : {
+                  refusal: {
+                    reason: incoming.headers["x-llm-router-reason"],
+                    retryAfter: incoming.headers["retry-after"],
+                    requestId: incoming.headers["x-request-id"],
+                    body: JSON.parse(text) as unknown,
+                  },
+                }),
           });
         });
       },

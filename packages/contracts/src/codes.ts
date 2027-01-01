@@ -23,7 +23,9 @@ export function isValidRequestId(value: string): boolean {
   return REQUEST_ID_PATTERN.test(value);
 }
 
-type App = "router" | "gateway" | "ledger" | "classifier";
+// edge: the proxy in front of a region's routers (ADR 0031). A client cannot tell its answers from the
+// router's, so the router's OpenAPI file lists both.
+export type App = "router" | "edge" | "gateway" | "ledger" | "classifier";
 
 type ReasonRow = {
   status: number;
@@ -74,8 +76,9 @@ export const REASONS = {
   },
   INVALID_REQUEST: {
     status: 400,
-    message: "The request body is not valid JSON or does not match the schema.",
-    emittedBy: ["router", "gateway", "ledger", "classifier"],
+    message:
+      "The request is malformed, or its body is not valid JSON or does not match the schema.",
+    emittedBy: ["router", "edge", "gateway", "ledger", "classifier"],
     passedThroughBy: [],
   },
   // The tier's provider cannot take this request; it was not called (M7, ADR 0027).
@@ -144,7 +147,7 @@ export const REASONS = {
   GATEWAY_UNAVAILABLE: {
     status: 502,
     message: "The provider gateway could not be reached in time.",
-    emittedBy: ["router"],
+    emittedBy: ["router", "edge"],
     passedThroughBy: [],
   },
   GATEWAY_ERROR: {
@@ -210,7 +213,14 @@ export const REASONS = {
   LOAD_SHED: {
     status: 503,
     message: "The site or the chosen tier is full for this lane. Retry after the given delay.",
-    emittedBy: ["router"],
+    emittedBy: ["router", "edge"],
+    passedThroughBy: [],
+  },
+  // No router of the region can be reached (ADR 0034).
+  SITE_UNAVAILABLE: {
+    status: 503,
+    message: "The region cannot serve requests right now. Retry after the given delay.",
+    emittedBy: ["edge"],
     passedThroughBy: [],
   },
   QUOTA_UNAVAILABLE: {
