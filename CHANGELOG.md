@@ -15,6 +15,10 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 - `npm run gen:config -- --region <name>` writes config with only that region's tenants and clients.
 - Reasons 421 `MISDIRECTED_REQUEST` and 425 `EARLY_DATA_REFUSED` in the router's API. The router sends 425 for a request with an `Early-Data` header, which a proxy adds when it passes on TLS early data.
 
+### Fixed
+
+- `npm run gen:config` times tenant patterns by processor time instead of time on the clock, so a busy machine no longer makes it refuse a fast pattern.
+
 ## [0.8.0] - 2026-12-31
 
 M8, output check: credentials are removed from answers before a client sees them, by a component that no request can go round. The router is also faster than v0.7.0, even with the check.
