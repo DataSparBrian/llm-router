@@ -178,10 +178,11 @@ export async function chat(
 
 // Call before a burst of requests. The test profile lets the signing keys expire after 45 s; when
 // they do, one request fetches them again and any others at that moment get 503 (ADR 0017). Keys
-// older than 30 s are refreshed by this request, so the burst has at least 15 s.
+// older than 30 s are refreshed by this request, so the burst has at least 15 s. Each region has keys of its own.
 export async function warmKeys(): Promise<void> {
-  const response = await chat(ROUTER, {});
-  await response.text();
+  const regionB = { authorization: `Bearer ${await requestToken("dev-client-b")}` };
+  const responses = await Promise.all([chat(ROUTER, {}), chat(ROUTER_B, {}, regionB)]);
+  for (const response of responses) await response.text();
 }
 
 type JaegerTrace = {
