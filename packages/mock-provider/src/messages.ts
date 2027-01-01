@@ -3,7 +3,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   CHUNKS,
-  CHUNK_GAP_MS,
   STALL_MS,
   contentBytes,
   json,
@@ -97,6 +96,7 @@ async function sendStream(
   body: MessagesBody,
   fault: FaultMode | undefined,
   wait: Wait,
+  gapMs: number,
   custom: CustomAnswer | undefined,
 ): Promise<void> {
   response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -130,7 +130,7 @@ async function sendStream(
       response.destroy();
       return;
     }
-    if (custom === undefined) await wait(CHUNK_GAP_MS);
+    if (custom === undefined) await wait(gapMs);
   }
   response.write(event("content_block_stop", { index }));
   response.write(
@@ -147,10 +147,11 @@ export async function answerMessages(
   body: MessagesBody,
   fault: FaultMode | undefined,
   wait: Wait,
+  gapMs: number,
   custom?: CustomAnswer,
 ): Promise<void> {
   if (body.stream === true) {
-    await sendStream(response, body, fault, wait, custom);
+    await sendStream(response, body, fault, wait, gapMs, custom);
     return;
   }
   const content = [{ type: "text", text: (custom?.chunks ?? CHUNKS).join("") }];

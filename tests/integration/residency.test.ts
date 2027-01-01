@@ -26,7 +26,7 @@ import {
 
 type Region = "region-a" | "region-b";
 const SERVICES = {
-  "region-a": ["router", "gateway", "issuer", "ledger-a", "classifier-a"],
+  "region-a": ["router", "router-2", "gateway", "issuer", "ledger-a", "classifier-a"],
   "region-b": ["router-b", "gateway-b", "issuer-b", "ledger-b", "classifier-b", "mock-b"],
 };
 const CONTAINERS = {

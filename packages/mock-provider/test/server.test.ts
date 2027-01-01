@@ -437,6 +437,18 @@ describe("a fault armed for one model (M6 Task 2)", () => {
   });
 });
 
+test("the pause between pieces can be made longer, until the next reset", async () => {
+  const timed = async () => {
+    const started = Date.now();
+    await (await chat(true)).text();
+    return Date.now() - started;
+  };
+  expect((await control("pace", { gapMs: 200 })).status).toBe(204);
+  const slow = await timed();
+  await control("reset");
+  expect(slow).toBeGreaterThan(2 * (await timed()));
+});
+
 describe("a custom answer (M8)", () => {
   const arm = (value: object) =>
     fetch(`${mock.url}/__control/next-answer`, { method: "POST", body: JSON.stringify(value) });

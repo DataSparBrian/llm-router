@@ -9,10 +9,12 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 - **Worth knowing when you upgrade (M10, ADR 0033):** the regional ledger waits up to 400 ms for a grant (`global_timeout_ms`, was 150) and the router up to 800 ms for a reserve (`ledger_timeout_ms`, was 300), so a global ledger about 85 ms away fits. If you set either yourself, keep the router's 400 ms above the ledger's, and upgrade the router first.
 
 - **Needed when you upgrade (M10, ADR 0034):** `gen-edge` has a new required option, `--max-requests`: how many requests the edge lets be open at once. Set it from the machine's memory and above the router's `site_max_in_flight`.
+- **Needed when you upgrade (M10, ADR 0035):** `gen-edge` takes `--routers-file <path>` instead of `--router <host:port>`. Write the list of routers to that file with `scripts/edge-routers.ts` before the edge starts. An edge without the file has no router.
 - The edge refuses in the API's error format, with a reason and the client's request id, instead of Envoy's plain text. Two statuses change: a router that stops before its answer begins is 502 `GATEWAY_UNAVAILABLE` (was 503), and malformed requests are 400 `INVALID_REQUEST`.
 
 ### Added
 
+- Several routers per region behind one edge (ADR 0035). A router can be replaced without cutting off an answer, and one that stops costs only the answers it had open. `GET /readyz` says whether a router can serve; the local stack runs two in region A, and `scripts/router-node.sh` stops, starts and drains them.
 - The reason `SITE_UNAVAILABLE` (503): no router of the region can be reached.
 - `gen-edge --collector` sends the edge's counters to the region's OpenTelemetry Collector, as `llm_router_edge_*`.
 

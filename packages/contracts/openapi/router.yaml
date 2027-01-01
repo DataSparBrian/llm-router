@@ -217,6 +217,30 @@ paths:
           content:
             application/json:
               schema: { type: object, required: [ status ], properties: { status: { const: ok } } }
+  /readyz:
+    get:
+      operationId: ready
+      description: For the proxy in front of the routers, which does not pass it on from outside (ADR 0035).
+      responses:
+        "200":
+          description: The router is configured and holds the keys to verify tokens.
+          content:
+            application/json:
+              schema: { type: object, required: [ status ], properties: { status: { const: ok } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+        "503":
+          description: It is not, or does not yet. It fetches missing keys when asked.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
+            retry-after:
+              $ref: "#/components/headers/RetryAfter"
 x-unrouted-responses:
   "404":
     description: Unknown path.

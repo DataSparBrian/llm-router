@@ -62,7 +62,7 @@ curl -s localhost:3004/healthz    # {"status":"ok"} from the issuer
 curl -s localhost:8090/__control/stats   # {"chat_requests":..,"faults_fired":..,"armed":..}
 ```
 
-The config file is validated when each app is built (ADR 0014), so a running app always has a valid config; edit `config/local.yaml`, then rerun `npm run gen:config` and `npm run build`. `/healthz` does not read Spin variables, so a healthy answer does not prove the origins and timeouts are valid; a chat request does.
+The config file is validated when each app is built (ADR 0014), so a running app always has a valid config; edit `config/local.yaml`, then rerun `npm run gen:config` and `npm run build`. `/healthz` does not read Spin variables, so a healthy answer does not prove the origins and timeouts are valid. The router's `/readyz` does, and that it has the issuer's keys; whether the other services answer, only a chat request shows.
 
 ## Get a token
 
@@ -90,7 +90,7 @@ Expect five `data:` chunks and `data: [DONE]`, with headers `x-request-id`, `x-l
 
 ## The edges
 
-Each region's edge (Envoy, ADR 0031) decrypts only names of its own region: `auth.<region>.<domain>` goes to the issuer, every other name to the router. Through region A's edge, with the `$SECRET`, `$TOKEN` and `$ROUTER_HOST` from above:
+Each region's edge (Envoy, ADR 0031) decrypts only names of its own region: `auth.<region>.<domain>` goes to the issuer, every other name to one of the region's routers. Region A has two here. Through region A's edge, with the `$SECRET`, `$TOKEN` and `$ROUTER_HOST` from above:
 
 ```sh
 AT_EDGE_A="--cacert .stack/edge/ca.pem --connect-to ::127.0.0.1:8443"
@@ -111,16 +111,33 @@ With port 8444 the same requests reach region B's edge, which is set to `wrong_r
 | `reason` | Meaning | Look at |
 |---|---|---|
 | `LOAD_SHED` | The edge has as many open requests as `--max-requests` allows | Why the router's own limits did not refuse first: is the quota store down, or `site_max_in_flight` above the edge's limit? |
-| `SITE_UNAVAILABLE` | No router accepts a connection | The router process |
+| `SITE_UNAVAILABLE` | No router accepts a connection, or the list is empty | The router processes |
 | `GATEWAY_UNAVAILABLE` | The router got the request and stopped, or took over 630 s | The router's log for the request id |
 | `INVALID_REQUEST` | Not valid HTTP, headers too large, or sent too slowly | The client |
 
 The edge's counters are in its region's metrics as `llm_router_edge_*`. To see the limit work, count `llm_router_edge_cluster_upstream_rq_active_overflow_total{envoy_cluster_name="router"}`, which rises by one for each request refused at the limit.
 
+### Several routers
+
+Region A's edge shares requests over `router` (node 1) and `router-2` (node 2), port 3019, log `.stack/logs/router-2.log` (ADR 0035). To see what the edge thinks of them (`healthy`, `/failed_active_hc` or draining) and how many requests each has open:
+
+```sh
+curl -s localhost:9903/clusters | grep -E '^router::.*(health_flags|rq_active)'
+```
+
+| To | Run | What clients notice |
+|---|---|---|
+| Replace a router | `scripts/router-node.sh drain 1`, then `start 1` | Nothing |
+| Rehearse a crash | `scripts/router-node.sh stop 1`, then `start 1` | Its open answers are cut off |
+
+`drain` can take as long as the longest open answer, at most 630 s. `start` lists the router once `/readyz` answers 200. If it never does, ask it why: `curl localhost:3000/readyz` says `misconfigured` (an address, limit or key it was started with is missing or not valid) or `no signing keys` (is the issuer up?). A request to a router's own port does not go through the edge, so `drain` does not wait for it.
+
 In a deployment:
 
+- Put the routers on the edge's list with `node scripts/edge-routers.ts <file> <host:port>...`. Write the file with that script also later: the edge notices only a file that is moved into place. Mark a router `<host:port>=draining` before you stop it.
+- Give each router its own key-value store file.
 - `node scripts/gen-edge.ts` (see its header) writes one region's Envoy configuration. Give the edge its own region's certificate and key only.
-- Choose `--max-requests` from memory: plan 33 MB for each open request if the router and the gateway run on the same machine, and leave room for everything else on it. Set the router's `site_max_in_flight` below it. With 16 GB free, 400 and 300 are a start.
+- Choose `--max-requests` from memory: plan 33 MB for each open request if the routers and the gateway run on the same machine, and leave room for everything else on it. Set the router's `site_max_in_flight` below it. With 16 GB free, 400 and 300 are a start.
 - Only other regions' edges should reach the `--peer-listen` port.
 - Envoy reads the certificate at start, so a renewed one needs a new edge: start it beside the old one, move traffic, and let the old one finish its streams (at most 630 s).
 

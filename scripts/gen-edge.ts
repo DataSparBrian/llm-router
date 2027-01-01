@@ -1,10 +1,12 @@
 // Writes the Envoy configuration of one region's edge (ADR 0031). The edge decrypts names of its own
 // region, and closes or passes on, still encrypted, a connection for another one.
 //   node scripts/gen-edge.ts --config config/local.yaml --region region-a --domain example.com \
-//     --listen 0.0.0.0:443 --admin 127.0.0.1:9903 --router 127.0.0.1:3000 --issuer 127.0.0.1:3004 \
-//     --max-requests 400 --certificates /etc/envoy/edge --out envoy.json \
+//     --listen 0.0.0.0:443 --admin 127.0.0.1:9903 --issuer 127.0.0.1:3004 \
+//     --routers-file /etc/envoy/edge/routers.json --max-requests 400 --certificates /etc/envoy/edge --out envoy.json \
 //     [--collector 127.0.0.1:4318] [--peer-listen 0.0.0.0:8445] [--peer region-b=edge-b.internal.example.com:8445]...
-// --max-requests: how many requests to the router may be open at once (ADR 0034). Set it from the
+// --routers-file: the list of routers to share requests over (ADR 0035), as Envoy sees it. Write it
+// with scripts/edge-routers.ts, also to change it while the edge runs.
+// --max-requests: how many requests to the routers together may be open at once (ADR 0034). Set it from the
 // memory of the machines behind this edge, and above the router's site_max_in_flight.
 // --collector: the region's OpenTelemetry Collector (OTLP over HTTP), for the edge's counters.
 // --certificates: the directory with tls.pem and tls.key, as Envoy sees it.
@@ -31,7 +33,7 @@ export type EdgeOptions = {
   listen: string;
   peerListen?: string;
   admin: string;
-  router: string;
+  routersFile: string;
   issuer: string;
   maxRequests: number;
   collector?: string;
@@ -48,19 +50,21 @@ const IDLE_TIMEOUT = "300s"; // a connection without traffic
 const MAX_CONNECTIONS = 10_000; // of the whole edge
 const MAX_ISSUER_REQUESTS = 100; // open at once; kept apart, so token requests cannot use up the router's
 const UNLIMITED = 1_000_000; // for Envoy's other limits, which queue requests or refuse too early
+const READY_PATH = "/readyz";
 const RETRY_AFTER_S = "2";
 const MAX_PASSED_ON = 1_000; // to each other region, so they cannot use up the edge
 const BUFFER_BYTES = 32_768; // per connection
+const MAX_RETRY_BODY = 1_114_112; // a whole request (1 MiB and some), kept until a router has taken it
 // The edge's counters that go to the collector; Envoy has hundreds.
 const COUNTERS =
   "(cluster\\.(router|issuer)\\.(upstream_rq_(active|total|active_overflow|retry)|upstream_cx_connect_fail|membership_(healthy|total))|http\\.edge\\.downstream_rq_(active|[1-5]xx)|listener\\..*\\.no_filter_chain_match)";
 
-const typed = (type: string, fields: object = {}) => ({
+export const typed = (type: string, fields: object = {}) => ({
   "@type": `type.googleapis.com/envoy.${type}`,
   ...fields,
 });
 
-function address(text: string) {
+export function address(text: string) {
   const match = /^([A-Za-z0-9.-]+):([0-9]{1,5})$/.exec(text);
   const port = Number(match?.[2]);
   if (match === null || port < 1 || port > 65_535) throw new Error(`not a host:port: ${text}`);
@@ -103,18 +107,70 @@ const openRequests = (limit: number) => ({
         max_requests: limit,
         max_connections: UNLIMITED,
         max_pending_requests: UNLIMITED,
+        max_retries: limit,
       },
     ],
   },
 });
 
+// The region's routers (ADR 0035). A new request goes to the one with the fewest open requests. Each
+// is asked every second whether it is ready; one that is not gets no new requests, but keeps those it
+// has. If none is ready, requests are sent anyway: under overload, slow answers to that question must
+// not take the whole region out. Failed requests do not count against a router, because routers
+// answer 503 on purpose, for example while a ledger is down.
+function routersCluster({ routersFile, maxRequests }: EdgeOptions) {
+  return {
+    name: "router",
+    type: "EDS",
+    connect_timeout: "2s",
+    eds_cluster_config: {
+      eds_config: {
+        path_config_source: {
+          path: routersFile,
+          watched_directory: { path: dirname(routersFile) },
+        },
+      },
+    },
+    lb_policy: "LEAST_REQUEST",
+    // By default Envoy holds a change of health back for 1 s, and a draining router would still get
+    // requests in that time.
+    common_lb_config: { update_merge_window: "0s" },
+    ignore_health_on_host_removal: true, // a router off the list gets nothing, ready or not
+    health_checks: [
+      {
+        timeout: "1s",
+        interval: "1s",
+        no_traffic_interval: "1s", // the default, 60 s, would leave an idle region blind
+        unhealthy_threshold: 2, // a 503 counts at once; this is for no answer
+        healthy_threshold: 1,
+        http_health_check: { path: READY_PATH },
+      },
+    ],
+    ...ONE_REQUEST_PER_CONNECTION,
+    ...openRequests(maxRequests),
+  };
+}
+
+// Tries another router only if no connection was made, so no request reaches two (ADR 0026).
+const NEXT_ROUTER = {
+  retry_on: "connect-failure",
+  num_retries: 3,
+  retry_host_predicate: [
+    {
+      name: "envoy.retry_host_predicates.previous_hosts",
+      typed_config: typed("extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate"),
+    },
+  ],
+  host_selection_retry_max_attempts: 5,
+};
+
 // The answers Envoy makes itself, in the API's error format (plan M10, D5). The first match wins.
 // A request id is echoed only if it has the allowed shape (REQUEST_ID_PATTERN).
 function ownAnswers() {
   const flags = (...names: string[]) => ({ response_flag_filter: { flags: names } });
-  const status = (from: number) => ({
+  const status = (code: number, op: "GE" | "EQ" = "GE") => ({
     status_code_filter: {
-      comparison: { op: "GE", value: { default_value: from, runtime_key: "edge.unused" } },
+      comparison: { op, value: { default_value: code, runtime_key: "edge.unused" } },
     },
   });
   const cases: { when: object; reason: ErrorReason; retry?: boolean }[] = [
@@ -123,6 +179,7 @@ function ownAnswers() {
     { when: flags("UH", "UF"), reason: "SITE_UNAVAILABLE", retry: true },
     // The router got the request and stopped, or took too long. It may have been charged.
     { when: status(500), reason: "GATEWAY_UNAVAILABLE" },
+    { when: status(404, "EQ"), reason: "NOT_FOUND" }, // READY_PATH, which is not for clients
     { when: status(400), reason: "INVALID_REQUEST" },
   ];
   const validId = {
@@ -184,9 +241,12 @@ function failureLog(region: string) {
 }
 
 function httpFilter({ region, domain }: EdgeOptions) {
-  const to = (name: string) => ({
-    routes: [{ match: { prefix: "/" }, route: { cluster: name, timeout: ANSWER_TIMEOUT } }],
-  });
+  const everything = { prefix: "/" };
+  const toIssuer = { route: { cluster: "issuer", timeout: ANSWER_TIMEOUT } };
+  const toRouter = {
+    route: { cluster: "router", timeout: ANSWER_TIMEOUT, retry_policy: NEXT_ROUTER },
+    request_body_buffer_limit: MAX_RETRY_BODY,
+  };
   return {
     name: "http",
     typed_config: typed(
@@ -214,9 +274,20 @@ function httpFilter({ region, domain }: EdgeOptions) {
           ignore_port_in_host_matching: true,
           request_headers_to_remove: ["x-envoy-external-address", "x-forwarded-for"],
           virtual_hosts: [
-            { name: "issuer", domains: [`auth.${region}.${domain}`], ...to("issuer") },
+            {
+              name: "issuer",
+              domains: [`auth.${region}.${domain}`],
+              routes: [{ match: everything, ...toIssuer }],
+            },
             // Every other name, also a wrong one: the router compares it (421).
-            { name: "router", domains: ["*"], ...to("router") },
+            {
+              name: "router",
+              domains: ["*"],
+              routes: [
+                { match: { path: READY_PATH }, direct_response: { status: 404 } },
+                { match: everything, ...toRouter },
+              ],
+            },
           ],
         },
         http_filters: [
@@ -324,10 +395,9 @@ function check(options: EdgeOptions): void {
 }
 
 // Sends the counters to the region's collector every 5 s. Without one they stay on the admin port.
-function countersTo({ region, collector }: EdgeOptions) {
+function countersTo({ collector }: EdgeOptions) {
   if (collector === undefined) return {};
   return {
-    node: { id: `edge-${region}`, cluster: "edge" },
     stats_config: {
       stats_matcher: { inclusion_list: { patterns: [{ safe_regex: { regex: COUNTERS } }] } },
     },
@@ -366,6 +436,7 @@ export function edgeConfig(options: EdgeOptions) {
   const collector =
     options.collector === undefined ? [] : [cluster("collector", options.collector)];
   return {
+    node: { id: `edge-${options.region}`, cluster: "edge" },
     ...countersTo(options),
     // Envoy refuses regular expressions that compile to more than 100 steps. Ours are fixed and short.
     layered_runtime: {
@@ -374,10 +445,7 @@ export function edgeConfig(options: EdgeOptions) {
     static_resources: {
       listeners,
       clusters: [
-        cluster("router", options.router, {
-          ...ONE_REQUEST_PER_CONNECTION,
-          ...openRequests(options.maxRequests),
-        }),
+        routersCluster(options),
         cluster("issuer", options.issuer, {
           ...ONE_REQUEST_PER_CONNECTION,
           ...openRequests(MAX_ISSUER_REQUESTS),
@@ -417,9 +485,9 @@ function main(): void {
   const text = { type: "string" } as const;
   const { values } = parseArgs({
     options: {
-      ...{ config: text, region: text, domain: text, listen: text, admin: text, router: text },
+      ...{ config: text, region: text, domain: text, listen: text, admin: text },
       ...{ issuer: text, certificates: text, out: text, "peer-listen": text },
-      ...{ "max-requests": text, collector: text },
+      ...{ "routers-file": text, "max-requests": text, collector: text },
       peer: { type: "string", multiple: true },
     },
   });
@@ -436,7 +504,7 @@ function main(): void {
     listen: need("listen"),
     ...(peerListen === undefined ? {} : { peerListen }),
     admin: need("admin"),
-    router: need("router"),
+    routersFile: need("routers-file"),
     issuer: need("issuer"),
     maxRequests: Number(need("max-requests")),
     ...(values.collector === undefined ? {} : { collector: values.collector }),

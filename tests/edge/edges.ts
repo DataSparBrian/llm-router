@@ -1,4 +1,4 @@
-// Two real edges, each in front of a stand-in router and issuer. Region A closes connections for
+// Two real edges, each in front of two stand-in routers and an issuer. Region A closes connections for
 // another region; region B passes them on.
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { connect } from "node:net";
 import { TLSSocket, connect as tlsConnect } from "node:tls";
 import { writeEdgeCertificates } from "../../scripts/gen-certs.ts";
+import { writeRouterList } from "../../scripts/edge-routers.ts";
 import { edgeConfig } from "../../scripts/gen-edge.ts";
 import { ROOT, freePort } from "../spin-smoke/spin.ts";
 
@@ -16,7 +17,12 @@ export const DOMAIN = "example.com";
 export type Region = "region-a" | "region-b";
 export const nameIn = (region: string) => `t-00000000000a.${region}.${DOMAIN}`;
 
-type App = { server: Server; port: number };
+type App = {
+  server: Server;
+  port: number;
+  ready: boolean; // what it answers the edge's question
+  seen: string[]; // the paths it was asked for
+};
 export type Edge = { container: string; port: number; peerPort: number; adminPort: number };
 
 export const MAX_REQUESTS = 20; // open at once, for each edge
@@ -26,7 +32,17 @@ const SLOW_CHUNKS = 17; // one a second: longer than Envoy's default limit of 15
 // Answers every request with its own name and the headers it received. /slow streams, /held answers
 // after 2 s, and /broken ends the connection.
 async function startApp(name: string): Promise<App> {
+  const state = { ready: true, seen: [] as string[] };
   const server = createServer((request, response) => {
+    if (request.url === "/readyz") {
+      response.writeHead(state.ready ? 200 : 503).end();
+      return;
+    }
+    state.seen.push(request.url ?? "");
+    if (request.url === "/refused") {
+      response.writeHead(503, { "x-llm-router-reason": "BUDGET_UNAVAILABLE" }).end("{}");
+      return;
+    }
     if (request.url === "/broken") {
       request.socket.destroy();
       return;
@@ -51,7 +67,7 @@ async function startApp(name: string): Promise<App> {
   });
   const port = await freePort();
   await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
-  return { server, port };
+  return Object.assign(state, { server, port });
 }
 
 function envoyImage(): string {
@@ -69,16 +85,20 @@ export async function startEdges() {
   writeEdgeCertificates(dir, ["region-a", "region-b"], DOMAIN);
   const ca = readFileSync(join(dir, "ca.pem"), "utf8");
   const apps: App[] = [];
-  const routers: Partial<Record<Region, App>> = {};
+  const routers = {} as Record<Region, [App, App]>;
   const edges = {
     "region-a": await ports("region-a"),
     "region-b": await ports("region-b"),
   };
   for (const region of ["region-a", "region-b"] as const) {
-    const router = await startApp(`router ${region}`);
+    // Both routers of a region answer alike; what each was asked is in its `seen`.
+    const pair: [App, App] = [
+      await startApp(`router ${region}`),
+      await startApp(`router ${region}`),
+    ];
     const issuer = await startApp(`issuer ${region}`);
-    apps.push(router, issuer);
-    routers[region] = router;
+    apps.push(...pair, issuer);
+    routers[region] = pair;
     const edge = edges[region];
     const config = edgeConfig({
       region,
@@ -90,7 +110,7 @@ export async function startEdges() {
       listen: `127.0.0.1:${String(edge.port)}`,
       peerListen: `127.0.0.1:${String(edge.peerPort)}`,
       admin: `127.0.0.1:${String(edge.adminPort)}`,
-      router: `127.0.0.1:${String(router.port)}`,
+      routersFile: "/etc/envoy/edge/routers.json",
       issuer: `127.0.0.1:${String(issuer.port)}`,
       maxRequests: MAX_REQUESTS,
       collector: `127.0.0.1:${String(issuer.port)}`, // any server: only the choice of counters matters
@@ -102,6 +122,7 @@ export async function startEdges() {
     });
     mkdirSync(join(dir, region), { recursive: true });
     writeFileSync(join(dir, region, "envoy.json"), JSON.stringify(config));
+    writeRouterList(join(dir, region, "routers.json"), pair.map(at));
     const mount = `${join(dir, region)}:/etc/envoy/edge:ro`;
     const command = ["envoy", "-c", "/etc/envoy/edge/envoy.json", "--disable-hot-restart"];
     docker(
@@ -115,10 +136,13 @@ export async function startEdges() {
     edges,
     logs: (region: Region) =>
       execFileSync("docker", ["logs", edges[region].container], { encoding: "utf8" }),
-    stopRouter: async (region: Region) => {
-      const router = routers[region];
-      router?.server.closeAllConnections();
-      await new Promise((done) => router?.server.close(done));
+    routers,
+    list: (region: Region, entries: string[]) => {
+      writeRouterList(join(dir, region, "routers.json"), entries);
+    },
+    stopRouter: async ({ server }: App) => {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
     },
     counter: async (region: Region, name: string) => {
       const admin = `http://127.0.0.1:${String(edges[region].adminPort)}`;
@@ -136,6 +160,8 @@ export async function startEdges() {
     },
   };
 }
+
+export const at = (app: App) => `127.0.0.1:${String(app.port)}`;
 
 async function ports(region: Region): Promise<Edge> {
   return {
@@ -181,7 +207,7 @@ export function get(
   ca: string,
   port: number,
   serverName: string,
-  options: { host?: string; path?: string; headers?: Record<string, string> } = {},
+  options: { host?: string; path?: string; headers?: Record<string, string>; body?: string } = {},
 ): Promise<Answer> {
   const started = Date.now();
   return new Promise((done, fail) => {
@@ -189,6 +215,7 @@ export function get(
       {
         ...{ host: "127.0.0.1", port, servername: serverName, ca, agent: false },
         path: options.path ?? "/",
+        method: options.body === undefined ? "GET" : "POST",
         headers: { ...options.headers, host: options.host ?? serverName },
       },
       (incoming) => {
@@ -225,7 +252,7 @@ export function get(
       },
     );
     outgoing.on("error", fail);
-    outgoing.end();
+    outgoing.end(options.body);
   });
 }
 

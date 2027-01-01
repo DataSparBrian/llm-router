@@ -186,6 +186,18 @@ describe("token check", () => {
     }
   });
 
+  it("/readyz: 200 with usable keys, 503 without or when misconfigured, and no refusal is logged", async () => {
+    const ask = async (options: Parameters<typeof setup>[0]) => {
+      const { deps, events } = setup(options);
+      const response = await handleRequest(new Request("http://127.0.0.1/readyz"), deps);
+      expect(events().some((e) => e.event === "request_failed")).toBe(false);
+      return response.status;
+    };
+    expect(await ask({})).toBe(200);
+    expect(await ask({ store: () => new MemoryStore() })).toBe(503);
+    expect(await ask({ variables: { gateway_origin: "not an origin" } })).toBe(503);
+  });
+
   it("/healthz needs no token", async () => {
     const { deps } = setup();
     expect((await handleRequest(new Request("http://router.test/healthz"), deps)).status).toBe(200);

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Starts a mock provider, a token issuer and a gateway per region and eight routers in the
+# Starts a mock provider, a token issuer and a gateway per region and nine routers in the
 # background:
 #   router                (ROUTER_PORT)             normal path, traced, region-a
+#   router-2              (ROUTER_2_PORT)           the same again, behind the same edge (ADR 0035),
+#                         with its own key cache and breakers
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
 #   router-no-collector   (ROUTER_NO_COLLECTOR_PORT) telemetry collector unreachable
 #   router-no-issuer      (ROUTER_NO_ISSUER_PORT)   issuer unreachable, own empty key cache
@@ -14,7 +16,7 @@
 # a classifier service per region (ADR 0021): classifier-a and classifier-b (CLASSIFIER_*_PORT),
 # whose model server is the mock provider's decision endpoint,
 # an edge per region (ADR 0031): edge-a and edge-b (EDGE_*_PORT), Envoy containers in front of
-# router and router-b,
+# router and router-2, and of router-b,
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
 # ledger-upkeep, which gives every dev tenant a budget and runs the expiry sweep every 30 s.
 # Every region has its own builds, keys and secrets (M9 plan D5, D11, D13), mock provider, quota
@@ -250,6 +252,7 @@ wait_healthy classifier-b "$CLASSIFIER_B_PORT"
 
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
 wait_healthy router "$ROUTER_PORT"
+start_router router-2 "$ROUTER_2_PORT" "$gateway" "$otlp" "" "$PWD/$STACK_DIR/router-2-auth-keys.db"
 start_router router-no-gateway "$ROUTER_NO_GATEWAY_PORT" "http://127.0.0.1:$UNUSED_PORT" "$otlp"
 start_router router-no-collector "$ROUTER_NO_COLLECTOR_PORT" "$gateway" "$dead_otlp"
 start_router router-no-issuer "$ROUTER_NO_ISSUER_PORT" "$gateway" "$otlp" \
@@ -266,15 +269,21 @@ ROUTER_SITE=local-provider \
   start_router router-provider "$ROUTER_PROVIDER_PORT" "http://127.0.0.1:$GATEWAY_PROVIDER_PORT" "$otlp"
 
 # The edges: region A's closes connections for region B, region B's passes them on to A.
-start_edge() { # letter, port, port for passed-on connections, admin, router, issuer and collector port, options
+start_edge() { # letter, port, port for passed-on connections, admin, issuer and collector port, options
   node scripts/gen-edge.ts --config "$STACK_DIR/config.yaml" --region "region-$1" \
     --domain "$HOST_DOMAIN" --listen "127.0.0.1:$2" --peer-listen "127.0.0.1:$3" \
-    --admin "127.0.0.1:$4" --router "127.0.0.1:$5" --issuer "127.0.0.1:$6" \
-    --max-requests "$EDGE_MAX_REQUESTS" --collector "127.0.0.1:$7" \
-    --certificates /etc/envoy/edge --out "$STACK_DIR/edge/region-$1/envoy.json" "${@:8}"
+    --admin "127.0.0.1:$4" --issuer "127.0.0.1:$5" \
+    --routers-file /etc/envoy/edge/routers.json \
+    --max-requests "$EDGE_MAX_REQUESTS" --collector "127.0.0.1:$6" \
+    --certificates /etc/envoy/edge --out "$STACK_DIR/edge/region-$1/envoy.json" "${@:7}"
   docker compose -f deploy/local/compose.yaml up -d --force-recreate "edge-$1"
 }
-start_edge a "$EDGE_A_PORT" "$EDGE_A_PEER_PORT" "$EDGE_A_ADMIN_PORT" "$ROUTER_PORT" \
+# The routers each edge shares requests over; scripts/router-node.sh changes region A's list.
+rm -f "$STACK_DIR"/run/router-node-*
+node scripts/edge-routers.ts "$STACK_DIR/edge/region-a/routers.json" \
+  "127.0.0.1:$ROUTER_PORT" "127.0.0.1:$ROUTER_2_PORT"
+node scripts/edge-routers.ts "$STACK_DIR/edge/region-b/routers.json" "127.0.0.1:$ROUTER_B_PORT"
+start_edge a "$EDGE_A_PORT" "$EDGE_A_PEER_PORT" "$EDGE_A_ADMIN_PORT" \
   "$ISSUER_PORT" "$OTLP_PORT"
-start_edge b "$EDGE_B_PORT" "$EDGE_B_PEER_PORT" "$EDGE_B_ADMIN_PORT" "$ROUTER_B_PORT" \
+start_edge b "$EDGE_B_PORT" "$EDGE_B_PEER_PORT" "$EDGE_B_ADMIN_PORT" \
   "$ISSUER_B_PORT" "$OTLP_B_PORT" --peer "region-a=127.0.0.1:$EDGE_A_PEER_PORT"

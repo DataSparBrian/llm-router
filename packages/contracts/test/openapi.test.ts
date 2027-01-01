@@ -30,7 +30,7 @@ function load(app: keyof typeof files): OpenApiDocument {
 function responses(doc: OpenApiDocument): [string, ResponseObject][] {
   const all: [string, ResponseObject][] = [];
   for (const [path, operations] of Object.entries(doc.paths)) {
-    if (path === "/healthz") continue;
+    if (path === "/healthz" || path === "/readyz") continue;
     for (const operation of Object.values(operations))
       all.push(...Object.entries(operation.responses));
   }
