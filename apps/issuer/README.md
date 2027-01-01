@@ -20,7 +20,7 @@ sequenceDiagram
 | Route | Meaning |
 |---|---|
 | `POST /oauth/token` | OAuth 2.0 client credentials (RFC 6749 §4.4). Client id and secret in HTTP Basic; form body `grant_type=client_credentials`, optional `scope` (a subset of the client's scopes). Answer: `access_token`, `token_type: Bearer`, `expires_in`, `scope`, with `Cache-Control: no-store`. Errors use the OAuth error codes (`invalid_client` 401; `invalid_request`, `unsupported_grant_type`, `invalid_scope` 400). |
-| `GET /.well-known/jwks.json` | Public keys: the current signing key, `next_public_key` if set, and `previous_public_keys` from the config, each kid once. `Cache-Control: max-age=300`. |
+| `GET /.well-known/jwks.json` | Public keys: the current signing key, `next_public_key` if set, and `previous_public_keys` of its region from the config, each kid once. `Cache-Control: max-age=300`. |
 | `GET /healthz` | `{"status":"ok"}` |
 
 The full contract is `packages/contracts/openapi/issuer.yaml`.

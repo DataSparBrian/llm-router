@@ -115,9 +115,9 @@ describe.each(PROVIDERS)("answers from the $format provider", ({ client, tier })
 
 describe("a router fault", () => {
   const PATH = "/v1/tiers/small/chat/completions";
-  const { kid, key } = Object.entries(devKeys("assertion.json") as Record<string, string>).map(
-    ([id, raw]) => ({ kid: id, key: raw }),
-  )[0] ?? { kid: "", key: "" };
+  const { kid, key } = Object.entries(
+    devKeys("region-a/assertion.json") as Record<string, string>,
+  ).map(([id, raw]) => ({ kid: id, key: raw }))[0] ?? { kid: "", key: "" };
 
   // What a router with a fault could still send: a correctly signed request of its own making.
   async function signedHeaders(path: string, body: string, requestId: string) {

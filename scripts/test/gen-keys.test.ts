@@ -9,9 +9,8 @@ import {
   DECIDE_TENANTS,
   PROVIDER_TENANTS,
   LEDGER_DB_ROLES,
-  classifierKeys,
-  ledgerKeys,
   redisAcl,
+  regionKeys,
   signingKey,
   LEDGER_TEST_TENANTS,
   devHostLabel,
@@ -63,7 +62,9 @@ test("a generated signing key has a valid public JWK and a private member only i
 
 test("the stack config lists the current key as previous, so it outlives a rotation drill", () => {
   const key = signingKey("kid-1");
-  const issuer = parseIssuerConfig(stackConfig(example, {}, [key.publicJwk]));
+  const issuer = parseIssuerConfig(
+    stackConfig(example, {}, [{ region: "region-a", ...key.publicJwk }]),
+  );
   expect(issuer.previous_public_keys.map((jwk) => jwk.kid)).toEqual(["kid-1"]);
 });
 
@@ -122,25 +123,24 @@ test("the Redis ACL stores password hashes only and limits the router user to it
   expect(lines.find((line) => line.startsWith("user admin "))).toContain("~* &* +@all");
 });
 
-test("ledger keys: two distinct keys of 32 bytes per audience, and one password per database role", () => {
-  const ledger = ledgerKeys("abc");
-  expect(Object.keys(ledger.keys)).toEqual(["ledger", "ledger-global", "ledger-admin"]);
-  const all = Object.values(ledger.keys).flatMap((pair) => Object.values(pair));
-  expect(new Set(all).size).toBe(6);
-  for (const key of all) expect(Buffer.from(key, "base64url")).toHaveLength(32);
-  expect(Object.keys(ledger.keys["ledger-admin"])).toEqual([
-    "ledger-admin-abc-1",
-    "ledger-admin-abc-2",
+test("a region's keys: two of 32 bytes per caller audience, their ids naming it and the region", () => {
+  const keys = regionKeys("region-a", "abc");
+  const pairs = { assertion: keys.assertion, classifier: keys.classifier, ...keys.ledger };
+  expect(Object.keys(pairs)).toEqual([
+    "assertion",
+    "classifier",
+    "ledger",
+    "ledger-global",
+    "ledger-admin",
   ]);
-  expect(Object.keys(ledger.db)).toEqual([...LEDGER_DB_ROLES]);
-});
-
-test("classifier keys: two distinct 32-byte keys whose kids name the audience", () => {
-  const keys = classifierKeys("abc");
-  expect(Object.keys(keys)).toEqual(["classifier-abc-1", "classifier-abc-2"]);
-  const values = Object.values(keys);
-  expect(new Set(values).size).toBe(2);
+  const values = Object.values(pairs).flatMap((pair) => Object.values(pair));
+  expect(new Set(values).size).toBe(10);
   for (const key of values) expect(Buffer.from(key, "base64url")).toHaveLength(32);
+  expect(Object.keys(keys.ledger["ledger-admin"])).toEqual([
+    "ledger-admin-region-a-abc-1",
+    "ledger-admin-region-a-abc-2",
+  ]);
+  expect(keys.signing.kid).not.toBe(keys.next.kid);
 });
 
 test("the table tenant blocks on every table detector, each raising the table category", () => {
@@ -202,16 +202,15 @@ test("the M6 proof's tenants use the default tier order, or move from a full tie
   });
 });
 
+const files = secretFiles({
+  regions: { "region-a": regionKeys("region-a", "x"), "region-b": regionKeys("region-b", "x") },
+  globalAdmin: { "admin-1": "a".repeat(43) },
+  databases: Object.fromEntries(LEDGER_DB_ROLES.map((role) => [role, `password of ${role}`])),
+  quotaProxy: "b",
+});
+
 test("each service has a file for every variable its manifest marks secret, and no other", () => {
-  const files = secretFiles({
-    signing: {},
-    next: {},
-    assertion: { "hmac-1": "a" },
-    classifier: classifierKeys("x"),
-    ledger: ledgerKeys("x"),
-    quotaProxy: "b",
-    providerKey: "c",
-  });
+  expect(Object.keys(files)).toHaveLength(13);
   for (const [directory, values] of Object.entries(files)) {
     const [region, service = ""] = directory.split("/");
     const app = service.replace("-next", "");
@@ -221,4 +220,32 @@ test("each service has a file for every variable its manifest marks secret, and 
     const expected = region === "global" ? secret.filter((name) => name !== "global_key") : secret;
     expect(Object.keys(values).sort(), directory).toEqual(expected.sort());
   }
+});
+
+test("two regions have no secret in common (M9 plan D13)", () => {
+  // Each key of a kid:key list on its own, so a shared key shows under another id too.
+  const secretsOf = (region: string) =>
+    Object.entries(files)
+      .filter(([directory]) => directory.startsWith(`${region}/`))
+      .flatMap(([, values]) => Object.entries(values))
+      // One quota store serves both regions until Task 6 gives each its own.
+      .filter(([name]) => name !== "quota_store_password")
+      .flatMap(([name, value]) =>
+        name.endsWith("_keys") ? value.split(",").map((entry) => entry.split(":")[1]) : [value],
+      );
+  const inB = new Set(secretsOf("region-b"));
+  expect(inB.size).toBeGreaterThan(10);
+  expect(secretsOf("region-a").filter((value) => inB.has(value))).toEqual([]);
+});
+
+test("the global ledger knows each region by its own key", () => {
+  const entries = (files["global/ledger"]?.caller_keys ?? "").split(",");
+  expect(entries.map((entry) => entry.split("/")[0])).toEqual([
+    "region-a",
+    "region-a",
+    "region-b",
+    "region-b",
+  ]);
+  const signsWith = files["region-b/ledger"]?.global_key ?? "";
+  expect(entries.find((entry) => entry.endsWith(signsWith))).toMatch(/^region-b\//);
 });

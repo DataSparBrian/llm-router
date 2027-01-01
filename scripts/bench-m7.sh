@@ -64,8 +64,9 @@ build_old() {
     const [old, stack] = process.argv.slice(1);
     const read = (file) => JSON.parse(readFileSync(`${stack}/keys/${file}.json`, "utf8"));
     const { stackConfig } = await import(`${old}/scripts/gen-keys.ts`);
+    const retired = { region: "region-a", ...read("region-a/signing").publicJwk };
     const example = readFileSync(`${old}/config/example.yaml`, "utf8");
-    const config = stackConfig(example, read("clients"), [read("signing").publicJwk]);
+    const config = stackConfig(example, read("clients"), [retired]);
     writeFileSync(`${old}/.stack/config.yaml`, config);
   ' "$OLD_DIR" "$PWD/$STACK_DIR"
   (cd "$OLD_DIR" && node scripts/gen-config.ts .stack/config.yaml && npm run build)
@@ -86,7 +87,7 @@ start_old() { # name, copied from, app, its port, new port
     grep -q '^\[outbound_http\]' "$OLD_DIR/apps/$3/runtime-config.toml" ||
       sed -i.bak '/^\[outbound_http\]/,$d' "$config"
   fi
-  command="$(sed -e "s#--from apps/$3 #--from $OLD_DIR/apps/$3 #" \
+  command="$(sed -e "s#--from $BUILD_DIR/region-a/apps/$3 #--from $OLD_DIR/apps/$3 #" \
     -e "s#--listen 127.0.0.1:$4 #--listen 127.0.0.1:$5 #" \
     -e "s#GATEWAY_ORIGIN=http://127.0.0.1:$GATEWAY_PORT #GATEWAY_ORIGIN=http://127.0.0.1:$OLD_GATEWAY_PORT #" \
     -e "s#$STACK_DIR/$2-runtime-config.toml#$config#" "$STACK_DIR/run/$2.cmd")"

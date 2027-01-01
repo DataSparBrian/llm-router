@@ -25,20 +25,18 @@ function post(
   return responseTo((onAnswer) => httpsRequest(options, onAnswer), body);
 }
 
-async function tokenFromEdge(): Promise<string> {
-  const secret = (devKeys("clients.json") as Record<string, string>)["dev-client-a"] ?? "";
+async function tokenFromEdge(
+  port = EDGE_A,
+  client = "dev-client-a",
+  region = "region-a",
+): Promise<string> {
+  const secret = (devKeys("clients.json") as Record<string, string>)[client] ?? "";
   const headers = {
-    authorization: `Basic ${btoa(`dev-client-a:${secret}`)}`,
+    authorization: `Basic ${btoa(`${client}:${secret}`)}`,
     "content-type": "application/x-www-form-urlencoded",
   };
-  const name = `auth.region-a.${HOST_DOMAIN}`;
-  const response = await post(
-    EDGE_A,
-    name,
-    "/oauth/token",
-    headers,
-    "grant_type=client_credentials",
-  );
+  const name = `auth.${region}.${HOST_DOMAIN}`;
+  const response = await post(port, name, "/oauth/token", headers, "grant_type=client_credentials");
   expect(response.status).toBe(200);
   return ((await response.json()) as { access_token: string }).access_token;
 }
@@ -71,6 +69,18 @@ describe("through the edge", () => {
     );
     expect(logged, "region A's router logged the client's request id").toBe(true);
     expect(logLines("router-b").some((line) => line.requestId === requestId)).toBe(false);
+  });
+
+  it("a region B client gets its token from region B's own issuer, and an answer", async () => {
+    const token = await tokenFromEdge(EDGE_B, "dev-client-b", "region-b");
+    const response = await chat(
+      EDGE_B,
+      tenantHost("dev-tenant-b", "region-b"),
+      token,
+      randomUUID(),
+    );
+    expect(response.status).toBe(200);
+    await response.text();
   });
 
   it("another tenant's hostname is refused by the router", async () => {

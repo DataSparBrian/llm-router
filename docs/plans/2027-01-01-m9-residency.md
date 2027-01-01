@@ -124,8 +124,10 @@ A throwaway setup on a small cloud machine, with the Envoy image and Spin versio
 
 **Files:** `scripts/gen-keys.ts`, `scripts/stack-up.sh`, `apps/*/build.js`, `apps/*/spin.toml`, `apps/ledger/src/{global,handler,settings}.ts`.
 
-- [ ] **Step 1:** Failing tests: gateway A refuses a call signed with region B's keys that names region A, and so do the classifier and the ledger; the global ledger refuses a grant for A signed with B's key; A's and B's secret directories have no value in common.
-- [ ] **Step 2:** Implement, with an issuer per region and a build per region.
+- [x] **Step 1:** Failing tests: gateway A refuses a call signed with region B's keys that names region A, and so do the classifier and the ledger; the global ledger refuses a grant for A signed with B's key; A's and B's secret directories have no value in common.
+- [x] **Step 2:** Implement, with an issuer per region and a build per region.
+
+**As built:** `scripts/build-regions.sh` builds each region in its own copy of the apps, so `apps/*/build.js` and `spin.toml` did not change. The ledger has no config file and keeps one build. The global ledger's `caller_keys` entries carry the region (`region/kid:key`). Retired signing keys in the config now name their region: without that, region B's issuer would have published region A's old key, and B's routers would have trusted it. The quota store's password is still shared until Task 6.
 
 ### Task 6: Stores and telemetry per region
 

@@ -32,7 +32,7 @@ The contract is `packages/contracts/openapi/ledger.yaml`. Every route but `/heal
 |---|---|---|
 | `ledger_role` | required | `regional` or `global` |
 | `region` | required | Signed into every accepted assertion; `global` for the global ledger |
-| `caller_keys` | required, secret | Accepted keys (`kid:base64url,…`, at least 32 bytes each) for the role's callers: audience `ledger` (regional) or `ledger-global` (global) |
+| `caller_keys` | required, secret | Accepted keys (`kid:base64url,…`, at least 32 bytes each) for the role's callers: audience `ledger` (regional) or `ledger-global` (global). The global ledger's entries start with the region that holds the key, `region/kid:base64url`: it grants only to the region whose key signed the request |
 | `admin_keys` | required, secret | Accepted keys for audience `ledger-admin` |
 | `db_host` | required | `host:port` of the PostgreSQL proxy on this machine |
 | `db_name`, `db_user` | required | The ledger's database and login role |

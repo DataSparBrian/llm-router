@@ -339,6 +339,49 @@ describe("settle, expire and spend", () => {
 });
 
 describe("global ledger", () => {
+  const grantFor = (region: string) => ({
+    region,
+    tenant: "t",
+    month: "2026-12",
+    shortfallMicro: 5,
+  });
+
+  test("a grant is only for the region whose key signed the call (M9 plan D13)", async () => {
+    const global = fakeGlobal();
+    const { log, events } = captureLog();
+    const d = deps(GLOBAL_VARIABLES, { global: global.db, log });
+    const ask = async (region: string) =>
+      handleRequest(
+        await signed("POST", "/v1/leases/grant", grantFor(region), "globalB", { region: "global" }),
+        d,
+      );
+    const refused = await ask("region-a");
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("x-llm-router-reason")).toBe("ASSERTION_INVALID");
+    expect(events().at(-1)).toMatchObject({ assertionFailure: "wrong_region" });
+    expect(global.calls).toEqual([]);
+    expect((await ask("region-b")).status).toBe(200);
+    expect(global.calls).toEqual([expect.stringMatching(/^grant region-b t /)]);
+  });
+
+  test.each([
+    ["a key without a region", "gk1:KEY"],
+    ["an empty region", "/gk1:KEY"],
+    ["one key of two without a region", "region-a/gk1:KEY,gk2:KEY"],
+    ["one key id for two regions", "region-a/gk1:KEY,region-b/gk1:KEY"],
+  ])("caller_keys with %s is a wrong setting", async (_, keys) => {
+    const key = Buffer.from(KEYS.global).toString("base64url");
+    const variables = { ...GLOBAL_VARIABLES, caller_keys: keys.replaceAll("KEY", key) };
+    const response = await handleRequest(
+      await signed("POST", "/v1/leases/grant", grantFor("region-a"), "global", {
+        region: "global",
+      }),
+      deps(variables, { global: fakeGlobal().db }),
+    );
+    expect(response.status).toBe(500);
+    expect(response.headers.get("x-llm-router-reason")).toBe("CONFIG_INVALID");
+  });
+
   test("a grant for a closed month is 409 MONTH_CLOSED", async () => {
     const response = await handleRequest(
       await signed(

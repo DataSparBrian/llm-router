@@ -8,8 +8,8 @@ import { ROOT, startSpinApp, type SpinApp } from "./spin.ts";
 // Needs `npm run gen:dev` (keys and a config with the dev clients) before the build.
 const keys = (file: string) =>
   JSON.parse(readFileSync(join(ROOT, ".stack", "keys", file), "utf8")) as Record<string, unknown>;
-const signing = keys("signing.json") as { kid: string; privateJwk: object };
-const next = keys("next.json") as { publicJwk: object };
+const signing = keys("region-a/signing.json") as { kid: string; privateJwk: object };
+const next = keys("region-a/next.json") as { publicJwk: object };
 const secrets = keys("clients.json") as Record<string, string>;
 let issuer: SpinApp;
 

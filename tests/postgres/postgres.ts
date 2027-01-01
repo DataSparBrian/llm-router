@@ -16,8 +16,8 @@ export const DATABASES = {
 export type Ledger = keyof typeof DATABASES;
 
 export function ledgerPasswords(): Record<string, string> {
-  const file = join(ROOT, process.env.STACK_DIR ?? ".stack", "keys", "ledger.json");
-  return (JSON.parse(readFileSync(file, "utf8")) as { db: Record<string, string> }).db;
+  const file = join(ROOT, process.env.STACK_DIR ?? ".stack", "keys", "ledger-db.json");
+  return JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
 }
 
 export type PsqlResult = { output: string; status: number | null };

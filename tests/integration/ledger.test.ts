@@ -67,11 +67,12 @@ const taken = new Set<string>();
 async function tenantWith(budget: string[]) {
   const tenant = unusedTenant();
   ledgerAdmin("budget", tenant, ...budget);
-  const signer = signingKeyFile("signing.json");
+  const tokenFor = (region: string) =>
+    signedToken(signingKeyFile("signing.json", region), { tenant, region });
   return {
     tenant,
-    a: await signedToken(signer, { tenant, region: "region-a" }),
-    b: await signedToken(signer, { tenant, region: "region-b" }),
+    a: await tokenFor("region-a"),
+    b: await tokenFor("region-b"),
   };
 }
 
@@ -291,10 +292,10 @@ describe("ledger failure drills", () => {
 
   it("a settle that never arrives is charged in full by the sweep; a late settle corrects it", async () => {
     const { tenant } = await tenantWith(["100000000", "stop"]);
-    const keys = (devKeys("ledger.json") as { keys: Record<string, Record<string, string>> }).keys;
+    const keys = devKeys("region-a/ledger.json") as Record<string, Record<string, string>>;
     const [kid, raw] = Object.entries(keys.ledger ?? {})[0] ?? ["", ""];
     const parsed = parseAssertionKey(kid, raw);
-    if (parsed === undefined) throw new Error("no ledger key in .stack/keys/ledger.json");
+    if (parsed === undefined) throw new Error("no ledger key in .stack/keys/region-a/ledger.json");
     const signer = {
       kid,
       key: await importHmacKey(parsed.raw, "sign"),

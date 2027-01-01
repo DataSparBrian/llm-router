@@ -8,6 +8,7 @@ import {
   parseRouterConfig,
 } from "../../packages/contracts/src/config.ts";
 import { checkPatternTimes, splitConfig } from "../gen-config.ts";
+import { signingKey } from "../gen-keys.ts";
 
 const example = readFileSync(new URL("../../config/example.yaml", import.meta.url), "utf8");
 
@@ -178,7 +179,7 @@ type Source = {
   router: { tenants: Record<string, Record<string, unknown>> };
   gateway: { tiers: Record<string, Record<string, unknown>> };
   classifier: { model: Record<string, unknown> };
-  issuer: { clients: Record<string, Record<string, unknown>> };
+  issuer: { clients: Record<string, Record<string, unknown>>; previous_public_keys?: unknown[] };
 };
 const LABEL_A = "t-00000000000a";
 const LABEL_B = "t-00000000000b";
@@ -233,6 +234,29 @@ test("a build for one region holds no tenant, client or detector of another", ()
     expect(text).not.toMatch(/tenant-b|client-b|client-ab-b|borealis|region-b/);
     expect(text).not.toContain(LABEL_B);
   }
+});
+
+// The public half of an Ed25519 key, as a retired signing key is listed.
+const retiredKey = (region: string) => ({
+  region,
+  ...signingKey(`retired-${region}`).publicJwk,
+});
+
+test("a region's issuer publishes no key that signed for another region (M9 plan D5)", () => {
+  const source = twoRegions((s) => {
+    s.issuer.previous_public_keys = [retiredKey("region-a"), retiredKey("region-b")];
+  });
+  const kids = (region?: string) =>
+    parseIssuerConfig(split(source, region).issuer).previous_public_keys.map((key) => key.kid);
+  expect(kids("region-b")).toEqual(["retired-region-b"]);
+  expect(kids()).toEqual(["retired-region-a", "retired-region-b"]);
+});
+
+test("a retired signing key of an unknown region is refused", () => {
+  const source = twoRegions((s) => {
+    s.issuer.previous_public_keys = [retiredKey("region-x")];
+  });
+  expect(() => split(source)).toThrow("issuer.previous_public_keys[0].region");
 });
 
 test("without a region the build holds every tenant and client", () => {

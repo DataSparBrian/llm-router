@@ -29,7 +29,7 @@ it("no service's secret is in a process's arguments, a restart file or a log", (
   for (const file of [join(ROOT, ".stack/run"), join(ROOT, ".stack/logs")].flatMap(filesIn)) {
     Object.assign(places, { [file]: readFileSync(file, "utf8") });
   }
-  expect(places["process arguments"]).toContain("--from apps/router");
+  expect(places["process arguments"]).toContain("/apps/router");
   for (const [place, text] of Object.entries(places)) {
     // Not toContain: its failure message would print the secret.
     expect(

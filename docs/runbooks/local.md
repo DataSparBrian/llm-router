@@ -13,7 +13,7 @@ The local stack is the mock provider, the token issuer, the provider gateway and
 
 ```sh
 npm run gen:dev                                     # dev keys in .stack/keys, then apps/*/config/*.yaml
-npm run build                                       # builds both Wasm components
+npm run build:stack                                 # the apps, built once per region, in .stack/build
 docker compose -f deploy/local/compose.yaml up -d   # Collector (4318, metrics 8889), Jaeger (16686), Redis behind its proxy (6380, admin 9901)
 scripts/stack-up.sh
 scripts/wait-ready.sh                               # waits up to 120 s, exits 1 if anything is not up
@@ -26,7 +26,7 @@ scripts/wait-ready.sh                               # waits up to 120 s, exits 1
 | router | 3000 | `.stack/logs/router.log` |
 | router whose gateway is unreachable | 3002 | `.stack/logs/router-no-gateway.log` |
 | router whose trace collector is unreachable | 3003 | `.stack/logs/router-no-collector.log` |
-| token issuer | 3004 | `.stack/logs/issuer.log` |
+| token issuers of region-a and region-b | 3004, 3017 | `.stack/logs/issuer.log`, `issuer-b.log` |
 | router whose issuer is unreachable, own empty key cache | 3005 | `.stack/logs/router-no-issuer.log` |
 | regional ledgers, region-a and region-b | 3006, 3007 | `.stack/logs/ledger-a.log`, `ledger-b.log` |
 | global ledger | 3008 | `.stack/logs/ledger-global.log` |
@@ -36,9 +36,9 @@ scripts/wait-ready.sh                               # waits up to 120 s, exits 1
 | router at its own site (`local-provider`), whose gateway (3016) has one provider per tier on 8091 to 8094; they run only during `tests/integration/provider.test.ts` | 3015 | `.stack/logs/router-provider.log` |
 | edges of region-a and region-b (HTTPS, started by `stack-up.sh`) | 8443, 8444 | `docker compose -f deploy/local/compose.yaml logs edge-a edge-b` |
 
-Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `ROUTER_DECIDE_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 45 s (production: 300 s and 86,400 s).
+Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ISSUER_B_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `ROUTER_DECIDE_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 45 s (production: 300 s and 86,400 s).
 
-`npm run gen:dev` writes new keys on every run: the issuer's signing key and the next one, two router-to-gateway HMAC keys, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read from `.stack/redis` and `.stack/proxy`), and six clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`), `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute) and `dev-client-load` (tenant `dev-tenant-load`, limits the load tests never reach), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): the client list is part of the issuer's built config, and Redis and the proxy read their passwords at start.
+`npm run gen:dev` writes new keys on every run: for each region (`.stack/keys/<region>/`), its issuer's signing key and the next one and two keys for each kind of call between its services; for both, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read from `.stack/redis` and `.stack/proxy`), and six clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`), `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute) and `dev-client-load` (tenant `dev-tenant-load`, limits the load tests never reach), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build:stack`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): each region's client list is part of its issuer's built config, and Redis and the proxy read their passwords at start.
 
 The quota store has its own tests: `npm run test:redis` (needs the redis and proxy containers; it waits for the proxy's `/ready`).
 
@@ -166,7 +166,7 @@ What a refused request looks like: no or malformed `Authorization` is 401 `AUTH_
 
 ### Where the secrets are
 
-Each service reads its secrets once, when it starts, from a directory of its own (ADR 0032): `scripts/with-secrets.sh <directory> <name>... -- <command>`. Every file is named after the Spin variable it fills, which is marked `secret = true` in the service's `spin.toml`. In the local stack the directories are `.stack/secrets/<region>/<service>`, written by `npm run gen:dev`.
+Each service reads its secrets once, when it starts, from a directory of its own (ADR 0032): `scripts/with-secrets.sh <directory> <name>... -- <command>`. No secret is shared by two regions, except the quota store's password while the local stack has one quota store for both. Every file is named after the Spin variable it fills, which is marked `secret = true` in the service's `spin.toml`. In the local stack the directories are `.stack/secrets/<region>/<service>`, written by `npm run gen:dev`.
 
 A service does not start when a file is missing, empty, or readable by everyone on the machine; the message names the file. To fill a directory from a secret store, use what your platform has for that, such as a store's agent that writes templates, a CSI volume or systemd credentials. Three things to get right:
 
@@ -190,15 +190,15 @@ Spin gets the values in its environment, so the user the service runs as, and th
 
 ### Rotate the signing key
 
-The router caches the issuer's public keys (ADR 0017) and refreshes them at most every 30 s, and only once its copy is older than `key_cache_fresh_s`. So publish the next key first and wait at least `key_cache_fresh_s` plus 30 s before signing with it:
+Every region has its own issuer and signing key, and its routers trust no other (ADR 0031), so a rotation concerns one region. In the local stack the commands below act on region-a; put `ISSUER_REGION=region-b` in front for the other. The router caches the issuer's public keys (ADR 0017) and refreshes them at most every 30 s, and only once its copy is older than `key_cache_fresh_s`. So publish the next key first and wait at least `key_cache_fresh_s` plus 30 s before signing with it:
 
 ```sh
-scripts/issuer.sh start current publish-next   # 1. publish next.json's public key
+scripts/issuer.sh start current publish-next   # 1. publish .stack/keys/region-a/next.json's public key
 sleep 32                                       #    production: key_cache_fresh_s (300 s) + 30 s
 scripts/issuer.sh start next                   # 2. sign with next.json
 ```
 
-Tokens signed with the old key keep working until they expire, because the old key stays published: in this stack `gen-keys.ts` lists it under `issuer.previous_public_keys`; in production, move the old public key there when you switch, and remove it once the longest token lifetime (`max_lifetime_s`) has passed. `tests/integration/auth.test.ts` runs this drill on every CI run.
+Tokens signed with the old key keep working until they expire, because the old key stays published: in this stack `gen-keys.ts` lists it under `issuer.previous_public_keys`; in production, move the old public key there when you switch, with the `region` whose issuer signed with it, and remove it once the longest token lifetime (`max_lifetime_s`) has passed. `tests/integration/auth.test.ts` runs this drill on every CI run.
 
 ### Issuer down
 
@@ -215,7 +215,7 @@ Use it after removing a key that must stop working at once (a leaked key): the n
 
 ```sh
 scripts/stack-down.sh
-rm -f apps/router/.spin/auth-keys.db     # the routers' key-value store (runtime-config.toml)
+rm -f .stack/region-a-auth-keys.db       # the key-value store of region-a's routers
 scripts/stack-up.sh && scripts/wait-ready.sh
 ```
 
@@ -278,7 +278,7 @@ Each chat request makes one call to the quota store (Redis, through the Envoy pr
 Limits are part of the router's built config (ADR 0014), so a change is a deploy. Add or edit the tenant under `router.quotas.tenants` (any of `requests_per_minute`, `tokens_per_minute`, `max_in_flight_share`; the rest come from `default`), then:
 
 ```sh
-npm run gen:config && npm run build
+npm run build:stack -- config/local.yaml
 scripts/stack-down.sh && scripts/stack-up.sh && scripts/wait-ready.sh
 ```
 
@@ -442,7 +442,7 @@ Regions keep serving from the slices they already hold. A reservation that needs
 
 ### Rotate a ledger key
 
-Every ledger accepts two keys per caller audience (`caller_keys`, `admin_keys`, as `kid:key,kid:key`), so a key is rotated without refusing anyone: add the new key to the ledger's accepted keys and redeploy it, move the callers (the routers' `ledger_kid` and `ledger_key`, the regional ledgers' `global_kid` and `global_key`, the operator's `LEDGER_ADMIN_KID` and `LEDGER_ADMIN_KEY`) to the new key, then remove the old one. A caller signing with a key the ledger does not accept is refused 401: the router logs `ledgerFailure` `auth` on every paid request, which fail closed, and the breaker does not open, so the failure stays loud (`scripts/ledger.sh wrong-key` and `right-key` rehearse it).
+Every ledger accepts two keys per caller audience (`caller_keys`, `admin_keys`, as `kid:key,kid:key`; in the global ledger's `caller_keys` each entry starts with the region that holds the key, `region/kid:key`), so a key is rotated without refusing anyone: add the new key to the ledger's accepted keys and redeploy it, move the callers (the routers' `ledger_kid` and `ledger_key`, the regional ledgers' `global_kid` and `global_key`, the operator's `LEDGER_ADMIN_KID` and `LEDGER_ADMIN_KEY`) to the new key, then remove the old one. A caller signing with a key the ledger does not accept is refused 401: the router logs `ledgerFailure` `auth` on every paid request, which fail closed, and the breaker does not open, so the failure stays loud (`scripts/ledger.sh wrong-key` and `right-key` rehearse it). The global ledger also refuses a grant for a region other than the one its key belongs to, with `assertionFailure` `wrong_region`: look for the key under the wrong region in its `caller_keys`.
 
 ## Screening
 

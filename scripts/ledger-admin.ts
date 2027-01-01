@@ -4,7 +4,7 @@
 //   node scripts/ledger-admin.ts expire <region-a|region-b> [maxRows]
 // Ledgers: LEDGER_GLOBAL_ORIGIN, LEDGER_A_ORIGIN, LEDGER_B_ORIGIN (default: the local stack's
 // ports from scripts/stack-env.sh). Key: LEDGER_ADMIN_KID and LEDGER_ADMIN_KEY, or else the first
-// ledger-admin key in .stack/keys/ledger.json. Prints the ledger's JSON answer; exits 1 on an error.
+// ledger-admin key in .stack/keys/<ledger>/ledger.json. Prints the ledger's JSON answer; exits 1 on an error.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -81,14 +81,18 @@ export function origin(ledger: Ledger, env: NodeJS.ProcessEnv): string {
   return env[originVariable] ?? `http://127.0.0.1:${env[portVariable] ?? port}`;
 }
 
-function adminKey(env: NodeJS.ProcessEnv): { kid: string; raw: Uint8Array<ArrayBuffer> } {
+function adminKey(
+  ledger: Ledger,
+  env: NodeJS.ProcessEnv,
+): { kid: string; raw: Uint8Array<ArrayBuffer> } {
   let kid = env.LEDGER_ADMIN_KID ?? null;
   let key = env.LEDGER_ADMIN_KEY ?? null;
   if (kid === null || key === null) {
-    const file = new URL(`../${env.STACK_DIR ?? ".stack"}/keys/ledger.json`, import.meta.url);
-    const keys = (
-      JSON.parse(readFileSync(file, "utf8")) as { keys: Record<string, Record<string, string>> }
-    ).keys;
+    const file = new URL(
+      `../${env.STACK_DIR ?? ".stack"}/keys/${ledger}/ledger.json`,
+      import.meta.url,
+    );
+    const keys = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, string>>;
     const first = Object.entries(keys["ledger-admin"] ?? {})[0];
     kid = first?.[0] ?? null;
     key = first?.[1] ?? null;
@@ -99,7 +103,7 @@ function adminKey(env: NodeJS.ProcessEnv): { kid: string; raw: Uint8Array<ArrayB
 }
 
 export async function run(command: Command, env: NodeJS.ProcessEnv): Promise<Response> {
-  const { kid, raw } = adminKey(env);
+  const { kid, raw } = adminKey(command.ledger, env);
   const signer = {
     kid,
     key: await importHmacKey(raw, "sign"),
