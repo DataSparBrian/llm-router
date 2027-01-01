@@ -9,6 +9,10 @@
 //                                 db: { <role>: password } } for the ledger databases' login roles
 //   .stack/keys/classifier.json router-to-classifier HMAC keys (ADR 0021), audience classifier:
 //                               { kid: base64url }, two so a rotation can be drilled
+//   .stack/secrets/<region>/<service>/<Spin variable>
+//                               what each service reads at start (scripts/with-secrets.sh), from the
+//                               values above; global/ledger is the global ledger's, and issuer-next
+//                               signs with next.json
 //   .stack/redis/users.acl      Redis users for the local quota store (hashes only)
 //   .stack/proxy/proxy-password, redis-password
 //                               the proxy's two passwords (deploy/local/compose.yaml mounts
@@ -205,6 +209,57 @@ export function classifierKeys(stamp: string): Record<string, string> {
   };
 }
 
+type KeySet = Record<string, string>; // kid to key
+const accepted = (keys: KeySet) =>
+  Object.entries(keys)
+    .map(([kid, key]) => `${kid}:${key}`)
+    .join(",");
+const signing = (keys: KeySet) => Object.values(keys)[0] ?? ""; // callers sign with the first
+
+// The secret files of each service (ADR 0032): a directory per region and service, a file per Spin
+// variable marked secret in the service's spin.toml.
+export function secretFiles(material: {
+  signing: object;
+  next: object;
+  assertion: KeySet;
+  classifier: KeySet;
+  ledger: ReturnType<typeof ledgerKeys>;
+  quotaProxy: string;
+  providerKey: string;
+}): Record<string, Record<string, string>> {
+  const { assertion, classifier, ledger } = material;
+  const admin = accepted(ledger.keys["ledger-admin"]);
+  const files: Record<string, Record<string, string>> = {
+    "global/ledger": {
+      caller_keys: accepted(ledger.keys["ledger-global"]),
+      admin_keys: admin,
+      db_password: ledger.db.ledger_global_app ?? "",
+    },
+  };
+  for (const region of ["region-a", "region-b"]) {
+    files[`${region}/issuer`] = { signing_key: JSON.stringify(material.signing) };
+    files[`${region}/issuer-next`] = { signing_key: JSON.stringify(material.next) };
+    files[`${region}/router`] = {
+      assertion_key: signing(assertion),
+      classifier_key: signing(classifier),
+      ledger_key: signing(ledger.keys.ledger),
+      quota_store_password: material.quotaProxy,
+    };
+    files[`${region}/gateway`] = {
+      assertion_keys: accepted(assertion),
+      tier_frontier_key: material.providerKey,
+    };
+    files[`${region}/classifier`] = { assertion_keys: accepted(classifier) };
+    files[`${region}/ledger`] = {
+      caller_keys: accepted(ledger.keys.ledger),
+      admin_keys: admin,
+      db_password: ledger.db[`ledger_${region.replace("-", "_")}_app`] ?? "",
+      global_key: signing(ledger.keys["ledger-global"]),
+    };
+  }
+  return files;
+}
+
 // The Spin smoke test runs the detector table (packages/detect/test/fixtures.ts) through the built
 // router as this tenant: every table detector raises one safety category and the tenant blocks,
 // so a row that matches is refused 403 and a row that does not is served (M5 Task 4).
@@ -359,13 +414,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     writeFileSync(path(file), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   };
   const stamp = Date.now().toString(36);
-  const signing = signingKey(`dev-${stamp}-1`);
-  write(".stack/keys/signing.json", signing);
-  write(".stack/keys/next.json", signingKey(`dev-${stamp}-2`));
-  write(".stack/keys/assertion.json", {
+  const current = signingKey(`dev-${stamp}-1`);
+  const next = signingKey(`dev-${stamp}-2`);
+  write(".stack/keys/signing.json", current);
+  write(".stack/keys/next.json", next);
+  const assertion = {
     [`hmac-${stamp}-1`]: randomBytes(32).toString("base64url"),
     [`hmac-${stamp}-2`]: randomBytes(32).toString("base64url"),
-  });
+  };
+  write(".stack/keys/assertion.json", assertion);
   const secrets = Object.fromEntries(
     Object.keys(CLIENTS).map((id) => [id, randomBytes(32).toString("base64url")]),
   );
@@ -394,7 +451,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   );
   const ledger = ledgerKeys(stamp);
   write(".stack/keys/ledger.json", ledger);
-  write(".stack/keys/classifier.json", classifierKeys(stamp));
+  const classifier = classifierKeys(stamp);
+  write(".stack/keys/classifier.json", classifier);
+  const files = secretFiles({
+    signing: current.privateJwk,
+    next: next.privateJwk,
+    ...{ assertion, classifier, ledger },
+    quotaProxy: quota.proxy,
+    providerKey: secret(), // the mock provider accepts any
+  });
+  for (const [service, values] of Object.entries(files)) {
+    const dir = path(`.stack/secrets/${service}`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const [name, value] of Object.entries(values)) {
+      writeFileSync(`${dir}/${name}`, value, { mode: 0o600 });
+    }
+  }
   shared(".stack/postgres/superuser", secret());
   for (const [role, password] of Object.entries(ledger.db)) {
     shared(`.stack/postgres/${role}`, password);
@@ -403,7 +475,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   writeEdgeCertificates(path(".stack/edge"), ["region-a", "region-b"], domain);
   writeFileSync(
     path(".stack/config.yaml"),
-    stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, [signing.publicJwk]),
+    stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, [current.publicJwk]),
   );
-  console.log("wrote .stack/keys/*, .stack/edge/* and .stack/config.yaml");
+  console.log("wrote .stack/keys/*, .stack/secrets/*, .stack/edge/* and .stack/config.yaml");
 }

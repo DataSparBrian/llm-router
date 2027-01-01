@@ -164,6 +164,30 @@ Logs stay in `.stack/logs` until the next `stack-up.sh` overwrites them.
 
 What a refused request looks like: no or malformed `Authorization` is 401 `AUTH_REQUIRED`; a token that fails verification is 401 `TOKEN_INVALID` with `WWW-Authenticate: Bearer realm="llm-router", error="invalid_token"`, and the router log's `authFailure` gives the cause (`expired`, `bad_signature`, `unknown_kid`, `wrong_region`, ...); a token without the `chat` scope is 403 `INSUFFICIENT_SCOPE`. The router never reads the body of a refused request. A call to the gateway that the router did not sign is 401 `ASSERTION_INVALID`, cause in the gateway log's `assertionFailure`.
 
+### Where the secrets are
+
+Each service reads its secrets once, when it starts, from a directory of its own (ADR 0032): `scripts/with-secrets.sh <directory> <name>... -- <command>`. Every file is named after the Spin variable it fills, which is marked `secret = true` in the service's `spin.toml`. In the local stack the directories are `.stack/secrets/<region>/<service>`, written by `npm run gen:dev`.
+
+A service does not start when a file is missing, empty, or readable by everyone on the machine; the message names the file. To fill a directory from a secret store, use what your platform has for that, such as a store's agent that writes templates, a CSI volume or systemd credentials. Three things to get right:
+
+- Give each service only its own directory, and no region the directory of another.
+- Files must not be readable by everyone. Kubernetes mounts secrets with mode 0644 unless you set `defaultMode: 0400`.
+- Keep the directory in memory (tmpfs) where the platform allows it.
+
+Spin gets the values in its environment, so the user the service runs as, and the machine's administrator, can read them from the running process.
+
+**To change a secret,** replace the file and restart the service. What that does to requests:
+
+| Secret | Read by | Two at a time? | While it changes |
+|---|---|---|---|
+| `signing_key` | issuer | Yes | Nothing refused, if you follow the steps below |
+| `assertion_key` and `assertion_keys` | router; gateway | Yes | Nothing refused: new key to the gateway, then to the routers, then remove the old one |
+| `classifier_key` and `assertion_keys` | router; classifier | Yes | The same order. A mistake costs flags, never requests |
+| `ledger_key`, `global_key`, `caller_keys`, `admin_keys` | router, ledgers, operator | Yes | The same order ("Rotate a ledger key") |
+| `db_password` | each ledger | No | Paid requests are 503 `BUDGET_UNAVAILABLE` in that region from the change in PostgreSQL until its ledger has restarted; free tiers go on. For the global ledger: nothing, unless a region's slice of a budget runs out in that time |
+| `quota_store_password` | router | The proxy can accept two (`downstream_auth_passwords`) | Nothing refused if the proxy accepts both for a while. Otherwise limits are not enforced and Flex and Batch are 503 `QUOTA_UNAVAILABLE` until the routers have restarted |
+| `tier_frontier_key` and other provider keys | gateway | If the provider lets two keys be valid | Nothing refused if the old key stays valid until every gateway has restarted. If not, see "A revoked provider key" |
+
 ### Rotate the signing key
 
 The router caches the issuer's public keys (ADR 0017) and refreshes them at most every 30 s, and only once its copy is older than `key_cache_fresh_s`. So publish the next key first and wait at least `key_cache_fresh_s` plus 30 s before signing with it:

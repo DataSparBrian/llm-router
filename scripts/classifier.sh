@@ -59,9 +59,11 @@ case "${1:-}" in
   pause) signal_tree STOP ;;
   resume) signal_tree CONT ;;
   wrong-key)
-    key="$(node -p 'require("node:crypto").randomBytes(32).toString("base64url")')"
-    command="$(sed -E "s/SPIN_VARIABLE_ASSERTION_KEYS=[^ ]+/SPIN_VARIABLE_ASSERTION_KEYS=wrong-1:$key/" \
-      "$STACK_DIR/run/$name.cmd")"
+    right="$STACK_DIR/secrets/region-a/classifier"
+    wrong="$STACK_DIR/secrets/region-a/classifier-wrong-key"
+    (umask 077 && mkdir -p "$wrong" && cp "$right"/* "$wrong/" &&
+      node -p '"wrong-1:" + require("node:crypto").randomBytes(32).toString("base64url")' >"$wrong/assertion_keys")
+    command="$(sed "s#$right #$wrong #" "$STACK_DIR/run/$name.cmd")"
     touch "$wrong_key_marker"
     start_it "$command"
     ;;

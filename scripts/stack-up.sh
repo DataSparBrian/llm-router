@@ -48,8 +48,9 @@ start() {
     echo "$name is already running; run scripts/stack-down.sh first" >&2
     exit 1
   fi
-  # The command is kept, owner-only, so drills (scripts/ledger.sh) can restart one process.
-  (umask 077 && printf '%q ' "$@" >"$STACK_DIR/run/$name.cmd")
+  # The command is kept so drills (scripts/ledger.sh) can restart one process. It names the secret
+  # files but holds no secret.
+  printf '%q ' "$@" >"$STACK_DIR/run/$name.cmd"
   "$@" >"$STACK_DIR/logs/$name.log" 2>&1 &
   echo $! >"$STACK_DIR/pids/$name.pid"
   echo "started $name (pid $!)"
@@ -100,26 +101,23 @@ start_router() {
   local config
   config="$(runtime_config "$name" "$auth_keys")"
   otel_env "$collector"
-  start "$name" env \
+  start "$name" scripts/with-secrets.sh "$secrets/$region/router" \
+    assertion_key classifier_key ledger_key quota_store_password -- env \
     SPIN_VARIABLE_ISSUER_ORIGIN="$issuer_origin" \
     SPIN_VARIABLE_REGION="$region" \
     SPIN_VARIABLE_HOST_DOMAIN="$HOST_DOMAIN" \
     SPIN_VARIABLE_ASSERTION_KID="$assertion_kid" \
-    SPIN_VARIABLE_ASSERTION_KEY="$assertion_key" \
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
     SPIN_VARIABLE_KEY_CACHE_FRESH_S="$KEY_CACHE_FRESH_S" \
     SPIN_VARIABLE_KEY_CACHE_STALE_S="$KEY_CACHE_STALE_S" \
     SPIN_VARIABLE_QUOTA_STORE_ADDRESS="redis://127.0.0.1:$QUOTA_PROXY_PORT" \
-    SPIN_VARIABLE_QUOTA_STORE_PASSWORD="$quota_password" \
     SPIN_VARIABLE_SITE_ID="${ROUTER_SITE:-$SITE_ID}" \
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
     SPIN_VARIABLE_TIER_MAX_IN_FLIGHT="${ROUTER_TIER_CAPACITY:-$TIER_MAX_IN_FLIGHT}" \
     SPIN_VARIABLE_LEDGER_ORIGIN="$ledger" \
-    SPIN_VARIABLE_LEDGER_KID="$(ledger_signing ledger kid)" \
-    SPIN_VARIABLE_LEDGER_KEY="$(ledger_signing ledger key)" \
+    SPIN_VARIABLE_LEDGER_KID="$ledger_kid" \
     SPIN_VARIABLE_CLASSIFIER_ORIGIN="$classifier" \
-    SPIN_VARIABLE_CLASSIFIER_KID="$(read_classifier kid)" \
-    SPIN_VARIABLE_CLASSIFIER_KEY="$(read_classifier key)" \
+    SPIN_VARIABLE_CLASSIFIER_KID="$classifier_kid" \
     SPIN_VARIABLE_CLASSIFIER_AUDIENCE=classifier \
     OTEL_SERVICE_NAME=llm-router-edge \
     "${otel[@]}" \
@@ -137,39 +135,18 @@ if [[ ! -f "$keys/signing.json" ]]; then
   exit 1
 fi
 
-# Router-to-gateway HMAC keys (ADR 0016): the gateway accepts both, the routers sign with the first.
-read_assertion() {
-  node -e 'const keys = Object.entries(require(process.argv[1]));
-    const pick = { all: () => keys.map(([kid, key]) => `${kid}:${key}`).join(","),
-      kid: () => keys[0][0], key: () => keys[0][1] };
-    process.stdout.write(pick[process.argv[2]]());' "$PWD/$keys/assertion.json" "$1"
+# The id of the key a caller signs with: the first of a file's keys, or of one audience in it. The
+# keys themselves are read by scripts/with-secrets.sh.
+first_kid() { # file, [audience]
+  node -e 'const all = require(process.argv[1]);
+    process.stdout.write(Object.keys(process.argv[2] ? all.keys[process.argv[2]] : all)[0]);' \
+    "$PWD/$keys/$1" "${2:-}"
 }
-assertion_keys="$(read_assertion all)"
-assertion_kid="$(read_assertion kid)"
-assertion_key="$(read_assertion key)"
-# Router-to-classifier HMAC keys (ADR 0021), the same shape as assertion.json.
-read_classifier() {
-  node -e 'const keys = Object.entries(require(process.argv[1]));
-    const pick = { all: () => keys.map(([kid, key]) => `${kid}:${key}`).join(","),
-      kid: () => keys[0][0], key: () => keys[0][1] };
-    process.stdout.write(pick[process.argv[2]]());' "$PWD/$keys/classifier.json" "$1"
-}
-quota_password="$(node -p 'require(process.argv[1]).proxy' "$PWD/$keys/quota.json")"
-
-# Budget ledger keys (ADR 0016 assertions, one key pair per audience) and database passwords.
-ledger_keys() {
-  node -e 'const k = require(process.argv[1]).keys[process.argv[2]];
-    process.stdout.write(Object.entries(k).map(([kid, key]) => `${kid}:${key}`).join(","));' \
-    "$PWD/$keys/ledger.json" "$1"
-}
-ledger_signing() { # first kid or key of an audience
-  node -e 'const k = Object.entries(require(process.argv[1]).keys[process.argv[2]])[0];
-    process.stdout.write(process.argv[3] === "kid" ? k[0] : k[1]);' "$PWD/$keys/ledger.json" "$1" "$2"
-}
-ledger_db_password() {
-  node -e 'process.stdout.write(require(process.argv[1]).db[process.argv[2]]);' \
-    "$PWD/$keys/ledger.json" "$1"
-}
+assertion_kid="$(first_kid assertion.json)"
+classifier_kid="$(first_kid classifier.json)"
+ledger_kid="$(first_kid ledger.json ledger)"
+ledger_global_kid="$(first_kid ledger.json ledger-global)"
+secrets="$STACK_DIR/secrets"
 
 mock="http://127.0.0.1:$MOCK_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
@@ -186,18 +163,17 @@ start_gateway() {
   local name="$1" port="$2" region="$3"
   local small="${4:-$mock}" large="${5:-$mock}" frontier="${6:-$mock}" economy="${7:-$mock}"
   otel_env "$otlp"
-  start "$name" env \
+  start "$name" scripts/with-secrets.sh "$secrets/$region/gateway" \
+    assertion_keys tier_frontier_key -- env \
     OTEL_SERVICE_NAME=llm-router-gateway \
     "${otel[@]}" \
     SPIN_VARIABLE_TIER_SMALL_ORIGIN="$small" \
     SPIN_VARIABLE_TIER_LARGE_ORIGIN="$large" \
     SPIN_VARIABLE_TIER_FRONTIER_ORIGIN="$frontier" \
     SPIN_VARIABLE_TIER_ECONOMY_ORIGIN="$economy" \
-    SPIN_VARIABLE_TIER_FRONTIER_KEY=mock \
     SPIN_VARIABLE_UPSTREAM_HEADERS_TIMEOUT_MS="$GATEWAY_HEADERS_MS" \
     SPIN_VARIABLE_UPSTREAM_IDLE_TIMEOUT_MS="$GATEWAY_IDLE_MS" \
     SPIN_VARIABLE_UPSTREAM_TOTAL_TIMEOUT_MS="$GATEWAY_TOTAL_MS" \
-    SPIN_VARIABLE_ASSERTION_KEYS="$assertion_keys" \
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
     SPIN_VARIABLE_REGION="$region" \
     spin up --from apps/gateway --listen "127.0.0.1:$port"
@@ -210,41 +186,39 @@ start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" \
   "http://127.0.0.1:$PROVIDER_FRONTIER_PORT" "http://127.0.0.1:$PROVIDER_ECONOMY_PORT"
 
 start_ledger() {
-  local name="$1" port="$2" role="$3" region="$4" database="$5" caller_audience="$6"
+  local name="$1" port="$2" role="$3" region="$4" database="$5"
+  local names=(caller_keys admin_keys db_password)
+  [[ "$role" == "global" ]] || names+=(global_key)
   otel_env "$otlp"
-  start "$name" env \
+  start "$name" scripts/with-secrets.sh "$secrets/$region/ledger" "${names[@]}" -- env \
     OTEL_SERVICE_NAME=llm-router-ledger \
     "${otel[@]}" \
     SPIN_VARIABLE_LEDGER_ROLE="$role" \
     SPIN_VARIABLE_REGION="$region" \
-    SPIN_VARIABLE_CALLER_KEYS="$(ledger_keys "$caller_audience")" \
-    SPIN_VARIABLE_ADMIN_KEYS="$(ledger_keys ledger-admin)" \
     SPIN_VARIABLE_DB_HOST="127.0.0.1:$LEDGER_DB_PROXY_PORT" \
     SPIN_VARIABLE_DB_NAME="$database" \
     SPIN_VARIABLE_DB_USER="${database}_app" \
-    SPIN_VARIABLE_DB_PASSWORD="$(ledger_db_password "${database}_app")" \
     SPIN_VARIABLE_GLOBAL_ORIGIN="http://127.0.0.1:$LEDGER_GLOBAL_PORT" \
-    SPIN_VARIABLE_GLOBAL_KID="$(ledger_signing ledger-global kid)" \
-    SPIN_VARIABLE_GLOBAL_KEY="$(ledger_signing ledger-global key)" \
+    SPIN_VARIABLE_GLOBAL_KID="$ledger_global_kid" \
     SPIN_VARIABLE_LEASE_CHUNK_SHARE="$LEASE_CHUNK_SHARE" \
     spin up --from apps/ledger --listen "127.0.0.1:$port"
 }
-start_ledger ledger-global "$LEDGER_GLOBAL_PORT" global global ledger_global ledger-global
+start_ledger ledger-global "$LEDGER_GLOBAL_PORT" global global ledger_global
 wait_healthy ledger-global "$LEDGER_GLOBAL_PORT"
-start_ledger ledger-a "$LEDGER_A_PORT" regional region-a ledger_region_a ledger
-start_ledger ledger-b "$LEDGER_B_PORT" regional region-b ledger_region_b ledger
+start_ledger ledger-a "$LEDGER_A_PORT" regional region-a ledger_region_a
+start_ledger ledger-b "$LEDGER_B_PORT" regional region-b ledger_region_b
 rm -f "$STACK_DIR/ledger-seeded"
 start ledger-upkeep scripts/ledger-upkeep.sh
 
 start_classifier() {
   local name="$1" port="$2" region="$3"
   otel_env "$otlp"
-  start "$name" env \
+  start "$name" scripts/with-secrets.sh "$secrets/$region/classifier" \
+    assertion_keys -- env \
     OTEL_SERVICE_NAME=llm-router-classifier \
     "${otel[@]}" \
     SPIN_VARIABLE_MODEL_ORIGIN="$mock" \
     SPIN_VARIABLE_MODEL_PATH=/v1/decide \
-    SPIN_VARIABLE_ASSERTION_KEYS="$(read_classifier all)" \
     SPIN_VARIABLE_REGION="$region" \
     spin up --from apps/classifier --listen "127.0.0.1:$port"
 }
