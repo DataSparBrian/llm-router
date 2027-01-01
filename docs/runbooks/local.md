@@ -153,6 +153,18 @@ RATE=6 DURATION=30s scripts/mix.sh
 
 It needs k6 (`scripts/install-k6.sh <dir>`) and ledger databases that were not used without `STACK_MIX`, because large slices from before would leave nobody asking for a grant (`docker compose -f deploy/local/compose.yaml down -v` removes them). `SEED` decides the requests: the same seed, rate and duration send the same ones. The client's record stays in `.stack/mix/requests.jsonl`. An audit takes about 30 s, and after a crash (`--crashed`, see the script) up to two minutes more.
 
+## Faults under load
+
+`scripts/chaos.sh` breaks one part after another under the same mix, repairs it, and compares what happened with what `scripts/chaos-checks.ts` says may happen: which requests are refused and why, and that all is normal again 10 s after the repair. Then it runs the audit. A fault that touched no request fails, unless touching none is the promise.
+
+```sh
+export STACK_MIX=1                            # as above
+scripts/chaos.sh                              # all 17, about 50 minutes
+scripts/chaos.sh provider-killed router-killed
+```
+
+The table it prints is also in `.stack/chaos/report.md`, and each fault's requests, steps and findings are in `.stack/chaos/<fault>/`. `RATE`, `BEFORE`, `DURING` and `AFTER` change the load and the seconds of each phase. If you stop it, it repairs what it broke. CI runs five of the faults with shorter phases.
+
 ## View a trace by id
 
 Send a `traceparent` with a trace id you choose (32 lowercase hex digits), then look it up:

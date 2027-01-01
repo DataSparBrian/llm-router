@@ -10,7 +10,13 @@ import {
   refuseMessages,
   type MessagesBody,
 } from "./messages.ts";
-import { CREDENTIAL_WORD, createRecord, madeUpCredential, textOf } from "./record.ts";
+import {
+  CREDENTIAL_WORD,
+  createRecord,
+  madeUpCredential,
+  textOf,
+  type MockRecord,
+} from "./record.ts";
 import {
   CHUNKS,
   CHUNK_GAP_MS,
@@ -39,6 +45,7 @@ export type MockProvider = {
   close(): Promise<void>;
   // Number of delay timers still scheduled; zero after close().
   pendingTimers(): number;
+  record(): MockRecord[]; // what GET /__control/record gives
 };
 
 export type Usage = { prompt_tokens: number; completion_tokens: number; total_tokens: number };
@@ -417,6 +424,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   return {
     url: `http://${host}:${String(port)}`,
     pendingTimers: () => timers.size,
+    record: () => record.all(),
     close: () =>
       new Promise<void>((resolve) => {
         for (const timer of timers) clearTimeout(timer);

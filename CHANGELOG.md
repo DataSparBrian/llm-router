@@ -16,6 +16,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 - Several routers per region behind one edge (ADR 0035). A router can be replaced without cutting off an answer, and one that stops costs only the answers it had open. `GET /readyz` says whether a router can serve; the local stack runs two in region A, and `scripts/router-node.sh` stops, starts and drains them.
 - `scripts/mix.sh` sends a mix of every kind of request through both edges and then audits the ledgers, the quota store, the providers' records and every log for broken promises: money, slots, data classes, whole answers, regions and logs. CI runs it.
+- `scripts/chaos.sh` breaks one part after another under that load (17 faults) and checks that each did only what was expected, that all was normal again within 10 s of the repair, and that no promise was broken. CI runs five of them.
 - The reason `SITE_UNAVAILABLE` (503): no router of the region can be reached.
 - `gen-edge --collector` sends the edge's counters to the region's OpenTelemetry Collector, as `llm_router_edge_*`.
 

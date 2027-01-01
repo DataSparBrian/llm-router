@@ -25,7 +25,7 @@ export type ClientRecord = {
 };
 
 // A router's last line for a request, or an edge's line for one that got no answer from a router.
-export type FinalLine = { requestId: string; reason?: string };
+export type FinalLine = { requestId: string; reason?: string; byEdge?: true };
 export type SettledLine = { requestId: string; tenant: string; tier: string; costMicro: number };
 
 // A tenant's month in one region's ledger. charged: what its reservations add up to, settled ones at
@@ -54,6 +54,13 @@ export type Evidence = {
   openSlots: { key: string; count: number }[];
   leaks: string[]; // found by scanning logs and stores, already as sentences
   crashedAt?: number; // when one process was killed on purpose
+  unreachable?: { region: string; from: number; to: number }; // a region stopped on purpose
+  // Requests whose ledger call failed: the ledger may have done it all the same, and what stays
+  // reserved is charged in full once it expires (M4 plan D7).
+  unsettled: string[];
+  // One entry per provider call that failed before its answer. The provider may finish and bill it
+  // all the same, which the router logs as unbilledMicro (ADR 0026).
+  failedAttempts: string[];
 };
 
 const RESTRICTED_TIER = "small"; // the only one the stack's class `restricted` allows
@@ -77,27 +84,31 @@ function costOf(price: Price, { inputTokens, outputTokens }: MockRecord): number
   return Math.ceil((inputTokens * price.price_in + outputTokens * price.price_out) / 1_000_000);
 }
 
-// Requests that were open when a process was killed and that no router finished. Only these may
-// lack a final line, be cut off, or be settled without a line.
+// Requests that were open when a process was killed, or sent to a stopped region, and that no router
+// finished. Only these may lack a final line, be cut off, or be settled without a line.
 function lostInCrash(evidence: Evidence, finals: Map<string, FinalLine[]>): Set<string> {
-  const { client, crashedAt } = evidence;
-  if (crashedAt === undefined) return new Set();
-  const open = client.filter(
-    ({ at, ms, requestId }) =>
-      at <= crashedAt + SPARE_MS && at + ms >= crashedAt - SPARE_MS && !finals.has(requestId),
-  );
+  const { client, crashedAt, unreachable } = evidence;
+  const open = client.filter(({ region, at, ms, requestId }) => {
+    const during = (from: number, to: number) => at <= to + SPARE_MS && at + ms >= from - SPARE_MS;
+    // The edge has a line of its own for an answer that stopped with its router.
+    if (finals.get(requestId)?.some(({ byEdge }) => byEdge !== true) === true) return false;
+    if (crashedAt !== undefined && during(crashedAt, crashedAt)) return true;
+    return unreachable?.region === region && during(unreachable.from, unreachable.to);
+  });
   return new Set(open.map(({ requestId }) => requestId));
 }
 
 function money(evidence: Evidence, lost: Set<string>): string[] {
   const { accounts, allowances, settled, client, provider, prices, modelTier } = evidence;
   const found: string[] = [];
+  const unsure = new Set([...lost, ...evidence.unsettled]);
   const answers = groupBy(
     provider.filter(({ whole }) => whole),
     ({ id }) => id,
   );
-  const costAt = (id: string): number | undefined => {
-    const answer = answers.get(id)?.at(-1);
+  const costAt = ({ id, tier }: ClientRecord): number | undefined => {
+    const whole = answers.get(id);
+    const answer = whole?.find(({ model }) => modelTier[model] === tier) ?? whole?.at(-1);
     const price = prices[modelTier[answer?.model ?? ""] ?? ""];
     return answer === undefined || price === undefined ? undefined : costOf(price, answer);
   };
@@ -110,11 +121,12 @@ function money(evidence: Evidence, lost: Set<string>): string[] {
       );
     }
     const logged = sum(settled.filter((l) => l.tenant === tenant).map((l) => l.costMicro));
-    // A router killed between the settle and its log line leaves a settle without a line.
+    // A router killed between the settle and its log line leaves a settle without a line, and so
+    // does a settle whose answer never came.
     const unlogged = sum(
       client
-        .filter((c) => c.tenant === tenant && lost.has(c.requestId))
-        .map((c) => costAt(c.id) ?? 0),
+        .filter((c) => c.tenant === tenant && unsure.has(c.requestId))
+        .map((c) => costAt(c) ?? 0),
     );
     if (settledInRun < logged || settledInRun > logged + unlogged) {
       found.push(
@@ -134,11 +146,12 @@ function money(evidence: Evidence, lost: Set<string>): string[] {
     }
   }
   const costLogged = new Map(settled.map((line) => [line.requestId, line.costMicro]));
-  for (const { id, requestId, ending, repeat } of client) {
-    const expected = costAt(id);
+  for (const c of client) {
+    const { id, requestId, ending, repeat } = c;
+    const expected = costAt(c);
     if (ending !== "whole" || repeat || expected === undefined || expected === 0) continue;
     const paid = costLogged.get(requestId);
-    if (paid !== expected && !lost.has(requestId)) {
+    if (paid !== expected && !unsure.has(requestId)) {
       found.push(
         `money: ${id} used ${String(expected)} at the provider and was charged ${String(paid ?? "nothing")}`,
       );
@@ -160,7 +173,10 @@ function answers(evidence: Evidence, lost: Set<string>): string[] {
       found.push(`answers: ${c.id} got a whole answer that no provider finished`);
     }
     if (c.repeat && c.status === 200) found.push(`answers: ${c.id} was answered twice`);
-    if (!c.repeat && whole > 1) found.push(`answers: ${c.id} was bought ${String(whole)} times`);
+    const failed = evidence.failedAttempts.filter((requestId) => requestId === c.requestId).length;
+    if (!c.repeat && whole > 1 + failed) {
+      found.push(`answers: ${c.id} was bought ${String(whole)} times`);
+    }
     return found;
   });
 }
