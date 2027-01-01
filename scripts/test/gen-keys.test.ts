@@ -13,6 +13,7 @@ import {
   regionKeys,
   signingKey,
   LEDGER_TEST_TENANTS,
+  MIX_TENANTS,
   devHostLabel,
   secretFiles,
   stackConfig,
@@ -26,8 +27,8 @@ test("the stack config replaces the clients, storing only secret hashes", () => 
   const text = stackConfig(example, secrets);
   expect(text).not.toContain("secret-a");
   const issuer = parseIssuerConfig(text);
-  const ledgerTests = new Set(LEDGER_TEST_TENANTS);
-  const ids = Object.keys(issuer.clients).filter((id) => !ledgerTests.has(id));
+  const generated = new Set([...LEDGER_TEST_TENANTS, ...MIX_TENANTS.map(({ tenant }) => tenant)]);
+  const ids = Object.keys(issuer.clients).filter((id) => !generated.has(id));
   expect(ids).toEqual([
     "dev-client-a",
     "dev-client-b",
@@ -182,6 +183,7 @@ test("each dev tenant with a baseline class prefers that class's tiers, in its o
   const ownOrder = [
     ...Object.keys({ ...DECIDE_TENANTS, ...PROVIDER_TENANTS }),
     "dev-tenant-load-down",
+    ...MIX_TENANTS.map(({ tenant }) => tenant),
   ];
   const withBaseline = Object.entries(tenants)
     .filter(([name, t]) => t.baseline_data_class !== undefined && !ownOrder.includes(name))
@@ -247,4 +249,12 @@ test("the global ledger knows each region by its own key", () => {
   ]);
   const signsWith = files["region-b/ledger"]?.global_key ?? "";
   expect(entries.find((entry) => entry.endsWith(signsWith))).toMatch(/^region-b\//);
+});
+
+test("the load mix: 20 tenants, 80% in region A, 60% of each region's on a priced tier", () => {
+  const count = (region: string, free: boolean) =>
+    MIX_TENANTS.filter((t) => t.region === region && (t.use === "free") === free).length;
+  expect(new Set(MIX_TENANTS.map(({ tenant }) => tenant)).size).toBe(20);
+  expect([count("region-a", false), count("region-a", true)]).toEqual([10, 6]);
+  expect([count("region-b", false), count("region-b", true)]).toEqual([2, 2]);
 });

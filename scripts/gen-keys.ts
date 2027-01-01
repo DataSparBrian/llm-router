@@ -87,6 +87,25 @@ export function devHostLabel(tenant: string): string {
   return `t-${createHash("sha256").update(tenant).digest("hex").slice(0, 12)}`;
 }
 
+// The load mix's tenants (M10 plan, Task 3): 80% in region A; of each region's, 60% on a priced tier.
+// Their names carry the region, so the audit can look for a region A tenant in region B.
+const ALL_LANES = ["chat", "lane:reserved", "lane:priority", "lane:flex", "lane:batch"];
+// What the tenant mostly uses; small-budget is on small too, and asks for new grants all the time.
+export type MixUse = "small-budget" | "small" | "large" | "frontier" | "free";
+export const MIX_TENANTS: { tenant: string; region: string; use: MixUse }[] = [
+  ...mixTenants("a", ["small-budget", "small-budget", "small-budget", "small", "small"]),
+  ...mixTenants("a", ["small", "large", "large", "frontier", "frontier"], 5),
+  ...mixTenants("a", ["free", "free", "free", "free", "free", "free"], 10),
+  ...mixTenants("b", ["small-budget", "small", "free", "free"]),
+];
+function mixTenants(region: string, uses: MixUse[], after = 0) {
+  return uses.map((use, i) => ({
+    tenant: `mix-${region}-${String(after + i + 1).padStart(2, "0")}`,
+    region: `region-${region}`,
+    use,
+  }));
+}
+
 // Tenants for the budget tests, each used once and served in both regions. The tests sign their own
 // tokens, so each has a client only because gen-config wants one, with a secret nobody has.
 export const LEDGER_TEST_TENANTS = Array.from(
@@ -106,6 +125,15 @@ function withHosts(settings: Record<string, TenantSettings>): Record<string, Ten
   }
   for (const tenant of LEDGER_TEST_TENANTS) {
     tenants[tenant] = { host_label: devHostLabel(tenant), regions: ["region-a", "region-b"] };
+  }
+  for (const { tenant, region, use } of MIX_TENANTS) {
+    tenants[tenant] = {
+      ...LOAD_LIMITS,
+      host_label: devHostLabel(tenant),
+      regions: [region],
+      detectors: [restrictedDetector],
+      ...MIX_SETTINGS[use],
+    };
   }
   return tenants;
 }
@@ -312,6 +340,16 @@ export const SCREENED_TENANTS = {
   "dev-tenant-internal": { baseline_data_class: "internal", detectors: [restrictedDetector] },
 };
 
+const MIX_SMALL = { baseline_data_class: "internal", prefer: ["small", "large", "economy"] };
+const MIX_SETTINGS: Record<MixUse, TenantSettings> = {
+  // Never a dearer tier: one reservation there would bring a slice that lasts for many runs.
+  "small-budget": { baseline_data_class: "free_first", prefer: ["small", "economy"] },
+  small: MIX_SMALL,
+  large: { baseline_data_class: "open", prefer: ["large", "economy", "small"] },
+  frontier: { baseline_data_class: "public", prefer: ["frontier", "large", "small", "economy"] },
+  free: { baseline_data_class: "free_first", prefer: ["economy", "small"] },
+};
+
 // M6 exit proof (plan Task 6). decide has no prefer, so the default order by price and complexity
 // applies; cheaper opts in to moving from a full tier to one that costs no more (ADR 0023).
 export const DECIDE_TENANTS = {
@@ -359,6 +397,12 @@ export function stackConfig(
       scopes: [...client.scopes],
       region: client.region,
     };
+  }
+  for (const { tenant, region } of MIX_TENANTS) {
+    const secret_sha256 = createHash("sha256")
+      .update(secrets[tenant] ?? "")
+      .digest("hex");
+    clients[tenant] = { secret_sha256, tenant, scopes: ALL_LANES, region };
   }
   for (const tenant of LEDGER_TEST_TENANTS) {
     const secret_sha256 = randomBytes(32).toString("hex");
@@ -434,7 +478,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const globalAdmin = keyPair("ledger-admin-global", stamp);
   write(".stack/keys/global/ledger.json", { "ledger-admin": globalAdmin });
   const secrets = Object.fromEntries(
-    Object.keys(CLIENTS).map((id) => [id, randomBytes(32).toString("base64url")]),
+    [...Object.keys(CLIENTS), ...MIX_TENANTS.map(({ tenant }) => tenant)].map((id) => [
+      id,
+      randomBytes(32).toString("base64url"),
+    ]),
   );
   write(".stack/keys/clients.json", secrets);
   // The containers run as their own users, so these files are world-readable, in directories of

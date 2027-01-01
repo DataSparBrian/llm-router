@@ -58,7 +58,8 @@ start() {
   # The command is kept so drills (scripts/ledger.sh) can restart one process. It names the secret
   # files but holds no secret.
   printf '%q ' "$@" >"$STACK_DIR/run/$name.cmd"
-  "$@" >"$STACK_DIR/logs/$name.log" 2>&1 &
+  : >"$STACK_DIR/logs/$name.log"
+  "$@" >>"$STACK_DIR/logs/$name.log" 2>&1 & # appends, so that no line is ever written over
   echo $! >"$STACK_DIR/pids/$name.pid"
   echo "started $name (pid $!)"
 }
@@ -124,6 +125,8 @@ start_router() {
     SPIN_VARIABLE_SITE_ID="${ROUTER_SITE:-$SITE_ID}" \
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
     SPIN_VARIABLE_TIER_MAX_IN_FLIGHT="${ROUTER_TIER_CAPACITY:-$TIER_MAX_IN_FLIGHT}" \
+    SPIN_VARIABLE_STREAM_HOLD_MS="$STREAM_HOLD_MS" \
+    SPIN_VARIABLE_STREAM_TOTAL_TIMEOUT_MS="$STREAM_HOLD_MS" \
     SPIN_VARIABLE_LEDGER_ORIGIN="$ledger" \
     SPIN_VARIABLE_LEDGER_KID="$(first_kid "$region/ledger.json" ledger)" \
     SPIN_VARIABLE_CLASSIFIER_ORIGIN="$classifier" \
@@ -193,13 +196,22 @@ start_gateway() {
     SPIN_VARIABLE_REGION="$region" \
     spin up --from "$BUILD_DIR/$region/apps/gateway" --listen "127.0.0.1:$port"
 }
-start_gateway gateway "$GATEWAY_PORT" "$REGION" "$otlp" "$mock"
+providers=("http://127.0.0.1:$PROVIDER_SMALL_PORT" "http://127.0.0.1:$PROVIDER_LARGE_PORT"
+  "http://127.0.0.1:$PROVIDER_FRONTIER_PORT" "http://127.0.0.1:$PROVIDER_ECONOMY_PORT")
+if [[ -n "$STACK_MIX" ]]; then
+  # One per tier, so that one can fail alone and each keeps its own record (M10 plan, Task 3).
+  for provider in small:"$PROVIDER_SMALL_PORT" large:"$PROVIDER_LARGE_PORT" \
+    frontier:"$PROVIDER_FRONTIER_PORT" economy:"$PROVIDER_ECONOMY_PORT"; do
+    start "mock-${provider%%:*}" node packages/mock-provider/src/cli.ts --port "${provider##*:}"
+  done
+  start_gateway gateway "$GATEWAY_PORT" "$REGION" "$otlp" "${providers[@]}"
+else
+  start_gateway gateway "$GATEWAY_PORT" "$REGION" "$otlp" "$mock"
+fi
 wait_healthy gateway "$GATEWAY_PORT"
 start_gateway gateway-b "$GATEWAY_B_PORT" region-b "$otlp_b" "$mock_b"
 wait_healthy gateway-b "$GATEWAY_B_PORT"
-start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" "$otlp" \
-  "http://127.0.0.1:$PROVIDER_SMALL_PORT" "http://127.0.0.1:$PROVIDER_LARGE_PORT" \
-  "http://127.0.0.1:$PROVIDER_FRONTIER_PORT" "http://127.0.0.1:$PROVIDER_ECONOMY_PORT"
+start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" "$otlp" "${providers[@]}"
 
 start_ledger() {
   local name="$1" port="$2" role="$3" region="$4" database="$5" db_port="$6" collector="$7"

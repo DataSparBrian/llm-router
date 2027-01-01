@@ -166,3 +166,37 @@ jobs:
           name: stack-logs
           path: .stack/logs
           retention-days: 7
+
+  # Sends many kinds of requests at once through both edges, then checks that no promise was broken
+  # (M10 plan, Task 3).
+  mix:
+    needs: spin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LEDGER_DB_FSYNC: "off" # as in the integration job
+      STACK_MIX: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: scripts/install-spin.sh "$RUNNER_TEMP/spin" && echo "$RUNNER_TEMP/spin" >> "$GITHUB_PATH"
+      - run: scripts/install-k6.sh "$RUNNER_TEMP/k6" && echo "$RUNNER_TEMP/k6" >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: npm run gen:dev
+      - run: scripts/ci-registry-mirror.sh
+      - run: docker compose -f deploy/local/compose.yaml up -d
+      - run: npm run build:stack
+      - run: scripts/stack-up.sh
+      - run: scripts/wait-ready.sh
+      - run: RATE=5 DURATION=30s scripts/mix.sh
+      - if: always()
+        run: scripts/stack-down.sh
+      - if: failure()
+        run: docker compose -f deploy/local/compose.yaml logs > .stack/logs/containers.log 2>&1
+      - if: failure()
+        run: scripts/ci-failure-reasons.sh
+      - if: always()
+        run: docker compose -f deploy/local/compose.yaml down

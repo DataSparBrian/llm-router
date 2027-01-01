@@ -449,6 +449,28 @@ test("the pause between pieces can be made longer, until the next reset", async 
   expect(slow).toBeGreaterThan(2 * (await timed()));
 });
 
+test("keeps a record of the load mix's requests, and makes up a credential when asked", async () => {
+  await control("reset");
+  const ask = (content: string, stream = false) =>
+    fetch(`${mock.url}/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "small-model", messages: [{ role: "user", content }], stream }),
+    });
+  await (await ask("not part of the mix")).text();
+  await (await ask("MIX-run1-7 hello")).text();
+  const text = await (await ask("MIX-run1-8 MIX-CREDENTIAL")).text();
+  expect(text).toMatch(/AKIA[A-Z2-7]{16}/u);
+  await arm("mid-stream");
+  await (await ask("MIX-run1-9", true)).text().catch(() => "cut off");
+  const record: unknown = await (await control("record", undefined, "GET")).json();
+  const common = { model: "small-model", outputTokens: 5 };
+  expect(record).toEqual([
+    { id: "MIX-run1-7", ...common, inputTokens: 4, credential: false, whole: true },
+    { id: "MIX-run1-8", ...common, inputTokens: 7, credential: true, whole: true },
+    { id: "MIX-run1-9", ...common, inputTokens: 3, credential: false, whole: false },
+  ]);
+});
+
 describe("a custom answer (M8)", () => {
   const arm = (value: object) =>
     fetch(`${mock.url}/__control/next-answer`, { method: "POST", body: JSON.stringify(value) });

@@ -3,7 +3,14 @@
 // Faults are armed out of band through /__control so that production code never needs a test hook.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { answerMessages, claudeError, refuseMessages, type MessagesBody } from "./messages.ts";
+import {
+  answerMessages,
+  claudeError,
+  claudeTokens,
+  refuseMessages,
+  type MessagesBody,
+} from "./messages.ts";
+import { CREDENTIAL_WORD, createRecord, madeUpCredential, textOf } from "./record.ts";
 import {
   CHUNKS,
   CHUNK_GAP_MS,
@@ -89,6 +96,9 @@ function completionBody(chunks: readonly string[], usage: Usage | undefined): st
   });
 }
 
+const modelOf = (body: { model?: unknown }): string =>
+  typeof body.model === "string" ? body.model.slice(0, 64) : "none";
+
 function validate(options: MockOptions): void {
   const { port, timeScale = 1 } = options;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -117,6 +127,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
   let modelFaults = new Map<string, number>();
   // The next answer instead of CHUNKS (M8: a model that repeats a credential).
   let nextAnswer: CustomAnswer | undefined;
+  const record = createRecord();
 
   // The pause between two pieces of a streamed answer (M10: answers that are still open).
   let gapMs = CHUNK_GAP_MS;
@@ -141,7 +152,12 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       });
       return;
     }
+    if (request.method === "GET" && path === "/__control/record") {
+      json(response, 200, record.all());
+      return;
+    }
     if (request.method === "POST" && path === "/__control/reset") {
+      record.clear();
       armed = undefined;
       chatRequests = 0;
       faultsFired = 0;
@@ -254,7 +270,7 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     fail: (status: number) => void,
   ): Promise<{ fault?: FaultMode } | false> {
     chatRequests += 1;
-    const model = typeof body.model === "string" ? body.model.slice(0, 64) : "none";
+    const model = modelOf(body);
     byModel = { ...byModel, [model]: (byModel[model] ?? 0) + 1 };
     const modelFault = modelFaults.get(model);
     if (modelFault !== undefined) {
@@ -283,7 +299,8 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     return { fault };
   }
 
-  function takeNextAnswer(): CustomAnswer | undefined {
+  function takeNextAnswer(text: string): CustomAnswer | undefined {
+    if (text.includes(CREDENTIAL_WORD)) return { chunks: madeUpCredential(), broken: false };
     const answer = nextAnswer;
     nextAnswer = undefined;
     return answer;
@@ -298,11 +315,13 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
       return;
     }
     if (refuseMessages(request, response, body)) return;
+    const text = textOf(body.messages);
+    record.add(text, { model: modelOf(body), ...claudeTokens(body) }, response);
     const admitted = await admit(response, "messages", body, (status) => {
       claudeError(response, status, "api_error");
     });
     if (admitted === false) return;
-    await answerMessages(response, body, admitted.fault, wait, gapMs, takeNextAnswer());
+    await answerMessages(response, body, admitted.fault, wait, gapMs, takeNextAnswer(text));
   }
 
   async function handleChat(request: IncomingMessage, response: ServerResponse) {
@@ -322,13 +341,16 @@ export async function startMockProvider(options: MockOptions): Promise<MockProvi
     const usage = mockUsage(
       Array.isArray(body.messages) ? (body.messages as { content?: unknown }[]) : [],
     );
+    const text = textOf(body.messages);
+    const tokens = { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens };
+    record.add(text, { model: modelOf(body), ...tokens }, response);
     const includeUsage = body.stream_options?.include_usage === true;
     const admitted = await admit(response, "chat", body, (status) => {
       json(response, status, { error: { message: "mock failure" } });
     });
     if (admitted === false) return;
     const { fault } = admitted;
-    const custom = takeNextAnswer();
+    const custom = takeNextAnswer(text);
     const chunks = custom?.chunks ?? CHUNKS;
 
     if (body.stream !== true) {
