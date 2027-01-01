@@ -30,15 +30,18 @@ import {
 // patterns that backtrack, not a latency figure (Task 7 measures the router).
 export const PATTERN_LIMIT_MS = 2;
 
+// Processor time, not time on the clock: on a busy machine the process is paused for several
+// milliseconds at a time, and that says nothing about the pattern.
 // The best of up to three runs; it stops at the first run within the limit, so a fast pattern
 // costs one run and a slow one is not timed more than it needs to be.
 function bestPatternMs(regex: RegExp, text: string, limitMs: number): number {
   let best = Number.POSITIVE_INFINITY;
   // A run more than ten times over the limit is not noise: stop there.
   for (let run = 0; run < 3 && (run === 0 || (best > limitMs && best <= limitMs * 10)); run += 1) {
-    const start = performance.now();
+    const start = process.cpuUsage();
     regex.test(text);
-    best = Math.min(best, performance.now() - start);
+    const used = process.cpuUsage(start);
+    best = Math.min(best, (used.user + used.system) / 1000);
   }
   return best;
 }
