@@ -161,7 +161,10 @@ const NEXT_ROUTER = {
       typed_config: typed("extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate"),
     },
   ],
-  host_selection_retry_max_attempts: 5,
+  // How often it picks again when it picked a router already tried. A stopped router has no open
+  // requests, so it is picked up to 3 times out of 4; with Envoy's usual handful of picks about 1 in
+  // 200 requests never reached the working router. A pick costs nothing but a look at the list.
+  host_selection_retry_max_attempts: 100,
 };
 
 // The answers Envoy makes itself, in the API's error format (plan M10, D5). The first match wins.
