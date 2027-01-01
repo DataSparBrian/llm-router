@@ -289,6 +289,25 @@ test("an edge stopped with its region may cut off an answer that its router fini
   expect(auditFindings(evidence)).toEqual(["answers: MIX-t-15 was cut off without an error event"]);
 });
 
+test("a budget may be called used up only when it is", () => {
+  const evidence = good();
+  const refusal = { ending: "error" as const, status: 402, reason: "BUDGET_EXHAUSTED" };
+  const refuse = (n: number) => {
+    change(evidence.client, n, refusal);
+    const id = `first-mix-t-${String(n)}`;
+    evidence.provider = evidence.provider.filter((p) => p.id !== `MIX-t-${String(n)}`);
+    evidence.finals = evidence.finals.map((l) =>
+      l.requestId === id ? { ...l, reason: "BUDGET_EXHAUSTED" } : l,
+    );
+  };
+  refuse(10);
+  const tenant = evidence.client[10]?.tenant ?? "";
+  const message = `money: MIX-t-10 was told its budget is used up, but ${tenant} has 5000 left`;
+  expect(auditFindings(evidence)).toContain(message);
+  for (const a of evidence.allowances) if (a.tenant === tenant) a.allowance = a.granted;
+  expect(auditFindings(evidence).join("\n")).not.toContain("told its budget");
+});
+
 test("a failed call that the provider finished all the same is no second purchase", () => {
   const evidence = good();
   const answer = evidence.provider[10];

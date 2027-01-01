@@ -22,37 +22,51 @@ export type RegionalDeps = {
   note: Notes;
 };
 
-// One reserve, then, if the lease is short, one grant and one more reserve. exhausted and missing
-// are answers, not errors, so the router applies the tenant's policy (plan D2, D8). While the
-// global ledger is known to have nothing left, a short reserve is exhausted without asking it
-// (M6 plan Task 0b).
+// A reserve that is short asks the global ledger for a grant and tries again. Other requests of the
+// tenant can take that grant first; then it asks again, for as long as the global ledger has money
+// and its time limit allows. exhausted and missing are answers, not errors, so the router applies
+// the tenant's policy (plan D2, D8). While the global ledger is known to have nothing left, a short
+// reserve is exhausted without asking it (M6 plan Task 0b).
 export async function reserve(request: ReserveRequest, deps: RegionalDeps): Promise<Outcome> {
-  const { reservationKey: key, tenant, amountMicro: amount, holdMs } = request;
-  let row = await deps.db.reserve(tenant, key, amount, holdMs);
-  if (row.outcome === "conflict") return { error: "RESERVATION_CONFLICT" };
-  if (row.outcome !== "short") {
-    deps.note({ event: "reservation_created", tenant, reservedMicro: amount });
-    return { status: 201, body: { outcome: row.outcome, month: row.month } };
+  const { reservationKey, tenant, amountMicro: amount, holdMs } = request;
+  const tryReserve = () => deps.db.reserve(tenant, reservationKey, amount, holdMs);
+  let row = await tryReserve();
+  if (row.outcome === "short") {
+    const knownEmpty = await deps.db.knownEmpty(tenant, row.month);
+    if (knownEmpty !== null) return exhausted(tenant, amount, knownEmpty, row.available, deps);
   }
+  while (row.outcome === "short") {
+    const granted = await askForGrant(tenant, row.month, row.shortfall, deps);
+    if (!granted.ok) return granted.answer;
+    row = await tryReserve();
+    if (row.outcome === "short" && granted.reply.globalLeftMicro <= 0) {
+      return exhausted(tenant, amount, granted.reply.policy, row.available, deps);
+    }
+  }
+  if (row.outcome === "conflict") return { error: "RESERVATION_CONFLICT" };
+  deps.note({ event: "reservation_created", tenant, reservedMicro: amount });
+  return { status: 201, body: { outcome: row.outcome, month: row.month } };
+}
 
-  const month = row.month;
-  const knownEmpty = await deps.db.knownEmpty(tenant, month);
-  if (knownEmpty !== null) return exhausted(tenant, amount, knownEmpty, row.available, deps);
+type Granted = Extract<GrantResponse, { outcome: "granted" }>;
 
-  const granted = await deps.grant({
-    region: deps.region,
-    tenant,
-    month,
-    shortfallMicro: row.shortfall,
-  });
+// Gets one grant and adds it to the region's lease, or says what to answer instead.
+async function askForGrant(
+  tenant: string,
+  month: string,
+  shortfallMicro: number,
+  deps: RegionalDeps,
+): Promise<{ ok: true; reply: Granted } | { ok: false; answer: Outcome }> {
+  const granted = await deps.grant({ region: deps.region, tenant, month, shortfallMicro });
   if (!granted.ok) {
-    deps.note({ event: "ledger_unavailable", tenant, ledgerFailure: granted.failure });
-    return { error: "GRANT_UNAVAILABLE", ledgerFailure: granted.failure };
+    const ledgerFailure = granted.failure;
+    deps.note({ event: "ledger_unavailable", tenant, ledgerFailure });
+    return { ok: false, answer: { error: "GRANT_UNAVAILABLE", ledgerFailure } };
   }
   const reply = granted.reply;
   if (reply.outcome === "missing") {
     deps.note({ event: "budget_missing", tenant });
-    return { status: 200, body: { outcome: "missing" } };
+    return { ok: false, answer: { status: 200, body: { outcome: "missing" } } };
   }
   await deps.db.setLease(
     tenant,
@@ -63,14 +77,7 @@ export async function reserve(request: ReserveRequest, deps: RegionalDeps): Prom
     reply.globalLeftMicro,
   );
   deps.note({ event: "lease_granted", tenant });
-
-  row = await deps.db.reserve(tenant, key, amount, holdMs);
-  if (row.outcome === "conflict") return { error: "RESERVATION_CONFLICT" };
-  if (row.outcome !== "short") {
-    deps.note({ event: "reservation_created", tenant, reservedMicro: amount });
-    return { status: 201, body: { outcome: row.outcome, month: row.month } };
-  }
-  return exhausted(tenant, amount, reply.policy, row.available, deps);
+  return { ok: true, reply };
 }
 
 // An overage tenant past its cap is stopped (plan D2).

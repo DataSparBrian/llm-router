@@ -24,6 +24,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Fixed
 
+- A tenant with money left could be told its budget was used up (402 `BUDGET_EXHAUSTED`, or a cheaper tier with `downgrade`): when several of its requests needed a new slice at once, another one could take the slice first. The regional ledger now asks again for as long as the global ledger has money and `global_timeout_ms` allows. The load mix's audit checks for it (M10).
 - While the global ledger was down, one tenant that needed a new grant made the router refuse every paying tenant in its region. Now only requests that need a grant are refused (503 `BUDGET_UNAVAILABLE`). The regional ledger answers them 503 with the new reason `GRANT_UNAVAILABLE`, and the router logs `ledgerFailure` `grant` and does not open its ledger breaker.
 
 ## [0.9.0] - 2027-01-01
