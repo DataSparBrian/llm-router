@@ -27,6 +27,7 @@
 // -e EDGE=<address:port> sends TARGET_URL's https hostname there, a region's edge (M9, ADR 0031). Its
 // test certificate is not checked. Time to first byte leaves out the TLS handshake, which a client
 // makes once per connection; every user of the run keeps one connection.
+// -e NEW_CONNECTIONS=1 opens a connection for every request instead (M10).
 // -e IDEMPOTENCY=1 gives every request an idempotency key of its own (M7, ADR 0028).
 import http from "k6/http";
 import encoding from "k6/encoding";
@@ -68,6 +69,7 @@ export const options = {
   },
   thresholds,
   ...(__ENV.EDGE ? { hosts: { [hostOf(url)]: __ENV.EDGE }, insecureSkipTLSVerify: true } : {}),
+  noConnectionReuse: __ENV.NEW_CONNECTIONS === "1",
   summaryTrendStats: ["med", "p(90)", "p(95)", "p(99)", "max"],
 };
 
