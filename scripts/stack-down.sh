@@ -4,6 +4,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 source scripts/stack-env.sh
 
+docker compose -f deploy/local/compose.yaml rm --stop --force edge-a edge-b
+
 for file in "$STACK_DIR"/pids/*.pid; do
   [[ -e "$file" ]] || continue
   pid="$(cat "$file")"

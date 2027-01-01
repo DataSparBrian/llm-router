@@ -15,6 +15,8 @@
 //                               these two directories; readable by the containers' users)
 //   .stack/postgres/<role>      PostgreSQL passwords: superuser and LEDGER_DB_ROLES, one file
 //                               each, read by deploy/local/postgres-reset.sh in the container
+//   .stack/edge/ca.pem, <region>/tls.pem, tls.key
+//                               test certificates for the edges (scripts/gen-certs.ts)
 //   .stack/config.yaml          config/example.yaml with those clients' secret hashes, the dev
 //                               tenant limits, and the current key's public JWK under
 //                               previous_public_keys, so it stays published after a rotation drill
@@ -26,6 +28,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
 import { parseGatewayConfig } from "../packages/contracts/src/config.ts";
+import { writeEdgeCertificates } from "./gen-certs.ts";
 import { TABLE_TENANT } from "../packages/detect/test/fixtures.ts";
 
 const root = new URL("../", import.meta.url);
@@ -327,7 +330,11 @@ export function stackConfig(
   document.setIn(["router", "tenants"], withHosts(settings));
   // The mock provider stands in for a provider in each region.
   const regions = ["region-a", "region-b"];
-  document.setIn(["regions"], Object.fromEntries(regions.map((region) => [region, {}])));
+  // One of each, so the tests see both: region A's edge closes wrong connections, B's passes them on.
+  document.setIn(["regions"], {
+    "region-a": { wrong_region: "close" },
+    "region-b": { wrong_region: "forward" },
+  });
   for (const tier of Object.keys(parseGatewayConfig(exampleText).tiers)) {
     document.setIn(["gateway", "tiers", tier, "regions"], regions);
   }
@@ -392,9 +399,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const [role, password] of Object.entries(ledger.db)) {
     shared(`.stack/postgres/${role}`, password);
   }
+  const domain = process.env.HOST_DOMAIN ?? "example.com";
+  writeEdgeCertificates(path(".stack/edge"), ["region-a", "region-b"], domain);
   writeFileSync(
     path(".stack/config.yaml"),
     stackConfig(readFileSync(path("config/example.yaml"), "utf8"), secrets, [signing.publicJwk]),
   );
-  console.log("wrote .stack/keys/* and .stack/config.yaml");
+  console.log("wrote .stack/keys/*, .stack/edge/* and .stack/config.yaml");
 }

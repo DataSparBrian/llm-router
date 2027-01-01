@@ -13,6 +13,10 @@
 #           .stack/postgres. Not published: reached only through ledger-db-proxy.
 #   ledger-db-proxy  Envoy TCP proxy (M4 plan D9): the ledgers' only path to PostgreSQL, on 5433;
 #           closes a call idle for 0.5 s. Admin and readiness (/ready) on 9902.
+#   edge-a, edge-b  Envoy in front of each region's router (ADR 0031): HTTPS on 8443 and 8444. Not
+#           started by a plain "up -d": scripts/stack-up.sh writes their configuration
+#           (scripts/gen-edge.ts) and starts them. They use the host's network, because the routers
+#           listen on loopback only; Docker Desktop needs "Enable host networking" in its settings.
 # Published ports can be moved with JAEGER_QUERY_PORT, OTLP_PORT, METRICS_PORT, COLLECTOR_HEALTH_PORT,
 # QUOTA_PROXY_PORT, QUOTA_PROXY_ADMIN_PORT, LEDGER_DB_PROXY_PORT and LEDGER_DB_PROXY_ADMIN_PORT.
 services:
@@ -68,3 +72,17 @@ services:
       - "127.0.0.1:${LEDGER_DB_PROXY_ADMIN_PORT:-9902}:9902"
     volumes:
       - ./envoy-postgres.yaml:/etc/envoy/envoy.yaml:ro
+  edge-a:
+    profiles: [edge]
+    image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
+    command: [envoy, -c, /etc/envoy/edge/envoy.json, --disable-hot-restart, --log-level, warn]
+    network_mode: host
+    volumes:
+      - ../../.stack/edge/region-a:/etc/envoy/edge:ro # this region's certificate and key only
+  edge-b:
+    profiles: [edge]
+    image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
+    command: [envoy, -c, /etc/envoy/edge/envoy.json, --disable-hot-restart, --log-level, warn]
+    network_mode: host
+    volumes:
+      - ../../.stack/edge/region-b:/etc/envoy/edge:ro # this region's certificate and key only
