@@ -145,7 +145,7 @@ Exact lengths follow gitleaks' rules at the commit named in the code. **Not caug
 | Observability | Met | `output_redacted` with format and count, `llm_router_credentials_removed_total`, checked end to end. The component has its own span, `execute_wasm_component output-check`, seen in Jaeger by hand; no test checks it |
 | Tests in CI | Met | All seven CI jobs green on #101: 1,070 unit tests, 44 Spin smoke tests, 40 SQL tests, 70 Redis tests and 89 end-to-end tests, including the exit proof. After #100 merged, main was red once: a test setting let the signing keys expire just before a burst (fixed in #101) |
 | Least privilege, no secrets | Met | The component has no variables and no keys, and one allowed host, `http://gateway.spin.internal`; the gateway has no public route, and a unit test fails if it gets one. No new dependency; gitleaks clean. Secret store still in M9 |
-| Versioned deploys | Met when the owner releases `v0.8.0` | Changelog, runbook, READMEs and ADRs are up to date |
+| Versioned deploys | Met | Changelog, runbook, READMEs and ADRs are up to date; the owner released `v0.8.0` on 2026-12-31 (`f4be695`) |
 
 ## Not in this milestone
 
