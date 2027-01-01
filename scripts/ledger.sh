@@ -58,11 +58,12 @@ start_ledger() {
   exit 1
 }
 
-# Both regional ledgers can read their database (an admin read through the database proxy).
+# Both regional ledgers can read their database (an admin read through the database proxy). Each is
+# asked about a tenant of its own region: the question appears in that region's traces.
 wait_db() {
   for _ in $(seq 1 120); do
     if node scripts/ledger-admin.ts spend dev-tenant-a region-a >/dev/null 2>&1 &&
-      node scripts/ledger-admin.ts spend dev-tenant-a region-b >/dev/null 2>&1; then
+      node scripts/ledger-admin.ts spend dev-tenant-b region-b >/dev/null 2>&1; then
       echo "ledgers ready"
       return 0
     fi

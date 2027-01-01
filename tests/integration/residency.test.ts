@@ -90,7 +90,7 @@ async function recorded(work: () => Promise<void>): Promise<(ports: string[]) =>
   return (ports) =>
     flows
       .filter((flow) => flow.ports.some((one) => ports.includes(one)))
-      .map(({ data }) => data)
+      .map(({ ports: [from, to], data }) => `\nport ${from ?? ""} to ${to ?? ""}: ${data}`)
       .join("\n");
 }
 
@@ -210,9 +210,17 @@ describe("a region A tenant's traffic, also when it arrives at region B", () => 
     },
   );
 
+  // Where the tenant's id was seen, so that a failure says which connection carried it.
+  const seen = (text = "") => {
+    const at = text.toLowerCase().indexOf(ids.tenant);
+    const flow = text.slice(text.lastIndexOf("\nport ", at), at).slice(0, 40);
+    return at < 0 ? "" : JSON.stringify([flow, text.slice(Math.max(0, at - 300), at + 300)]);
+  };
+
   it("region B's captured traffic holds none of it but the server name of a passed-on connection", () => {
     expect(found("region-b", "passedOn", all)).toEqual(["label"]);
-    expect(found("region-b", "captured", all)).toEqual(["label"]);
+    const captured = heldBy["region-b"]?.captured;
+    expect(found("region-b", "captured", all), seen(captured)).toEqual(["label"]);
   });
 });
 
