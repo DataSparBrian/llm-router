@@ -1,33 +1,60 @@
 # llm-router
 
-An enterprise LLM routing platform: one endpoint, compatible with a documented subset of the OpenAI chat-completions API, in front of many models, with residency, data-class rules, quotas, budgets and safety enforced in one place, and every routing decision explained.
-
-Status: M9 (residency) complete. Each region has its own edge, services, keys and logs, and only the tenant's own region can decrypt its requests; a connection for another region is closed, or passed on still encrypted. A client fetches a short-lived token from its region's issuer; the router checks it, admits or refuses the request by the tenant's rate limits and the site's load, in the lane the token entitles it to, and screens the text with the tenant's own detectors. It then picks one tier from those the data class allows, by the tenant's policy, tier health and capacity, keeping a session on its tier; reserves the worst-case cost against the tenant's monthly budget; and streams the request through the provider gateway, which speaks the OpenAI-compatible or the Claude protocol, to the model and back, settling the actual cost before the response ends. On the way back, credentials of known formats are removed from the answer. If a provider fails before the answer starts, the request is tried again there or on another allowed tier; an idempotency key keeps a repeated request from buying a second answer. Every decision is logged with what happened to each tier, and all of it is traced across the apps and counted in Prometheus metrics. Next: hardening and showcase (M10). See [the roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md).
-
-## What it does
-
-Every request passes five phases, and only one of them decides:
+llm-router is one endpoint in front of many language models, compatible with a documented subset of the OpenAI chat-completions API. For every request it enforces where text may be read, which models may see it, who may send how much and what it may cost, and then picks the model and explains the choice. It is written in TypeScript, runs on [Spin](https://spinframework.dev) (WebAssembly) behind Envoy, and was built in public as a reference design: with a decision record for every choice and the measured results beside it.
 
 ```mermaid
 flowchart LR
-  G[Gate<br/>location, auth, quotas] --> L[Lookups<br/>lane, budget, session]
-  L --> J[Judge<br/>data class, safety, complexity]
-  J --> D[Decide<br/>health, admission, tier policy]
-  D --> S[Serve<br/>adapter, model call, output DLP, settle]
+  C[Clients] -- HTTPS --> E[Edge<br/>decrypts only its region]
+  E --> G[Gate<br/>who, how much]
+  subgraph Router
+    G --> J[Judge<br/>data class, safety] --> D[Decide<br/>tier, health, room] --> S[Serve<br/>reserve, call, settle]
+  end
+  S --> W[Gateway<br/>credentials removed from answers] --> M[Models]
+  G -.-> Q[(Quotas)]
+  S -.-> L[(Budgets)]
 ```
 
-Phases before Decide only remove options. Decide ranks what is left and picks one tier.
+- **Text stays in its region.** Only the tenant's own region holds the key that decrypts its requests.
+- **Restricted text fails closed.** Rules remove models from the list before anything ranks what is left.
+- **Nobody overspends.** The worst-case cost is reserved before a call, the actual cost settled after it.
+- **A failing provider is hidden.** Until the first word of an answer, another call can still be made.
+- **Every decision is explained,** and no log, metric or trace holds text of a request or an answer.
 
-## Design principles
+[The architecture](docs/architecture.md) tells the rest in ten minutes.
 
-- Residency is a physical fact: traffic is decrypted only in the tenant's authorized region.
-- Tokens are issued by the region's own issuer and verified locally; signed, short-lived, minimal claims.
-- Restricted data fails closed.
-- Budgets reserve the worst case before a call and settle the actual cost after.
-- Retries happen only before the first token reaches the client.
-- Logs never carry prompt or response text.
+## See it work
 
-Decisions and their reasons are recorded in [docs/adr](docs/adr/).
+You need Linux, or macOS with host networking enabled in Docker Desktop, Node.js 22.18 or later, Docker, `openssl` and Spin 4.3.1. On Linux x86-64, `scripts/install-spin.sh <dir>` installs Spin and checks its checksum. No model and no account: a fake provider answers.
+
+```sh
+git clone https://github.com/datasparbrian/llm-router.git && cd llm-router
+npm ci
+npm run gen:dev                                     # keys, test certificates and configuration, in .stack
+docker compose -f deploy/local/compose.yaml up -d   # Redis, PostgreSQL, telemetry
+npm run build:stack                                 # the apps, once per region
+export STACK_MIX=1                                  # one fake provider per tier, for step 5 of the demo
+scripts/stack-up.sh && scripts/wait-ready.sh
+scripts/demo.sh
+```
+
+The demo sends real requests through both regions' edges and shows the answers' decision headers: two questions on two tiers, restricted text kept on its tier, a burst and an empty budget refused, a provider killed while the answer still comes, a credential removed, a request to the wrong region that cannot be read, and one request followed through every service. It checks each result, and CI runs it. From clone to the last step takes about two minutes, plus the first download of packages and container images.
+
+To stop: `scripts/stack-down.sh && docker compose -f deploy/local/compose.yaml down`.
+
+## Measured
+
+What the router adds to the time to the first byte, at the 95th percentile, through the edge, with 1 KiB prompts at 50 requests a second on a dedicated test machine:
+
+| Tier | Added | Target |
+|---|---|---|
+| Priced, with a budget reservation | 27.1 to 27.3 ms | 40 ms |
+| Free | 16.5 to 16.6 ms | 25 ms |
+
+How it was measured, and what it does not say: [docs/results/m9-baseline.md](docs/results/m9-baseline.md). All results are in [docs/results](docs/results/).
+
+## Known limits
+
+It has run on one machine with two simulated regions, not in a real cloud deployment. Its guarantees end at the model provider, which gets the prompt in plain text. Detectors and the output check find only what they are told to look for. The [architecture page](docs/architecture.md#known-limits) has the full list.
 
 ## API
 
@@ -44,30 +71,21 @@ A tier with `adapter: anthropic` speaks the Claude Messages API (ADR 0027). Clie
 
 `node scripts/claude-check.ts <model> < key` tries the adapter against the real API: 18 requests, under 0.02 USD at the smallest model's list price. Last results: [docs/results/m7-claude-check.md](docs/results/m7-claude-check.md). It is never run in CI.
 
-## Quick start
-
-Requires Node.js 22.18 or later.
+## Develop
 
 ```sh
 npm ci
 npm run lint && npm run typecheck && npm test
-npm run gen:config              # writes each app's config from config/example.yaml
-npm run -w @llm-router/mock-provider start -- --port 8090   # fake model server for local runs
+npm run build && npm run test:spin    # needs Spin 4.3.1 on PATH
 ```
 
-Running the apps needs Spin 4.3.1 on `PATH` (`scripts/install-spin.sh <dir>` installs the pinned, checksum-verified release on Linux x86-64):
-
-```sh
-npm run build                   # every app, with every region's tenants
-npm run test:spin               # each app under Spin, with the mock behind it
-```
-
-The full local stack (mock, issuer, gateways, routers, budget ledgers, and in Docker the OpenTelemetry Collector, Jaeger, Redis and PostgreSQL behind their proxies), the end-to-end tests, the failure drills and the load tests are in the [runbook](docs/runbooks/local.md).
+The end-to-end tests, failure drills and load tests need the local stack: see its [runbook](docs/runbooks/local.md). What comes next is in [the roadmap](docs/roadmap.md), what changed in the [changelog](CHANGELOG.md).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
+| `docs/architecture.md` | How it is built and why, in ten minutes |
 | `docs/roadmap.md` | Milestones, build order, definition of done |
 | `docs/adr/` | Architecture decision records |
 | `docs/plans/` | Per-milestone implementation plans |
@@ -85,10 +103,10 @@ The full local stack (mock, issuer, gateways, routers, budget ledgers, and in Do
 | `tests/integration/` | End-to-end tests against the full stack, including the quota and ledger failure drills |
 | `tests/postgres/` | Harness for the ledger's SQL tests (`npm run test:postgres`; the tests are in `apps/ledger/test/sql/`) |
 | `tests/redis/` | Harness for the Redis tests (`npm run test:redis`; the admission script's own are in `packages/quota/test/redis/`) |
-| `tests/load/` | k6 load tests (router, burst, ledger, issuer) |
+| `tests/load/` | k6 load tests (router, burst, ledger, issuer, and the mix of every kind of request) |
 | `scripts/` | Config, key and OpenAPI generators, Spin and k6 installers, local stack, failure-drill and load-test scripts |
 | `deploy/local/` | Containers for the local stack and CI: OpenTelemetry Collector, Jaeger, Redis and PostgreSQL, each store behind an Envoy proxy |
-| `docs/runbooks/` | How to run and inspect the stack |
+| `docs/runbooks/` | [Local stack](docs/runbooks/local.md), [deploy](docs/runbooks/deploy.md), [operations](docs/runbooks/operations.md), [incidents](docs/runbooks/incidents.md) |
 | `docs/results/` | Measured results (spike, baselines) |
 | `config/example.yaml` | Shape of the configuration (placeholder values only) |
 

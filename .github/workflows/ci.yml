@@ -192,6 +192,7 @@ jobs:
       - run: scripts/stack-up.sh
       - run: scripts/wait-ready.sh
       - run: RATE=5 DURATION=30s scripts/mix.sh
+      - run: scripts/demo.sh # the README's walkthrough; it fails when an answer is not what it shows
       - if: always()
         run: scripts/stack-down.sh
       - if: failure()
