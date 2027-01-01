@@ -1,88 +1,208 @@
 # Local dependencies for the stack. Start with: docker compose -f deploy/local/compose.yaml up -d
-# Run `npm run gen:dev` first: redis and proxy read their passwords from .stack/redis and
-# .stack/proxy, and must be recreated after it (up -d --force-recreate redis proxy).
+# Run `npm run gen:dev` first: redis, proxy and postgres read their passwords from .stack/redis,
+# .stack/proxy and .stack/postgres, and must be recreated after it (up -d --force-recreate).
+#
+# Three places that share no container, network or password (M9 plan, Task 6): region-a, region-b
+# (the names ending in -b), and the global budget ledger's (ending in -global), which is in no
+# region. Within its own network every container has the plain name, so one Envoy or Collector
+# configuration serves every place.
 #   collector  OpenTelemetry Collector (plan D6, deploy/local/otel-collector.yaml): OTLP over
 #              HTTP on 4318 for traces, logs and metrics; Prometheus metrics on 8889/metrics;
 #              health on 13133. Forwards traces to Jaeger.
 #   jaeger  trace viewer: UI and query API on 16686
-#   redis   quota store (ADR 0018); not published, reached only through the proxy
+#   redis   quota store (ADR 0018), regions only; not published, reached only through the proxy
 #   proxy   Envoy Redis proxy (plan D9): the router's only path to Redis, on 6380; bounds every
 #           call to 250 ms and pools connections. Admin and readiness (/ready) on 9901.
-#   postgres  budget ledger databases (ADR 0019): ledger_global, ledger_region_a and
-#           ledger_region_b, created by postgres-reset.sh from apps/ledger/sql with passwords from
+#   postgres  the place's budget ledger database (ADR 0019): ledger_region_a, ledger_region_b or
+#           ledger_global, created by postgres-reset.sh from apps/ledger/sql with passwords from
 #           .stack/postgres. Not published: reached only through ledger-db-proxy.
-#   ledger-db-proxy  Envoy TCP proxy (M4 plan D9): the ledgers' only path to PostgreSQL, on 5433;
+#   ledger-db-proxy  Envoy TCP proxy (M4 plan D9): the ledger's only path to PostgreSQL, on 5433;
 #           closes a call idle for 0.5 s. Admin and readiness (/ready) on 9902.
 #   edge-a, edge-b  Envoy in front of each region's router (ADR 0031): HTTPS on 8443 and 8444. Not
 #           started by a plain "up -d": scripts/stack-up.sh writes their configuration
 #           (scripts/gen-edge.ts) and starts them. They use the host's network, because the routers
 #           listen on loopback only; Docker Desktop needs "Enable host networking" in its settings.
-# Published ports can be moved with JAEGER_QUERY_PORT, OTLP_PORT, METRICS_PORT, COLLECTOR_HEALTH_PORT,
-# QUOTA_PROXY_PORT, QUOTA_PROXY_ADMIN_PORT, LEDGER_DB_PROXY_PORT and LEDGER_DB_PROXY_ADMIN_PORT.
+# The ports above are region-a's; scripts/stack-env.sh lists every port and the variable that moves
+# it.
+x-jaeger: &jaeger
+  image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
+x-collector: &collector
+  image: otel/opentelemetry-collector-contrib@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f # 0.166.0
+  command: [--config=/etc/otelcol-contrib/config.yaml]
+  volumes:
+    - ./otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+x-redis: &redis
+  image: redis@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030 # 8.12.2
+  command: [redis-server, --aclfile, /etc/redis/local/users.acl, --save, "", --appendonly, "no"]
+x-envoy: &envoy
+  image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
+  command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
+x-postgres: &postgres
+  image: postgres@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49 # 17.12
+  # CI turns fsync off, because a stalled disk on a shared runner can hold a tenant's balance row
+  # locked past lock_timeout, and paid requests are then refused. Off is safe only for data that may be lost.
+  command: [postgres, -c, "fsync=${LEDGER_DB_FSYNC:-on}"]
+x-postgres-environment: &postgres-environment
+  POSTGRES_PASSWORD_FILE: /ledger/secrets/superuser
+  # Every TCP connection needs a password, loopback included (the image trusts loopback by
+  # default); only the superuser's socket inside the container is trusted, for setup.
+  POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+x-edge: &edge
+  <<: *envoy
+  profiles: [edge]
+  command: [envoy, -c, /etc/envoy/edge/envoy.json, --disable-hot-restart, --log-level, warn]
+  network_mode: host
+
+networks:
+  region-a:
+  region-b:
+  global:
+
 services:
   jaeger:
-    image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
+    <<: *jaeger
+    networks: [region-a]
     ports:
       - "127.0.0.1:${JAEGER_QUERY_PORT:-16686}:16686"
   collector:
-    image: otel/opentelemetry-collector-contrib@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f # 0.166.0
-    command: [--config=/etc/otelcol-contrib/config.yaml]
+    <<: *collector
+    networks: [region-a]
     depends_on: [jaeger]
     ports:
       - "127.0.0.1:${OTLP_PORT:-4318}:4318"
       - "127.0.0.1:${METRICS_PORT:-8889}:8889"
       - "127.0.0.1:${COLLECTOR_HEALTH_PORT:-13133}:13133"
-    volumes:
-      - ./otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
   redis:
-    image: redis@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030 # 8.12.2
-    command: [redis-server, --aclfile, /etc/redis/local/users.acl, --save, "", --appendonly, "no"]
+    <<: *redis
+    networks: [region-a]
     volumes:
-      - ../../.stack/redis:/etc/redis/local:ro
+      - ../../.stack/redis/region-a:/etc/redis/local:ro
   proxy:
-    image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
-    command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
+    <<: *envoy
+    networks: [region-a]
     depends_on: [redis]
     ports:
       - "127.0.0.1:${QUOTA_PROXY_PORT:-6380}:6380"
       - "127.0.0.1:${QUOTA_PROXY_ADMIN_PORT:-9901}:9901"
     volumes:
       - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
-      - ../../.stack/proxy:/etc/envoy/secrets:ro
+      - ../../.stack/proxy/region-a:/etc/envoy/secrets:ro
   postgres:
-    image: postgres@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49 # 17.12
-    # CI turns fsync off, because a stalled disk on a shared runner can hold a tenant's balance row
-    # locked past lock_timeout, and paid requests are then refused. Off is safe only for data that may be lost.
-    command: [postgres, -c, "fsync=${LEDGER_DB_FSYNC:-on}"]
+    <<: *postgres
+    networks: [region-a]
     environment:
-      POSTGRES_PASSWORD_FILE: /ledger/secrets/superuser
-      # Every TCP connection needs a password, loopback included (the image trusts loopback by
-      # default); only the superuser's socket inside the container is trusted, for setup.
-      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+      <<: *postgres-environment
+      LEDGER_PLACE: region-a
     volumes:
       - ../../apps/ledger/sql:/ledger/sql:ro
-      - ../../.stack/postgres:/ledger/secrets:ro
+      - ../../.stack/postgres/region-a:/ledger/secrets:ro
       - ./postgres-reset.sh:/docker-entrypoint-initdb.d/10-ledger.sh:ro
   ledger-db-proxy:
-    image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
-    command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
+    <<: *envoy
+    networks: [region-a]
     depends_on: [postgres]
     ports:
       - "127.0.0.1:${LEDGER_DB_PROXY_PORT:-5433}:5433"
       - "127.0.0.1:${LEDGER_DB_PROXY_ADMIN_PORT:-9902}:9902"
     volumes:
       - ./envoy-postgres.yaml:/etc/envoy/envoy.yaml:ro
+
+  jaeger-b:
+    <<: *jaeger
+    networks:
+      region-b: { aliases: [jaeger] }
+    ports:
+      - "127.0.0.1:${JAEGER_QUERY_B_PORT:-16687}:16686"
+  collector-b:
+    <<: *collector
+    networks:
+      region-b: { aliases: [collector] }
+    depends_on: [jaeger-b]
+    ports:
+      - "127.0.0.1:${OTLP_B_PORT:-4319}:4318"
+      - "127.0.0.1:${METRICS_B_PORT:-8890}:8889"
+      - "127.0.0.1:${COLLECTOR_HEALTH_B_PORT:-13134}:13133"
+  redis-b:
+    <<: *redis
+    networks:
+      region-b: { aliases: [redis] }
+    volumes:
+      - ../../.stack/redis/region-b:/etc/redis/local:ro
+  proxy-b:
+    <<: *envoy
+    networks:
+      region-b: { aliases: [proxy] }
+    depends_on: [redis-b]
+    ports:
+      - "127.0.0.1:${QUOTA_PROXY_B_PORT:-6381}:6380"
+      - "127.0.0.1:${QUOTA_PROXY_B_ADMIN_PORT:-9905}:9901"
+    volumes:
+      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ../../.stack/proxy/region-b:/etc/envoy/secrets:ro
+  postgres-b:
+    <<: *postgres
+    networks:
+      region-b: { aliases: [postgres] }
+    environment:
+      <<: *postgres-environment
+      LEDGER_PLACE: region-b
+    volumes:
+      - ../../apps/ledger/sql:/ledger/sql:ro
+      - ../../.stack/postgres/region-b:/ledger/secrets:ro
+      - ./postgres-reset.sh:/docker-entrypoint-initdb.d/10-ledger.sh:ro
+  ledger-db-proxy-b:
+    <<: *envoy
+    networks:
+      region-b: { aliases: [ledger-db-proxy] }
+    depends_on: [postgres-b]
+    ports:
+      - "127.0.0.1:${LEDGER_DB_PROXY_B_PORT:-5434}:5433"
+      - "127.0.0.1:${LEDGER_DB_PROXY_B_ADMIN_PORT:-9906}:9902"
+    volumes:
+      - ./envoy-postgres.yaml:/etc/envoy/envoy.yaml:ro
+
+  jaeger-global:
+    <<: *jaeger
+    networks:
+      global: { aliases: [jaeger] }
+    ports:
+      - "127.0.0.1:${JAEGER_QUERY_GLOBAL_PORT:-16688}:16686"
+  collector-global:
+    <<: *collector
+    networks:
+      global: { aliases: [collector] }
+    depends_on: [jaeger-global]
+    ports:
+      - "127.0.0.1:${OTLP_GLOBAL_PORT:-4320}:4318"
+      - "127.0.0.1:${METRICS_GLOBAL_PORT:-8891}:8889"
+      - "127.0.0.1:${COLLECTOR_HEALTH_GLOBAL_PORT:-13135}:13133"
+  postgres-global:
+    <<: *postgres
+    networks:
+      global: { aliases: [postgres] }
+    environment:
+      <<: *postgres-environment
+      LEDGER_PLACE: global
+    volumes:
+      - ../../apps/ledger/sql:/ledger/sql:ro
+      - ../../.stack/postgres/global:/ledger/secrets:ro
+      - ./postgres-reset.sh:/docker-entrypoint-initdb.d/10-ledger.sh:ro
+  ledger-db-proxy-global:
+    <<: *envoy
+    networks:
+      global: { aliases: [ledger-db-proxy] }
+    depends_on: [postgres-global]
+    ports:
+      - "127.0.0.1:${LEDGER_DB_PROXY_GLOBAL_PORT:-5435}:5433"
+      - "127.0.0.1:${LEDGER_DB_PROXY_GLOBAL_ADMIN_PORT:-9907}:9902"
+    volumes:
+      - ./envoy-postgres.yaml:/etc/envoy/envoy.yaml:ro
+
   edge-a:
-    profiles: [edge]
-    image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
-    command: [envoy, -c, /etc/envoy/edge/envoy.json, --disable-hot-restart, --log-level, warn]
-    network_mode: host
+    <<: *edge
     volumes:
       - ../../.stack/edge/region-a:/etc/envoy/edge:ro # this region's certificate and key only
   edge-b:
-    profiles: [edge]
-    image: envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb # v1.40.2
-    command: [envoy, -c, /etc/envoy/edge/envoy.json, --disable-hot-restart, --log-level, warn]
-    network_mode: host
+    <<: *edge
     volumes:
       - ../../.stack/edge/region-b:/etc/envoy/edge:ro # this region's certificate and key only

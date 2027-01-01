@@ -1,6 +1,5 @@
 // Generates development and CI key material. Nothing it writes is committed (.stack is ignored).
 //   .stack/keys/clients.json    the dev clients (CLIENTS below) and their secrets
-//   .stack/keys/quota.json      quota store passwords: { proxy, redisRouter, redisAdmin }
 //   .stack/keys/ledger-db.json  the ledger databases' passwords: { <role>: password }
 //   .stack/keys/<region>/       what only that region has (regionKeys below), keys as { kid: base64url }:
 //     signing.json              its issuer's signing key: { kid, privateJwk, publicJwk }
@@ -9,18 +8,20 @@
 //     classifier.json           two router-to-classifier HMAC keys (ADR 0021)
 //     ledger.json               budget ledger (ADR 0019): two HMAC keys for each assertion audience,
 //                               { ledger, ledger-global, ledger-admin }
+//     quota.json                quota store passwords: { proxy, redisRouter, redisAdmin }
 //   .stack/keys/global/ledger.json
 //                               the global ledger's own: { ledger-admin }
 //   .stack/secrets/<region>/<service>/<Spin variable>
 //                               what each service reads at start (scripts/with-secrets.sh), from the
 //                               values above; global/ledger is the global ledger's, and issuer-next
 //                               signs with next.json
-//   .stack/redis/users.acl      Redis users for the local quota store (hashes only)
-//   .stack/proxy/proxy-password, redis-password
+//   .stack/redis/<region>/users.acl
+//                               Redis users for the region's quota store (hashes only)
+//   .stack/proxy/<region>/proxy-password, redis-password
 //                               the proxy's two passwords (deploy/local/compose.yaml mounts
-//                               these two directories; readable by the containers' users)
-//   .stack/postgres/<role>      PostgreSQL passwords: superuser and LEDGER_DB_ROLES, one file
-//                               each, read by deploy/local/postgres-reset.sh in the container
+//                               these directories; readable by the containers' users)
+//   .stack/postgres/<place>/    PostgreSQL passwords of a region's server or the global ledger's:
+//                               superuser and the place's login role, one file each, read by deploy/local/postgres-reset.sh in the container
 //   .stack/edge/ca.pem, <region>/tls.pem, tls.key
 //                               test certificates for the edges (scripts/gen-certs.ts)
 //   .stack/config.yaml          config/example.yaml with those clients' secret hashes, the dev
@@ -181,12 +182,12 @@ export function redisAcl(passwords: { router: string; admin: string }): string {
 // The regions of the local stack.
 const REGIONS = ["region-a", "region-b"];
 
-// The ledger databases' login roles (deploy/local/postgres-reset.sh), one per ledger.
-export const LEDGER_DB_ROLES = [
-  "ledger_global_app",
-  "ledger_region_a_app",
-  "ledger_region_b_app",
-] as const;
+// The login role of each place's ledger database (deploy/local/postgres-reset.sh).
+export const LEDGER_DB_ROLES = {
+  global: "ledger_global_app",
+  "region-a": "ledger_region_a_app",
+  "region-b": "ledger_region_b_app",
+} as const;
 
 const secret = () => randomBytes(32).toString("base64url");
 
@@ -213,6 +214,7 @@ export function regionKeys(region: string, stamp: string) {
       "ledger-global": pair("ledger-global"),
       "ledger-admin": pair("ledger-admin"),
     },
+    quota: { proxy: secret(), redisRouter: secret(), redisAdmin: secret() },
   };
 }
 export type RegionKeys = ReturnType<typeof regionKeys>;
@@ -237,7 +239,6 @@ export function secretFiles(material: {
   regions: Record<string, RegionKeys>;
   globalAdmin: KeySet;
   databases: Record<string, string>; // role to password
-  quotaProxy: string;
 }): Record<string, Record<string, string>> {
   const files: Record<string, Record<string, string>> = {
     "global/ledger": {
@@ -253,7 +254,7 @@ export function secretFiles(material: {
       assertion_key: signing(keys.assertion),
       classifier_key: signing(keys.classifier),
       ledger_key: signing(keys.ledger.ledger),
-      quota_store_password: material.quotaProxy,
+      quota_store_password: keys.quota.proxy,
     };
     files[`${region}/gateway`] = {
       assertion_keys: accepted(keys.assertion),
@@ -436,12 +437,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     Object.keys(CLIENTS).map((id) => [id, randomBytes(32).toString("base64url")]),
   );
   write(".stack/keys/clients.json", secrets);
-  const quota = {
-    proxy: randomBytes(32).toString("base64url"),
-    redisRouter: randomBytes(32).toString("base64url"),
-    redisAdmin: randomBytes(32).toString("base64url"),
-  };
-  write(".stack/keys/quota.json", quota);
   // The containers run as their own users, so these files are world-readable, in directories of
   // their own (never .stack/keys). Each is replaced by a rename, not rewritten in place: Docker
   // Desktop can keep serving a bind-mounted file's old content after an in-place rewrite.
@@ -452,15 +447,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     chmodSync(path(`${file}.tmp`), 0o644);
     renameSync(path(`${file}.tmp`), path(file));
   };
-  shared(".stack/proxy/proxy-password", quota.proxy);
-  shared(".stack/proxy/redis-password", quota.redisRouter);
-  shared(
-    ".stack/redis/users.acl",
-    redisAcl({ router: quota.redisRouter, admin: quota.redisAdmin }),
+  for (const [region, { quota }] of Object.entries(regions)) {
+    shared(`.stack/proxy/${region}/proxy-password`, quota.proxy);
+    shared(`.stack/proxy/${region}/redis-password`, quota.redisRouter);
+    const acl = redisAcl({ router: quota.redisRouter, admin: quota.redisAdmin });
+    shared(`.stack/redis/${region}/users.acl`, acl);
+  }
+  const databases = Object.fromEntries(
+    Object.values(LEDGER_DB_ROLES).map((role) => [role, secret()]),
   );
-  const databases = Object.fromEntries(LEDGER_DB_ROLES.map((role) => [role, secret()]));
   write(".stack/keys/ledger-db.json", databases);
-  const files = secretFiles({ regions, globalAdmin, databases, quotaProxy: quota.proxy });
+  const files = secretFiles({ regions, globalAdmin, databases });
   for (const [service, values] of Object.entries(files)) {
     const dir = path(`.stack/secrets/${service}`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -468,9 +465,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       writeFileSync(`${dir}/${name}`, value, { mode: 0o600 });
     }
   }
-  shared(".stack/postgres/superuser", secret());
-  for (const [role, password] of Object.entries(databases)) {
-    shared(`.stack/postgres/${role}`, password);
+  for (const [place, role] of Object.entries(LEDGER_DB_ROLES)) {
+    shared(`.stack/postgres/${place}/superuser`, secret());
+    shared(`.stack/postgres/${place}/${role}`, databases[role] ?? "");
   }
   const domain = process.env.HOST_DOMAIN ?? "example.com";
   writeEdgeCertificates(path(".stack/edge"), REGIONS, domain);

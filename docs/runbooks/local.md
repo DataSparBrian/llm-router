@@ -14,14 +14,14 @@ The local stack is the mock provider, the token issuer, the provider gateway and
 ```sh
 npm run gen:dev                                     # dev keys in .stack/keys, then apps/*/config/*.yaml
 npm run build:stack                                 # the apps, built once per region, in .stack/build
-docker compose -f deploy/local/compose.yaml up -d   # Collector (4318, metrics 8889), Jaeger (16686), Redis behind its proxy (6380, admin 9901)
+docker compose -f deploy/local/compose.yaml up -d   # the stores and telemetry, see the second table
 scripts/stack-up.sh
 scripts/wait-ready.sh                               # waits up to 120 s, exits 1 if anything is not up
 ```
 
 | Process | Default port | Log |
 |---|---|---|
-| mock provider | 8090 | `.stack/logs/mock.log` |
+| mock providers of region-a and region-b | 8090, 8095 | `.stack/logs/mock.log`, `mock-b.log` |
 | gateway | 3001 | `.stack/logs/gateway.log` |
 | router | 3000 | `.stack/logs/router.log` |
 | router whose gateway is unreachable | 3002 | `.stack/logs/router-no-gateway.log` |
@@ -36,9 +36,20 @@ scripts/wait-ready.sh                               # waits up to 120 s, exits 1
 | router at its own site (`local-provider`), whose gateway (3016) has one provider per tier on 8091 to 8094; they run only during `tests/integration/provider.test.ts` | 3015 | `.stack/logs/router-provider.log` |
 | edges of region-a and region-b (HTTPS, started by `stack-up.sh`) | 8443, 8444 | `docker compose -f deploy/local/compose.yaml logs edge-a edge-b` |
 
+Each region has stores and telemetry of its own, and so has the global ledger, which is in no region. They share no container, network or password:
+
+| Container (region-a; region-b adds `-b`, the global ledger `-global`) | region-a | region-b | global ledger |
+|---|---|---|---|
+| `collector`: OTLP, metrics, health | 4318, 8889, 13133 | 4319, 8890, 13134 | 4320, 8891, 13135 |
+| `jaeger` | 16686 | 16687 | 16688 |
+| `redis`, reached through `proxy`: calls, admin | 6380, 9901 | 6381, 9905 | none |
+| `postgres`, reached through `ledger-db-proxy`: calls, admin | 5433, 9902 | 5434, 9906 | 5435, 9907 |
+
+The commands in this runbook look at region-a, and the drills (`scripts/redis.sh`, and `pg-stop` and `pg-pause` in `scripts/ledger.sh`) break region-a's stores only. A trace ends at the region's own services: the global ledger's part of it is in the global ledger's Jaeger, under the same trace id.
+
 Every port can be changed through the environment before `stack-up.sh`, `wait-ready.sh`, `stack-down.sh` and the tests (`MOCK_PORT`, `GATEWAY_PORT`, `ROUTER_PORT`, `ROUTER_NO_GATEWAY_PORT`, `ROUTER_NO_COLLECTOR_PORT`, `ISSUER_PORT`, `ISSUER_B_PORT`, `ROUTER_NO_ISSUER_PORT`, `LEDGER_A_PORT`, `LEDGER_B_PORT`, `LEDGER_GLOBAL_PORT`, `ROUTER_NO_LEDGER_PORT`, `ROUTER_B_PORT`, `ROUTER_DECIDE_PORT`, `GATEWAY_B_PORT`, `JAEGER_QUERY_PORT`; see `scripts/stack-env.sh`). The stack uses short timeouts so faults show up quickly: gateway headers 1 s, idle 2 s, total 5 s; router headers 2 s, idle 3 s, total 6 s; key cache fresh for 2 s, usable for 45 s (production: 300 s and 86,400 s).
 
-`npm run gen:dev` writes new keys on every run: for each region (`.stack/keys/<region>/`), its issuer's signing key and the next one and two keys for each kind of call between its services; for both, the quota store passwords (`.stack/keys/quota.json`, plus the files the Redis and proxy containers read from `.stack/redis` and `.stack/proxy`), and six clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`), `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute) and `dev-client-load` (tenant `dev-tenant-load`, limits the load tests never reach), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build:stack`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): each region's client list is part of its issuer's built config, and Redis and the proxy read their passwords at start.
+`npm run gen:dev` writes new keys on every run: for each region (`.stack/keys/<region>/`), its issuer's signing key and the next one, two keys for each kind of call between its services and the quota store passwords (`quota.json`, plus the files the containers read from `.stack/redis/<region>` and `.stack/proxy/<region>`); and six clients with their secrets in `.stack/keys/clients.json`: `dev-client-a` (scopes `chat lane:priority`), `dev-client-std` (`chat`), `dev-client-flex` (`chat lane:flex`), `dev-client-burst` (tenant `dev-tenant-burst`, limited to 5 requests per minute) and `dev-client-load` (tenant `dev-tenant-load`, limits the load tests never reach), all in `region-a`, and `dev-client-b` in `region-b`. `.stack` is git-ignored. Rebuild after it (`npm run build:stack`), and restart the containers (`docker compose -f deploy/local/compose.yaml up -d --force-recreate redis proxy`): each region's client list is part of its issuer's built config, and Redis and the proxy read their passwords at start.
 
 The quota store has its own tests: `npm run test:redis` (needs the redis and proxy containers; it waits for the proxy's `/ready`).
 

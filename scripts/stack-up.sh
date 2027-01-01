@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the mock provider, a token issuer and a gateway per region and eight routers in the
+# Starts a mock provider, a token issuer and a gateway per region and eight routers in the
 # background:
 #   router                (ROUTER_PORT)             normal path, traced, region-a
 #   router-no-gateway     (ROUTER_NO_GATEWAY_PORT)  gateway unreachable
@@ -17,9 +17,11 @@
 # router and router-b,
 # and the budget ledgers (ADR 0019): ledger-global, ledger-a and ledger-b (LEDGER_*_PORT), with
 # ledger-upkeep, which gives every dev tenant a budget and runs the expiry sweep every 30 s.
-# Every region has its own builds, keys and secrets (M9 plan D5, D11, D13).
+# Every region has its own builds, keys and secrets (M9 plan D5, D11, D13), mock provider, quota
+# store, ledger database, collector and trace store. The global ledger has its own database,
+# collector and trace store, in no region. Only the ledgers' calls to it leave a region.
 # Needs: npm run gen:dev (keys and config), npm run build:stack, spin on PATH, and the containers in
-# deploy/local/compose.yaml (Collector, Jaeger, Redis and its proxy, PostgreSQL and its proxy).
+# deploy/local/compose.yaml (collectors, Jaeger, Redis and PostgreSQL behind their proxies).
 # Without the Redis proxy the routers
 # fail open and log quota_store_unavailable (ADR 0018).
 # Logs: .stack/logs/<name>.log. Stop with scripts/stack-down.sh.
@@ -30,6 +32,8 @@ source scripts/stack-env.sh
 mkdir -p "$STACK_DIR/logs" "$STACK_DIR/pids" "$STACK_DIR/run"
 # Spin sends traces, logs and metrics to the Collector, which forwards traces to Jaeger.
 otlp="http://127.0.0.1:${OTLP_PORT}"
+otlp_b="http://127.0.0.1:${OTLP_B_PORT}"
+otlp_global="http://127.0.0.1:${OTLP_GLOBAL_PORT}"
 dead_otlp="http://127.0.0.1:${UNUSED_OTLP_PORT}"
 # OTLP settings for a Spin app (into the array otel): all three signals to one collector,
 # flushed quickly.
@@ -102,6 +106,8 @@ start_router() {
   local classifier="${ROUTER_CLASSIFIER:-http://127.0.0.1:$CLASSIFIER_A_PORT}"
   local config
   config="$(runtime_config "$name" "$auth_keys")"
+  local quota_port="$QUOTA_PROXY_PORT"
+  [[ "$region" == region-b ]] && quota_port="$QUOTA_PROXY_B_PORT"
   otel_env "$collector"
   start "$name" scripts/with-secrets.sh "$secrets/$region/router" \
     assertion_key classifier_key ledger_key quota_store_password -- env \
@@ -112,7 +118,7 @@ start_router() {
     SPIN_VARIABLE_GATEWAY_AUDIENCE="$GATEWAY_AUDIENCE" \
     SPIN_VARIABLE_KEY_CACHE_FRESH_S="$KEY_CACHE_FRESH_S" \
     SPIN_VARIABLE_KEY_CACHE_STALE_S="$KEY_CACHE_STALE_S" \
-    SPIN_VARIABLE_QUOTA_STORE_ADDRESS="redis://127.0.0.1:$QUOTA_PROXY_PORT" \
+    SPIN_VARIABLE_QUOTA_STORE_ADDRESS="redis://127.0.0.1:$quota_port" \
     SPIN_VARIABLE_SITE_ID="${ROUTER_SITE:-$SITE_ID}" \
     SPIN_VARIABLE_SITE_MAX_IN_FLIGHT="$SITE_MAX_IN_FLIGHT" \
     SPIN_VARIABLE_TIER_MAX_IN_FLIGHT="${ROUTER_TIER_CAPACITY:-$TIER_MAX_IN_FLIGHT}" \
@@ -151,6 +157,7 @@ first_kid() { # file, [audience]
 secrets="$STACK_DIR/secrets"
 
 mock="http://127.0.0.1:$MOCK_PORT"
+mock_b="http://127.0.0.1:$MOCK_B_PORT"
 gateway="http://127.0.0.1:$GATEWAY_PORT"
 issuer="http://127.0.0.1:$ISSUER_PORT"
 issuer_b="http://127.0.0.1:$ISSUER_B_PORT"
@@ -160,14 +167,15 @@ issuer_b="http://127.0.0.1:$ISSUER_B_PORT"
 rm -f "$STACK_DIR"/*-auth-keys.db "$STACK_DIR"/*-breaker.db
 
 start mock node packages/mock-provider/src/cli.ts --port "$MOCK_PORT"
+start mock-b node packages/mock-provider/src/cli.ts --port "$MOCK_B_PORT"
 : >"$STACK_DIR/logs/issuer.log"
 : >"$STACK_DIR/logs/issuer-b.log"
 scripts/issuer.sh start current
 ISSUER_REGION=region-b scripts/issuer.sh start current
 start_gateway() {
-  local name="$1" port="$2" region="$3"
-  local small="${4:-$mock}" large="${5:-$mock}" frontier="${6:-$mock}" economy="${7:-$mock}"
-  otel_env "$otlp"
+  local name="$1" port="$2" region="$3" collector="$4" small="$5"
+  local large="${6:-$small}" frontier="${7:-$small}" economy="${8:-$small}" # one for all tiers
+  otel_env "$collector"
   start "$name" scripts/with-secrets.sh "$secrets/$region/gateway" \
     assertion_keys tier_frontier_key -- env \
     OTEL_SERVICE_NAME=llm-router-gateway \
@@ -183,29 +191,29 @@ start_gateway() {
     SPIN_VARIABLE_REGION="$region" \
     spin up --from "$BUILD_DIR/$region/apps/gateway" --listen "127.0.0.1:$port"
 }
-start_gateway gateway "$GATEWAY_PORT" "$REGION"
+start_gateway gateway "$GATEWAY_PORT" "$REGION" "$otlp" "$mock"
 wait_healthy gateway "$GATEWAY_PORT"
-start_gateway gateway-b "$GATEWAY_B_PORT" region-b
+start_gateway gateway-b "$GATEWAY_B_PORT" region-b "$otlp_b" "$mock_b"
 wait_healthy gateway-b "$GATEWAY_B_PORT"
-start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" \
+start_gateway gateway-provider "$GATEWAY_PROVIDER_PORT" "$REGION" "$otlp" \
   "http://127.0.0.1:$PROVIDER_SMALL_PORT" "http://127.0.0.1:$PROVIDER_LARGE_PORT" \
   "http://127.0.0.1:$PROVIDER_FRONTIER_PORT" "http://127.0.0.1:$PROVIDER_ECONOMY_PORT"
 
 start_ledger() {
-  local name="$1" port="$2" role="$3" region="$4" database="$5"
+  local name="$1" port="$2" role="$3" region="$4" database="$5" db_port="$6" collector="$7"
   local names=(caller_keys admin_keys db_password)
   local global_kid=""
   if [[ "$role" == "regional" ]]; then
     names+=(global_key)
     global_kid="$(first_kid "$region/ledger.json" ledger-global)"
   fi
-  otel_env "$otlp"
+  otel_env "$collector"
   start "$name" scripts/with-secrets.sh "$secrets/$region/ledger" "${names[@]}" -- env \
     OTEL_SERVICE_NAME=llm-router-ledger \
     "${otel[@]}" \
     SPIN_VARIABLE_LEDGER_ROLE="$role" \
     SPIN_VARIABLE_REGION="$region" \
-    SPIN_VARIABLE_DB_HOST="127.0.0.1:$LEDGER_DB_PROXY_PORT" \
+    SPIN_VARIABLE_DB_HOST="127.0.0.1:$db_port" \
     SPIN_VARIABLE_DB_NAME="$database" \
     SPIN_VARIABLE_DB_USER="${database}_app" \
     SPIN_VARIABLE_GLOBAL_ORIGIN="http://127.0.0.1:$LEDGER_GLOBAL_PORT" \
@@ -213,28 +221,31 @@ start_ledger() {
     SPIN_VARIABLE_LEASE_CHUNK_SHARE="$LEASE_CHUNK_SHARE" \
     spin up --from apps/ledger --listen "127.0.0.1:$port"
 }
-start_ledger ledger-global "$LEDGER_GLOBAL_PORT" global global ledger_global
+start_ledger ledger-global "$LEDGER_GLOBAL_PORT" global global ledger_global \
+  "$LEDGER_DB_PROXY_GLOBAL_PORT" "$otlp_global"
 wait_healthy ledger-global "$LEDGER_GLOBAL_PORT"
-start_ledger ledger-a "$LEDGER_A_PORT" regional region-a ledger_region_a
-start_ledger ledger-b "$LEDGER_B_PORT" regional region-b ledger_region_b
+start_ledger ledger-a "$LEDGER_A_PORT" regional region-a ledger_region_a \
+  "$LEDGER_DB_PROXY_PORT" "$otlp"
+start_ledger ledger-b "$LEDGER_B_PORT" regional region-b ledger_region_b \
+  "$LEDGER_DB_PROXY_B_PORT" "$otlp_b"
 rm -f "$STACK_DIR/ledger-seeded"
 start ledger-upkeep scripts/ledger-upkeep.sh
 
 start_classifier() {
-  local name="$1" port="$2" region="$3"
-  otel_env "$otlp"
+  local name="$1" port="$2" region="$3" collector="$4" model="$5"
+  otel_env "$collector"
   start "$name" scripts/with-secrets.sh "$secrets/$region/classifier" \
     assertion_keys -- env \
     OTEL_SERVICE_NAME=llm-router-classifier \
     "${otel[@]}" \
-    SPIN_VARIABLE_MODEL_ORIGIN="$mock" \
+    SPIN_VARIABLE_MODEL_ORIGIN="$model" \
     SPIN_VARIABLE_MODEL_PATH=/v1/decide \
     SPIN_VARIABLE_REGION="$region" \
     spin up --from "$BUILD_DIR/$region/apps/classifier" --listen "127.0.0.1:$port"
 }
-start_classifier classifier-a "$CLASSIFIER_A_PORT" "$REGION"
+start_classifier classifier-a "$CLASSIFIER_A_PORT" "$REGION" "$otlp" "$mock"
 wait_healthy classifier-a "$CLASSIFIER_A_PORT"
-start_classifier classifier-b "$CLASSIFIER_B_PORT" region-b
+start_classifier classifier-b "$CLASSIFIER_B_PORT" region-b "$otlp_b" "$mock_b"
 wait_healthy classifier-b "$CLASSIFIER_B_PORT"
 
 start_router router "$ROUTER_PORT" "$gateway" "$otlp"
@@ -247,7 +258,7 @@ ROUTER_LEDGER="http://127.0.0.1:$UNUSED_PORT" \
   start_router router-no-ledger "$ROUTER_NO_LEDGER_PORT" "$gateway" "$otlp"
 ROUTER_REGION=region-b ROUTER_LEDGER="http://127.0.0.1:$LEDGER_B_PORT" \
   ROUTER_CLASSIFIER="http://127.0.0.1:$CLASSIFIER_B_PORT" \
-  start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp" "$issuer_b"
+  start_router router-b "$ROUTER_B_PORT" "http://127.0.0.1:$GATEWAY_B_PORT" "$otlp_b" "$issuer_b"
 wait_healthy router-b "$ROUTER_B_PORT"
 ROUTER_SITE="$DECIDE_SITE_ID" ROUTER_TIER_CAPACITY="$DECIDE_TIER_MAX_IN_FLIGHT" \
   start_router router-decide "$ROUTER_DECIDE_PORT" "$gateway" "$otlp"

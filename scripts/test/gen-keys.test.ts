@@ -205,8 +205,9 @@ test("the M6 proof's tenants use the default tier order, or move from a full tie
 const files = secretFiles({
   regions: { "region-a": regionKeys("region-a", "x"), "region-b": regionKeys("region-b", "x") },
   globalAdmin: { "admin-1": "a".repeat(43) },
-  databases: Object.fromEntries(LEDGER_DB_ROLES.map((role) => [role, `password of ${role}`])),
-  quotaProxy: "b",
+  databases: Object.fromEntries(
+    Object.values(LEDGER_DB_ROLES).map((role) => [role, `password of ${role}`]),
+  ),
 });
 
 test("each service has a file for every variable its manifest marks secret, and no other", () => {
@@ -228,8 +229,6 @@ test("two regions have no secret in common (M9 plan D13)", () => {
     Object.entries(files)
       .filter(([directory]) => directory.startsWith(`${region}/`))
       .flatMap(([, values]) => Object.entries(values))
-      // One quota store serves both regions until Task 6 gives each its own.
-      .filter(([name]) => name !== "quota_store_password")
       .flatMap(([name, value]) =>
         name.endsWith("_keys") ? value.split(",").map((entry) => entry.split(":")[1]) : [value],
       );

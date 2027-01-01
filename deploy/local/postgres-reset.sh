@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Local stack only: drops and recreates the three ledger databases (ADR 0019) and applies
-# apps/ledger/sql. Runs inside the postgres container: once at first start (it is mounted into
+# Local stack only: drops and recreates the ledger database (ADR 0019) of this container's place,
+# LEDGER_PLACE in deploy/local/compose.yaml, and applies apps/ledger/sql. Runs inside a postgres container: once at first start (it is mounted into
 # docker-entrypoint-initdb.d), and again from the test harness before each run, so tests always
 # see the SQL in the working tree. Never run against a database whose data matters.
-#   ledger_global    global ledger  (role ledger_global_app)
-#   ledger_region_a  region-a       (role ledger_region_a_app)
-#   ledger_region_b  region-b       (role ledger_region_b_app)
-# Passwords come from /ledger/secrets (.stack/postgres, written by scripts/gen-keys.ts) and are read
+#   global    ledger_global    (role ledger_global_app)
+#   region-a  ledger_region_a  (role ledger_region_a_app)
+#   region-b  ledger_region_b  (role ledger_region_b_app)
+# Passwords come from /ledger/secrets (.stack/postgres/<place>, written by scripts/gen-keys.ts) and are read
 # by psql itself, so they never appear in a command line or a log.
 set -euo pipefail
 SQL=/ledger/sql
@@ -42,7 +42,10 @@ SQL
   run --dbname "$db" -v app_role="$role" -f "$SQL/001_schema.sql" -f "$SQL/$kind"
 }
 
-ledger ledger_global ledger_global_app 003_global.sql
-ledger ledger_region_a ledger_region_a_app 002_regional.sql
-ledger ledger_region_b ledger_region_b_app 002_regional.sql
-echo "ledger databases ready"
+case "$LEDGER_PLACE" in
+  global) ledger ledger_global ledger_global_app 003_global.sql ;;
+  region-a) ledger ledger_region_a ledger_region_a_app 002_regional.sql ;;
+  region-b) ledger ledger_region_b ledger_region_b_app 002_regional.sql ;;
+  *) echo "unknown LEDGER_PLACE: $LEDGER_PLACE" >&2 && exit 2 ;;
+esac
+echo "ledger database ready"

@@ -14,13 +14,15 @@ const env = (name: string, fallback: string) => process.env[name] ?? fallback;
 const local = (port: string) => `http://127.0.0.1:${port}`;
 
 export const ROOT = resolve(import.meta.dirname, "../..");
-export const MOCK = local(env("MOCK_PORT", "8090"));
+export const MOCK = local(env("MOCK_PORT", "8090")); // region-a's provider, as every name without B
+export const MOCK_B = local(env("MOCK_B_PORT", "8095"));
 export const GATEWAY = local(env("GATEWAY_PORT", "3001"));
 export const GATEWAY_PROVIDER = local(env("GATEWAY_PROVIDER_PORT", "3016"));
 export const ROUTER = local(env("ROUTER_PORT", "3000"));
 export const ROUTER_NO_GATEWAY = local(env("ROUTER_NO_GATEWAY_PORT", "3002"));
 export const ROUTER_NO_COLLECTOR = local(env("ROUTER_NO_COLLECTOR_PORT", "3003"));
 export const JAEGER = local(env("JAEGER_QUERY_PORT", "16686"));
+export const JAEGER_B = local(env("JAEGER_QUERY_B_PORT", "16687"));
 export const ISSUER = local(env("ISSUER_PORT", "3004")); // region-a's
 export const ISSUER_B = local(env("ISSUER_B_PORT", "3017"));
 export const ROUTER_NO_ISSUER = local(env("ROUTER_NO_ISSUER_PORT", "3005"));
@@ -198,11 +200,12 @@ export async function servicesInTrace(
   traceId: string,
   timeoutMs: number,
   expected: readonly string[],
+  jaeger = JAEGER,
 ): Promise<Set<string>> {
   const deadline = Date.now() + timeoutMs;
   let services = new Set<string>();
   while (Date.now() < deadline) {
-    const response = await fetch(`${JAEGER}/api/traces/${traceId}`);
+    const response = await fetch(`${jaeger}/api/traces/${traceId}`);
     if (response.ok) {
       const body = (await response.json()) as { data?: JaegerTrace[] };
       const trace = body.data?.[0];
@@ -262,8 +265,8 @@ export async function withoutBreakerStore(app: string, work: () => Promise<void>
 }
 
 // The mock provider's chat requests by model name, which the gateway sets per tier.
-export async function requestsByModel(): Promise<Record<string, number>> {
-  const stats = (await (await fetch(`${MOCK}/__control/stats`)).json()) as {
+export async function requestsByModel(mock = MOCK): Promise<Record<string, number>> {
+  const stats = (await (await fetch(`${mock}/__control/stats`)).json()) as {
     by_model: Record<string, number>;
   };
   return stats.by_model;

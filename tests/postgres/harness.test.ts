@@ -22,13 +22,26 @@ test("regional databases have the regional tables, the global one the global tab
   expect(tables("ledger_global")).toBe("budgets,grants,months");
 });
 
-test("a role cannot connect to another ledger's database", () => {
-  const { role } = DATABASES.regionA;
-  const result = asRole(role, DATABASES.global.database, "SELECT 1");
-  expect(result.status).not.toBe(0);
-  expect(result.output).toMatch(/permission denied for database/u);
-  const other = asRole(DATABASES.regionB.role, DATABASES.regionA.database, "SELECT 1");
-  expect(other.output).toMatch(/permission denied for database/u);
+test("each ledger has a server of its own, which knows neither another's database nor its role", () => {
+  for (const { database, role } of Object.values(DATABASES)) {
+    const databases = asSuperuser(
+      database,
+      "SELECT string_agg(datname, ',') FROM pg_database WHERE datname LIKE 'ledger%'",
+    );
+    expect(databases.output).toBe(database);
+    const roles = asSuperuser(
+      database,
+      "SELECT string_agg(rolname, ',') FROM pg_roles WHERE rolname LIKE 'ledger%app'",
+    );
+    expect(roles.output).toBe(role);
+  }
+});
+
+test("another region's role and password are refused", () => {
+  const { role } = DATABASES.regionB;
+  expect(asRole(role, DATABASES.regionA.database, "SELECT 1").output).toMatch(
+    /password authentication failed/u,
+  );
 });
 
 test("a wrong password is refused", () => {
@@ -73,10 +86,11 @@ test("login roles run with the statement and lock timeouts (plan D9)", () => {
   expect(asLedger("global", "SHOW statement_timeout").output).toBe("200ms");
 });
 
-test("no password reaches the container log", () => {
+test("no password reaches the containers' logs", () => {
+  const servers = Object.values(DATABASES).map(({ server }) => server);
   const logs = spawnSync(
     "docker",
-    ["compose", "-f", join(ROOT, "deploy", "local", "compose.yaml"), "logs", "postgres"],
+    ["compose", "-f", join(ROOT, "deploy", "local", "compose.yaml"), "logs", ...servers],
     { encoding: "utf8" },
   );
   const text = `${logs.stdout}${logs.stderr}`;

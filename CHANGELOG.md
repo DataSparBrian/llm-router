@@ -14,6 +14,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ### Added
 
+- The local stack gives each region its own quota store, PostgreSQL server, collector, trace store and mock provider, and the global ledger its own PostgreSQL server, collector and trace store. The names and ports without a suffix are region-a's; the rest are in the runbook.
 - `scripts/build-regions.sh` builds the router, gateway, issuer and classifier once per region, each with only its region's tenants and clients. The local stack runs those builds (`npm run build:stack`), an issuer per region, and different keys in each region.
 - An edge per region (ADR 0031): `scripts/gen-edge.ts` writes an Envoy configuration that decrypts only the region's own hostnames and closes a connection for another region, or passes it on, still encrypted, with `wrong_region: forward`. The local stack starts one per region, with test certificates made by `npm run gen:dev`.
 - `npm run gen:config -- --region <name>` writes config with only that region's tenants and clients.
