@@ -103,6 +103,16 @@ paths:
               $ref: "#/components/headers/Lane"
             retry-after:
               $ref: "#/components/headers/RetryAfter"
+        "421":
+          description: >-
+            The request's hostname is not one of this region, or not the one of the token's tenant (MISDIRECTED_REQUEST, ADR 0031). Nothing is charged and no quota is used. The region is checked before the token, the tenant after it.
+          x-reasons: [ MISDIRECTED_REQUEST ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "422":
           description: The Idempotency-Key was used with a different request body (IDEMPOTENCY_KEY_REUSED, ADR 0028).
           x-reasons: [ IDEMPOTENCY_KEY_REUSED ]
@@ -138,6 +148,16 @@ paths:
               $ref: "#/components/headers/Reason"
             x-llm-router-lane:
               $ref: "#/components/headers/Lane"
+        "425":
+          description: >-
+            The request has an `Early-Data: 1` header: a proxy in front took it as TLS early data, which can be replayed (EARLY_DATA_REFUSED, ADR 0009).
+          x-reasons: [ EARLY_DATA_REFUSED ]
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+            x-llm-router-reason:
+              $ref: "#/components/headers/Reason"
         "429":
           description: >-
             The tenant's request or token rate limit, or its in-flight cap, was reached (RATE_LIMITED). `Retry-After` gives whole seconds, at least 1. Checked after the token; no limit values are disclosed.
@@ -273,6 +293,8 @@ components:
                 - UNSUPPORTED_REQUEST
                 - NOT_FOUND
                 - METHOD_NOT_ALLOWED
+                - MISDIRECTED_REQUEST
+                - EARLY_DATA_REFUSED
                 - BODY_TOO_LARGE
                 - CONFIG_INVALID
                 - INTERNAL_ERROR

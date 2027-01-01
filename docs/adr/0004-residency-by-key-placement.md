@@ -1,6 +1,6 @@
 # ADR 0004: Residency by key placement
 
-Status: Accepted
+Status: Accepted; hostnames and the return path set by ADR 0031, which also leaves Encrypted Client Hello out
 Date: 2026-12-15
 
 ## Context

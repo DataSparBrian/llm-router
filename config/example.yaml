@@ -1,4 +1,8 @@
 # Shape of llm-router configuration. Placeholder values only.
+# The regions of the deployment (ADR 0031). wrong_region: what a region's edge does with a connection
+# for another region: close it (default), or forward it, still encrypted.
+regions:
+  region-a: { wrong_region: close }
 router:
   # Prices in micro-units per million tokens (M4 plan D5). A tier without prices is free and never
   # calls the budget ledger; each data class ends with one, so a downgrade has somewhere to go.
@@ -31,8 +35,12 @@ router:
   # The optional model check, after the answer (ADR 0022). Its findings are flags for review only;
   # they never change a request's tier. Off: no request text goes to the classifier service.
   classifier: { enabled: false, sample_rate: 0 }
-  tenants: # each must be the tenant of an issuer client
+  tenants: # each must be the tenant of an issuer client, and every client's tenant must be here
     example-tenant:
+      # The tenant's hostname is <host_label>.<region>.<domain> (ADR 0031). The network can read it,
+      # so the label is random: node scripts/gen-host-label.ts prints one.
+      host_label: t-000000000000
+      regions: [region-a] # the regions that serve this tenant
       requests_per_minute: 1200 # quota override (ADR 0018)
       baseline_data_class: internal # class for text no detector matches (default: the fallback)
       # A request field the chosen provider refuses, such as temperature (ADR 0027): drop it and name
@@ -56,22 +64,37 @@ gateway:
   # adapter: the protocol the tier's provider speaks (ADR 0027): openai (default) or anthropic, the
   # Claude Messages API. An anthropic tier may also set effort: low, medium, high, xhigh or max.
   # Every origin and key variable must be declared in apps/gateway/spin.toml.
+  # regions: where the tier's provider runs. Name a region only if the origin variable there points
+  # to a provider in that same region; the router cannot check it.
   tiers:
-    small: { origin_variable: tier_small_origin, base_path: /v1, model: small-model }
-    large: { origin_variable: tier_large_origin, base_path: /v1, model: large-model }
-    frontier: {
-        origin_variable: tier_frontier_origin,
-        base_path: /v1,
-        model: frontier-model,
-        adapter: anthropic,
-        effort: low, # a thinking model spends part of max_tokens on thinking
-        api_key_variable: tier_frontier_key,
-      }
-    economy: { origin_variable: tier_economy_origin, base_path: /v1, model: economy-model }
+    small:
+      origin_variable: tier_small_origin
+      base_path: /v1
+      model: small-model
+      regions: [region-a]
+    large:
+      origin_variable: tier_large_origin
+      base_path: /v1
+      model: large-model
+      regions: [region-a]
+    frontier:
+      origin_variable: tier_frontier_origin
+      base_path: /v1
+      model: frontier-model
+      adapter: anthropic
+      effort: low # a thinking model spends part of max_tokens on thinking
+      api_key_variable: tier_frontier_key
+      regions: [region-a]
+    economy:
+      origin_variable: tier_economy_origin
+      base_path: /v1
+      model: economy-model
+      regions: [region-a]
 # The classifier service (ADR 0021). The model server's address is the Spin variable model_origin,
 # never config. Thresholds are placeholders: set them from labelled data for the model you run.
 classifier:
   model:
+    regions: [region-a] # where the model server runs, as for a gateway tier
     timeout_ms: 400
     max_text_bytes: 8192 # longer text is not sent to the model (complete: false)
     checks:

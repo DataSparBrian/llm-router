@@ -1,6 +1,6 @@
 # ADR 0015: Token profile and lifetime
 
-Status: Accepted
+Status: Accepted; the key management service is not M9 work but a later plan (ADR 0032)
 Date: 2026-12-15
 
 ## Context

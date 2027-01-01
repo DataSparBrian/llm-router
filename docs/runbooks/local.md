@@ -225,7 +225,7 @@ npm run gen:config && npm run build
 scripts/stack-down.sh && scripts/stack-up.sh && scripts/wait-ready.sh
 ```
 
-The tenant's buckets in Redis need no change: a lower limit applies from the next request (a bucket never holds more than the new capacity), a higher one fills at the new rate. A tenant that is not an issuer client is refused by `gen:config`.
+The tenant's buckets in Redis need no change: a lower limit applies from the next request (a bucket never holds more than the new capacity), a higher one fills at the new rate. A tenant that is not an issuer client is refused by `gen:config`, and so is a client whose tenant is not in `router.tenants` with a `host_label` and `regions` (ADR 0031).
 
 ### A closed idempotency key
 

@@ -105,8 +105,8 @@ describe("config validation edge cases", () => {
     const unknown = example.replace("gateway:\n", "gateway:\n  colour: blue\n");
     expect(() => parseGatewayConfig(unknown)).toThrow(ConfigError);
     const badPath = example.replace(
-      "base_path: /v1, model: small-model",
-      "base_path: v1, model: small-model",
+      "base_path: /v1\n      model: small-model",
+      "base_path: v1\n      model: small-model",
     );
     expect(errorPath(() => parseGatewayConfig(badPath))).toBe("gateway.tiers.small.base_path");
   });
@@ -641,22 +641,22 @@ describe("decide settings (M6 plan D3, D5, D8; ADRs 0023 and 0024)", () => {
 });
 
 describe("provider adapters (M7, ADR 0027)", () => {
-  const small = "model: small-model }";
-  const withSmall = (extra: string) => example.replace(small, `model: small-model, ${extra} }`);
+  const small = "model: small-model\n";
+  const withSmall = (extra: string) => example.replace(small, `${small}${extra}\n`);
 
   test("adapter defaults to openai; anthropic is accepted, others are refused", () => {
     expect(parseGatewayConfig(example).tiers.small?.adapter).toBe("openai");
-    const claude = withSmall("adapter: anthropic, effort: low");
+    const claude = withSmall("      adapter: anthropic\n      effort: low");
     expect(parseGatewayConfig(claude).tiers.small).toMatchObject({
       adapter: "anthropic",
       effort: "low",
     });
-    const other = withSmall("adapter: gemini");
+    const other = withSmall("      adapter: gemini");
     expect(errorPath(() => parseGatewayConfig(other))).toBe("gateway.tiers.small.adapter");
   });
 
   test("effort is only for the anthropic adapter", () => {
-    const wrong = withSmall("effort: low");
+    const wrong = withSmall("      effort: low");
     expect(errorPath(() => parseGatewayConfig(wrong))).toBe("gateway.tiers.small.effort");
   });
 

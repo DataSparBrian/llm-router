@@ -81,9 +81,17 @@ export {
   parseGatewayConfig,
   IssuerConfigSchema,
   parseIssuerConfig,
+  parseRegionsConfig,
+  RegionsConfigSchema,
   parseRouterConfig,
 } from "./config.ts";
-export type { ClassifierConfig, GatewayConfig, IssuerConfig, RouterConfig } from "./config.ts";
+export type {
+  ClassifierConfig,
+  GatewayConfig,
+  IssuerConfig,
+  RegionsConfig,
+  RouterConfig,
+} from "./config.ts";
 export {
   ASSERTION_FAILURES,
   ASSERTION_HEADER,
@@ -198,4 +206,5 @@ export type {
 } from "./ledger.ts";
 export { LOG_EVENTS, createLogger, traceIdFromTraceparent } from "./log.ts";
 export type { LogEvent, LogFields, Logger } from "./log.ts";
+export { HOST_LABEL, REGION_NAME, WRONG_REGION_ACTIONS } from "./regions.ts";
 export { warmValidators } from "./warm.ts";
