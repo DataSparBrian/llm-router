@@ -29,7 +29,9 @@ const atRate = (perSecond, lasting) => ({
   rate: perSecond,
   timeUnit: "1s",
   duration: lasting,
-  preAllocatedVUs: Math.max(40, perSecond * 2),
+  // Each user keeps a connection to every tenant's host (16 in region A). Beyond about 600 users they
+  // would fill the edge's limit of 10,000 connections, which one real client per tenant would not.
+  preAllocatedVUs: Math.min(500, Math.max(40, perSecond * 2)),
   maxVUs: Math.max(200, perSecond * 12),
 });
 
