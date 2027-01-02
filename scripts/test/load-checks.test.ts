@@ -15,6 +15,9 @@ const served: Sent = {
   firstByteMs: 20,
   use: "small",
   bytes: 1024,
+  stream: true,
+  keyed: false,
+  session: false,
   repeat: false,
   status: 200,
   ending: "whole",
@@ -54,6 +57,25 @@ test("a summary counts served, refused by reason and broken-off answers; repeats
     pricedP95Ms: 20,
     freeP95Ms: 11,
   });
+});
+
+test("the latency figures count only requests like those the targets are set for", () => {
+  const slow = { ...served, firstByteMs: 900 };
+  const free = { ...served, use: "free", firstByteMs: 11 };
+  const run = summarize(
+    [
+      served,
+      free,
+      { ...slow, stream: false }, // its first byte comes with the whole answer
+      { ...slow, session: true },
+      { ...slow, use: "small-budget" }, // asks for a new slice nearly every time, on purpose
+      { ...free, firstByteMs: 900, keyed: true },
+    ],
+    1,
+  );
+  expect(run).toMatchObject({ served: 6, pricedP95Ms: 20, freeP95Ms: 11 });
+  // The priced target holds with a key too (ADR 0029).
+  expect(summarize([served, { ...slow, keyed: true }], 1).pricedP95Ms).toBe(900);
 });
 
 test("a rate is held with at most 1% not served and both targets met", () => {

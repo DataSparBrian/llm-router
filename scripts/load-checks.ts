@@ -6,6 +6,9 @@ export type Sent = {
   firstByteMs: number;
   use: string;
   bytes: number;
+  stream: boolean;
+  keyed: boolean;
+  session: boolean;
   repeat: boolean;
   status: number;
   reason?: string;
@@ -20,7 +23,7 @@ export type Summary = {
   refused: Record<string, number>; // by reason
   slowestRefusalMs: number;
   brokenOff: number; // no answer, or one that did not come to its end
-  pricedP95Ms: number | undefined; // time to first byte at 1 KiB
+  pricedP95Ms: number | undefined; // time to first byte of the requests the targets are set for
   freeP95Ms: number | undefined;
 };
 
@@ -33,6 +36,13 @@ export function percentile(values: number[], share: number): number | undefined 
   return sorted[Math.max(0, Math.ceil(sorted.length * share) - 1)];
 }
 
+// The targets are for streaming requests of 1 KiB, a priced one with or without a key (ADR 0029).
+// The small budgets are left out because they ask the global ledger nearly every time, on purpose.
+function likeTheTarget({ use, bytes, stream, keyed, session }: Sent): boolean {
+  if (bytes !== 1024 || !stream || session || use === "small-budget") return false;
+  return use !== "free" || !keyed;
+}
+
 // A repeated idempotency key is refused by design, so those requests say nothing about load.
 export function summarize(all: Sent[], seconds: number): Summary {
   const first = all.filter(({ repeat }) => !repeat);
@@ -43,7 +53,7 @@ export function summarize(all: Sent[], seconds: number): Summary {
   const firstByte = (free: boolean) =>
     percentile(
       whole
-        .filter(({ use, bytes }) => bytes === 1024 && (use === "free") === free)
+        .filter((one) => likeTheTarget(one) && (one.use === "free") === free)
         .map(({ firstByteMs }) => firstByteMs),
       0.95,
     );
