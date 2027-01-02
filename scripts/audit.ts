@@ -231,7 +231,8 @@ async function providerRecords(): Promise<MockRecord[]> {
   });
   for (const one of [...ports, port("MOCK_B_PORT")]) {
     const response = await fetch(`http://127.0.0.1:${one}/__control/record`);
-    records.push(...((await response.json()) as MockRecord[]));
+    // One by one: an hour's record is too long to pass as the arguments of one call.
+    for (const record of (await response.json()) as MockRecord[]) records.push(record);
   }
   return records;
 }

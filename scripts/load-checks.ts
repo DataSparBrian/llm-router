@@ -36,6 +36,11 @@ export function percentile(values: number[], share: number): number | undefined 
   return sorted[Math.max(0, Math.ceil(sorted.length * share) - 1)];
 }
 
+// When the first request was sent. An hour's record is too long for Math.min(...times).
+export function firstAt(all: Sent[]): number {
+  return all.reduce((first, { at }) => Math.min(first, at), Infinity);
+}
+
 // The targets are for streaming requests of 1 KiB, a priced one with or without a key (ADR 0029).
 // The small budgets are left out because they ask the global ledger nearly every time, on purpose.
 function likeTheTarget({ use, bytes, stream, keyed, session }: Sent): boolean {
@@ -63,7 +68,7 @@ export function summarize(all: Sent[], seconds: number): Summary {
     served: whole.length,
     servedPerSecond: whole.length / seconds,
     refused,
-    slowestRefusalMs: Math.max(0, ...refusals.map(({ ms }) => ms)),
+    slowestRefusalMs: refusals.reduce((slowest, { ms }) => Math.max(slowest, ms), 0),
     brokenOff: first.length - whole.length - refusals.length,
     pricedP95Ms: firstByte(false),
     freeP95Ms: firstByte(true),
