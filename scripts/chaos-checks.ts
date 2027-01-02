@@ -58,8 +58,9 @@ const quotaStore: Expectation = {
   refusesAll: (r) => unmetered(r) || (inA(r) && r.keyed),
   events: ["quota_store_unavailable", "quota_breaker_open"],
 };
+// One restricted text moves a free tenant's session to a priced tier, and the session stays there.
 const regionalLedger: Expectation = {
-  allowed: (r, end) => priced(r) && end === "BUDGET_UNAVAILABLE",
+  allowed: (r, end) => (priced(r) || (inA(r) && r.session)) && end === "BUDGET_UNAVAILABLE",
   refusesAll: priced,
 };
 const globalLedger = (regions: string[]): Expectation => ({

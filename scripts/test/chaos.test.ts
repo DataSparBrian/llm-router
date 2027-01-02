@@ -139,3 +139,17 @@ test("the other region is down: nothing happens in this one", () => {
 test("every row of the plan's table has its expectation", () => {
   expect(Object.keys(EXPECTED)).toHaveLength(17);
 });
+
+test("regional ledger: a free request may be refused only in a session, which a restricted text may have moved to a priced tier", () => {
+  const free = { use: "free" } as const;
+  const refusedWith = (change: Partial<ChaosRecord>) =>
+    judge(
+      "ledger-stopped",
+      [...calm, request(40, refusal("BUDGET_UNAVAILABLE", { ...free, ...change }))],
+      MARKS,
+      [],
+    ).findings;
+  expect(refusedWith({ session: true })).toEqual([]);
+  expect(refusedWith({ restricted: true })).toEqual([]);
+  expect(refusedWith({})[0]).toMatch(/not expected/);
+});
