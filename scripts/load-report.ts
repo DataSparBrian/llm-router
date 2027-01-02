@@ -7,6 +7,7 @@
 // <uses>: lines of scripts/process-use.sh. Prints one line; exits 1 when the target is missed.
 import { readFileSync } from "node:fs";
 import {
+  firstAt,
   growth,
   notHeld,
   overloadFindings,
@@ -68,7 +69,7 @@ if (mode === "held") {
   finish(line(run, rate, usesOf(usesFile)), notHeld(run, Number(rate) * Number(seconds)));
 } else if (mode === "overload") {
   const [usesFile = "", rate = "", seconds = "", held = ""] = rest;
-  const end = Math.min(...sent.map(({ at }) => at)) + Number(seconds) * 1000;
+  const end = firstAt(sent) + Number(seconds) * 1000;
   const during = summarize(
     sent.filter(({ at }) => at < end),
     Number(seconds),
@@ -80,7 +81,7 @@ if (mode === "held") {
 } else if (mode === "endurance") {
   const [usesFile = "", seconds = ""] = rest;
   const uses = usesOf(usesFile);
-  const began = Math.min(...sent.map(({ at }) => at));
+  const began = firstAt(sent);
   const during = (from: number, to: number) => ({
     requests: sent.filter(({ at }) => at >= began + from * 1000 && at < began + to * 1000),
     uses: uses.filter(

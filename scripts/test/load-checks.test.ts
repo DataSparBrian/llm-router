@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  firstAt,
   growth,
   notHeld,
   overloadFindings,
@@ -114,4 +115,10 @@ test("recovery ends with the last refusal after the overload, but for one in a h
 test("growth is a share of the early value", () => {
   expect(growth(200, 220)).toBeCloseTo(0.1);
   expect(growth(0, 5)).toBe(0);
+});
+
+test("an hour's record is not too long", () => {
+  const hour = many(450_000, { ...refused, at: 5 });
+  expect(firstAt(hour)).toBe(5);
+  expect(summarize(hour, 3600).slowestRefusalMs).toBe(9);
 });
