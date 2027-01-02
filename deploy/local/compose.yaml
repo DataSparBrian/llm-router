@@ -26,6 +26,8 @@
 # it.
 x-jaeger: &jaeger
   image: jaegertracing/jaeger@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e # 2.23.0
+  # Traces are kept in memory: the newest 20,000, not Jaeger's 100,000, which would take about 7 GB.
+  command: [--set=extensions.jaeger_storage.backends.some_storage.memory.max_traces=20000]
 x-collector: &collector
   image: otel/opentelemetry-collector-contrib@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f # 0.166.0
   command: [--config=/etc/otelcol-contrib/config.yaml]
